@@ -3,30 +3,13 @@
 from __future__ import annotations
 
 import argparse
-import random
 import sys
 from uuid import uuid4
 
-from catan_engine import replay as replay_format
-from catan_engine.actions import IllegalActionError, Phase
-from catan_engine.chance import SeededChance, derive_seed
-from catan_engine.observation import create_observation
-from catan_engine.replay import DEFAULT_REPLAY_DIR, Replay, ReplayRecorder, StopReason, save_replay
-from catan_engine.rules import apply_action, get_legal_actions
-from catan_engine.state import initialize_game
+from catan_engine.replay import DEFAULT_REPLAY_DIR, Replay, save_replay
+from catan_engine.state import GameConfig
 from catan_eval.agents import create_agent
-
-
-def _record_failure(
-    recorder: ReplayRecorder, seat: int, kind: str, detail: str
-) -> tuple[Replay, str]:
-    # T1.3b adds structured errors to v1. Keep recording on the earlier v1
-    # contract while the replay viewer and engine hardening land separately.
-    failure_type = getattr(replay_format, "ReplayFailure", None)
-    if failure_type is None:
-        return recorder.finish(StopReason.ERROR), detail
-    failure = failure_type(seat, replay_format.FailureKind(kind), detail)
-    return recorder.finish(StopReason.ERROR, failure=failure), detail
+from catan_eval.runner import play_game
 
 
 def record_game(
@@ -37,46 +20,25 @@ def record_game(
     target_vp: int | None = None,
     max_turns: int = 400,
 ) -> tuple[Replay, str | None]:
-    """Return the recorded game and the reason if an agent failed."""
+    """Return the recorded game and the failure detail if an agent failed.
+
+    The shared strict runner (T1.5) plays and records the match, so replay
+    seeds, failures and digests follow the same contract as arena games.
+    """
     if (target_vp is not None and target_vp < 1) or max_turns < 1:
         raise ValueError("target VP and max turns must be positive")
 
-    agents = (create_agent(spec_a), create_agent(spec_b))
-    agent_rngs = [random.Random(derive_seed(seed, f"agent/{seat}")) for seat in range(2)]
-    for seat, agent in enumerate(agents):
-        agent.reset(seat)
-
-    state = initialize_game(seed=seed)
-    if target_vp is not None:
-        state.config.target_vp = target_vp
-    chance = SeededChance(seed)
-    recorder = ReplayRecorder(state, seed=seed, agents=(agents[0].describe(), agents[1].describe()))
-    ply = 0
-    while state.phase != Phase.GAME_OVER:
-        if state.turn_number > max_turns:
-            return recorder.finish(StopReason.TURN_CAP), None
-        if ply >= max_turns * 200:
-            return recorder.finish(StopReason.ACTION_CAP), None
-
-        seat = state.current_player
-        legal = get_legal_actions(state)
-        if not legal:
-            return _record_failure(recorder, seat, "empty_legal", f"Seat {seat} has no legal actions at ply {ply}")
-
-        observation = create_observation(state, seat)
-        observation["_state"] = state
-        try:
-            action = agents[seat].choose_action(observation, legal, agent_rngs[seat])
-        except Exception as exc:
-            return _record_failure(recorder, seat, "crash", f"Seat {seat} failed at ply {ply}: {exc}")
-        try:
-            state = apply_action(state, action, chance=chance)
-        except IllegalActionError as exc:
-            return _record_failure(recorder, seat, "illegal_move", f"Seat {seat} at ply {ply}: {exc}")
-        recorder.record(state)
-        ply += 1
-
-    return recorder.finish(StopReason.FINISHED), None
+    config = None if target_vp is None else GameConfig(target_vp=target_vp)
+    result = play_game(
+        (create_agent(spec_a), create_agent(spec_b)),
+        seed=seed,
+        config=config,
+        max_turns=max_turns,
+        record_replay=True,
+    )
+    assert result.replay is not None
+    failure = result.replay.result.failure
+    return result.replay, None if failure is None else failure.detail
 
 
 def main(argv: list[str] | None = None) -> int:

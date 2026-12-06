@@ -18,6 +18,7 @@ from catan_engine.replay import (
     encode_replay,
     reconstruct,
 )
+from catan_api.state_payload import state_payload
 from catan_engine.state import GameState
 
 
@@ -93,7 +94,7 @@ class _Playback:
                 raise
             initial_log_length = len(self._log) - len(self._frames) + 1
             return [
-                {**self._frames[ply].to_dict(), "action_log": self._log[:initial_log_length + ply]}
+                {**state_payload(self._frames[ply]), "action_log": self._log[:initial_log_length + ply]}
                 for ply in range(first, last + 1)
             ]
 

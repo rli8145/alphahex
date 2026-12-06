@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from "react";
 import { getReplay, getReplayStates, listReplays } from "../api.js";
 import { actionLabel, DEV_CARD_META, RESOURCE_META } from "../format.js";
 import ActionLog from "./ActionLog.jsx";
+import BankPanel from "./BankPanel.jsx";
 import Board from "./Board.jsx";
 import PlayerPanel from "./PlayerPanel.jsx";
 
@@ -61,10 +62,10 @@ function ReplayPlayback({ replayId }) {
   }, [replayId]);
 
   const lastPly = archive?.events.length ?? 0;
-  const firstInBatch = ply === 0 ? 0 : 1 + Math.floor((ply - 1) / FRAME_BATCH) * FRAME_BATCH;
+  const firstInBatch = Math.floor(ply / FRAME_BATCH) * FRAME_BATCH;
   const loadedFrom = frames?.from;
   useEffect(() => {
-    if (firstInBatch === 0 || firstInBatch === loadedFrom) return;
+    if (!archive || firstInBatch === loadedFrom) return;
     const controller = new AbortController();
     const end = Math.min(lastPly, firstInBatch + FRAME_BATCH - 1);
     setFrameError(null);
@@ -75,10 +76,11 @@ function ReplayPlayback({ replayId }) {
       }
     });
     return () => controller.abort();
-  }, [replayId, firstInBatch, lastPly, loadedFrom]);
+  }, [replayId, archive, firstInBatch, lastPly, loadedFrom]);
 
-  const framePly = ply === 0 || !frames ? 0 : Math.max(frames.from, Math.min(ply, frames.to));
-  const state = framePly === 0 ? archive?.header.initial_state : frames.states[framePly - frames.from];
+  // Every frame, including ply 0, comes from the states endpoint so it carries bank_counts.
+  const framePly = frames ? Math.max(frames.from, Math.min(ply, frames.to)) : 0;
+  const state = frames ? frames.states[framePly - frames.from] : null;
   const currentFrameError = frameError?.from === firstInBatch ? frameError.message : null;
   const loadingFrame = framePly !== ply && !currentFrameError;
 
@@ -96,6 +98,11 @@ function ReplayPlayback({ replayId }) {
 
   if (archiveError) return <p className="panel" role="alert">{archiveError}</p>;
   if (!archive) return <p className="panel" role="status">Loading replay…</p>;
+  if (!state) {
+    return frameError
+      ? <p className="panel" role="alert">{frameError.message}</p>
+      : <p className="panel" role="status">Loading replay…</p>;
+  }
 
   const event = archive.events[framePly - 1];
   const roll = event?.outcomes.find((outcome) => outcome.kind === "roll");
@@ -162,6 +169,7 @@ function ReplayPlayback({ replayId }) {
             spectator
           />
         ))}
+        <BankPanel state={state} />
       </aside>
       <ActionLog entries={entries.slice(0, framePly)} emptyMessage="No actions yet." />
     </div>

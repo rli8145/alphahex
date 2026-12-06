@@ -8,6 +8,7 @@ from fastapi.testclient import TestClient
 
 from catan_api.app import app
 from catan_api.dev_record_replay import record_game
+from catan_api.state_payload import state_payload
 from catan_engine.replay import encode_replay, reconstruct, save_replay
 
 
@@ -55,7 +56,7 @@ def test_states_range_and_seek_backwards(client, replay_dir, archive):
     save_replay(archive, str(replay_dir / "match.json"))
     path = "/replays/match.json/states"
     last = len(archive.events)
-    expected = [state.to_dict() for state in reconstruct(archive)]
+    expected = [state_payload(state) for state in reconstruct(archive)]
     assert client.get(path).json() == {"from": 0, "to": 0, "states": expected[:1]}
     assert client.get(path, params={"from": 1, "to": last}).json() == {
         "from": 1, "to": last, "states": expected[1:]

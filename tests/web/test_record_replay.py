@@ -45,7 +45,6 @@ def test_recording_stops_on_agent_failure(monkeypatch):
     assert replay.events == ()
     assert "agent failed" in error
     assert len(list(reconstruct(replay))) == 1
-    if hasattr(replay.result, "failure"):
-        assert replay.result.failure.seat == replay.header.initial_state.current_player
-        assert replay.result.failure.kind.value == "crash"
-        assert replay.result.failure.detail == error
+    assert replay.result.failure.seat == replay.header.initial_state.current_player
+    assert replay.result.failure.kind.value == "crash"
+    assert replay.result.failure.detail == error
