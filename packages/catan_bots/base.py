@@ -10,7 +10,16 @@ class Bot(ABC):
     name: str = "bot"
 
     @abstractmethod
-    def choose_action(self, observation: dict, legal_actions: list[Action], rng: random.Random) -> Action:
+    def choose_action(
+        self,
+        observation: dict,
+        legal_actions: list[Action],
+        rng: random.Random,
+        *,
+        deadline: float | None = None,
+    ) -> Action:
+        """Pick one legal action. ``deadline`` is an absolute ``time.monotonic()`` time in
+        seconds (T1.1 protocol); bots without time control may ignore it."""
         raise NotImplementedError
 
 

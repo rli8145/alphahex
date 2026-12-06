@@ -3,6 +3,8 @@ from __future__ import annotations
 import hashlib
 import math
 import random
+import time
+from contextvars import ContextVar
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
@@ -73,6 +75,39 @@ _RESOURCE_BASE_VALUE = {
 _SETUP_SECOND_SETTLEMENT_STEPS = {4, 6}
 
 
+# --- Per-move deadline (T2.9) ---------------------------------------------------------------
+# The soft deadline for the decision in progress (monotonic seconds), or None in
+# fixed-iteration mode. A ContextVar keeps concurrent decisions (e.g. API workers) apart.
+_SEARCH_DEADLINE: ContextVar[float | None] = ContextVar("catan_search_deadline", default=None)
+# Stop this far ahead of the hard deadline to absorb the last uninterruptible step
+# (one transition + evaluation) and the final choice.
+_DEADLINE_MARGIN_FRACTION = 0.1
+_DEADLINE_MARGIN_MIN_S = 0.01
+_DEADLINE_MARGIN_MAX_S = 0.1
+# Iteration ceiling in deadline mode (the clock, not this, normally ends the search).
+_DEADLINE_MODE_MAX_ITERATIONS = 100_000
+
+
+class _DeadlineReached(BaseException):
+    """Raised inside search once the soft per-move deadline has passed.
+
+    A BaseException so the search's ``except Exception`` guards around engine calls can't
+    swallow it; ``choose_action`` always catches it.
+    """
+
+
+def _check_deadline() -> None:
+    deadline = _SEARCH_DEADLINE.get()
+    if deadline is not None and time.monotonic() >= deadline:
+        raise _DeadlineReached
+
+
+def _soft_deadline(start: float, deadline: float) -> float:
+    budget = max(0.0, deadline - start)
+    margin = min(_DEADLINE_MARGIN_MAX_S, max(_DEADLINE_MARGIN_MIN_S, _DEADLINE_MARGIN_FRACTION * budget))
+    return deadline - min(margin, 0.5 * budget)
+
+
 @dataclass(frozen=True)
 class _SearchBudget:
     iterations: int
@@ -134,8 +169,17 @@ class MCTSBot(Bot):
         temperature_turns: int | None = None,
         root_dirichlet_alpha: float = 0.3,
         root_dirichlet_epsilon: float = 0.0,
+        time_budget_s: float | None = None,
     ) -> None:
         self.iterations = iterations
+        # Per-move time budget. None (default) keeps fixed-iteration mode for regression
+        # runs; a caller's ``deadline`` always takes precedence.
+        self.time_budget_s = None if time_budget_s is None else max(0.0, float(time_budget_s))
+        self._last_decision_info: dict[str, Any] | None = None
+        self.deadline_stats: dict[str, dict[str, float]] = {}
+        self._progress_fallback: Action | None = None
+        self._progress_root: _Node | None = None
+        self._progress_iterations = 0
         self.rollout_depth = rollout_depth
         self.exploration = exploration
         self.branch_limit = branch_limit
@@ -158,7 +202,110 @@ class MCTSBot(Bot):
         self._reload_value_network = value_network is None and use_value_network
         self._value_network_mtime = _checkpoint_mtime(DEFAULT_VALUE_NETWORK_PATH)
 
-    def choose_action(self, observation: dict, legal_actions: list[Action], rng: random.Random) -> Action:
+    def choose_action(
+        self,
+        observation: dict,
+        legal_actions: list[Action],
+        rng: random.Random,
+        *,
+        deadline: float | None = None,
+    ) -> Action:
+        """Choose an action; ``deadline`` is an absolute ``time.monotonic()`` time in seconds.
+
+        With a deadline (or ``time_budget_s``) the search runs until a soft deadline just
+        before it and returns the best action found so far; a legal fallback is fixed
+        before any search work. Without either, the fixed iteration budget applies.
+        """
+        start = time.monotonic()
+        if deadline is None and self.time_budget_s is not None:
+            deadline = start + self.time_budget_s
+        deadline_mode = deadline is not None
+        self._progress_fallback = legal_actions[0]
+        self._progress_root = None
+        self._progress_iterations = 0
+        aborted = False
+        if deadline_mode and start >= deadline:
+            self._reset_decision_outputs()
+            self._record_policy({action_policy_label(legal_actions[0]): 1.0})
+            action = legal_actions[0]
+            aborted = True
+        else:
+            token = _SEARCH_DEADLINE.set(_soft_deadline(start, deadline) if deadline_mode else None)
+            try:
+                action = self._decide(observation, legal_actions, rng, deadline_mode)
+            except _DeadlineReached:
+                aborted = True
+                action = self._best_so_far()
+            finally:
+                _SEARCH_DEADLINE.reset(token)
+        self._record_decision(observation, legal_actions, start, deadline, aborted)
+        return action
+
+    def last_decision_info(self) -> dict[str, Any] | None:
+        """JSON-serializable timing/search info for the most recent decision (T1.1 protocol)."""
+        return None if self._last_decision_info is None else dict(self._last_decision_info)
+
+    def reset_deadline_stats(self) -> None:
+        self.deadline_stats = {}
+
+    def _best_so_far(self) -> Action:
+        root = self._progress_root
+        if root is not None and root.children:
+            self.last_search_root = root
+            action = _final_root_choice(root.children).action
+        else:
+            action = self._progress_fallback
+        self._record_policy({action_policy_label(action): 1.0})
+        return action
+
+    def _record_decision(
+        self,
+        observation: dict,
+        legal_actions: list[Action],
+        start: float,
+        deadline: float | None,
+        aborted: bool,
+    ) -> None:
+        end = time.monotonic()
+        state = observation.get("_state")
+        phase = state.phase.name if state is not None else str(observation.get("phase", "UNKNOWN"))
+        overshoot = None if deadline is None else max(0.0, end - deadline)
+        info: dict[str, Any] = {
+            "phase": phase,
+            "mode": "fixed" if deadline is None else "deadline",
+            "legal_actions": len(legal_actions),
+            "elapsed_s": end - start,
+            "budget_s": None if deadline is None else deadline - start,
+            "overshoot_s": overshoot,
+            "iterations": self._progress_iterations,
+            "stopped_by_deadline": aborted,
+        }
+        self._last_decision_info = info
+        if deadline is None:
+            return
+        stats = self.deadline_stats.setdefault(
+            phase, {"decisions": 0, "overshoots": 0, "max_overshoot_s": 0.0, "total_overshoot_s": 0.0, "max_elapsed_s": 0.0}
+        )
+        stats["decisions"] += 1
+        stats["max_elapsed_s"] = max(stats["max_elapsed_s"], end - start)
+        if overshoot and overshoot > 0.0:
+            stats["overshoots"] += 1
+            stats["total_overshoot_s"] += overshoot
+            stats["max_overshoot_s"] = max(stats["max_overshoot_s"], overshoot)
+
+    def _reset_decision_outputs(self) -> None:
+        self.last_policy_target = None
+        self.last_policy_distribution = None
+        self.last_root_evaluations = None
+        self.last_search_root = None
+
+    def _decide(
+        self,
+        observation: dict,
+        legal_actions: list[Action],
+        rng: random.Random,
+        deadline_mode: bool,
+    ) -> Action:
         self.last_policy_target = None
         self.last_policy_distribution = None
         self.last_root_evaluations = None
@@ -223,13 +370,18 @@ class MCTSBot(Bot):
         if len(root_candidates) == 1:
             self._record_policy({action_policy_label(root_candidates[0][0]): 1.0})
             return root_candidates[0][0]
+        # Candidates come best heuristic score first: the fallback if time runs out now.
+        self._progress_fallback = root_candidates[0][0]
 
         if state.phase == Phase.MAIN:
             root = self._evaluated_root(state, player_id, root_candidates, rng)
         else:
             # Setup and robber roots keep the original lazy, list-order expansion.
             root = _Node(state=state.clone(), player_id=player_id, untried_actions=list(root_candidates), chooser=player_id)
-        for _ in range(max(0, budget.iterations)):
+            self._progress_root = root
+        iterations = _DEADLINE_MODE_MAX_ITERATIONS if deadline_mode else max(0, budget.iterations)
+        for _ in range(iterations):
+            _check_deadline()
             node = root
             search_state = state.clone()
             fresh = False
@@ -266,6 +418,7 @@ class MCTSBot(Bot):
                 node.visits += 1
                 node.value += reward
                 node = node.parent
+            self._progress_iterations += 1
 
         self.last_search_root = root
         self.last_root_evaluations = {
@@ -307,7 +460,9 @@ class MCTSBot(Bot):
         iterations) still competes on its evaluation.
         """
         root = _Node(state=state.clone(), player_id=player_id, chooser=player_id)
+        self._progress_root = root
         for action, prior in root_candidates:
+            _check_deadline()
             child_state = _successor(state, action, rng)
             if child_state is None:
                 continue
@@ -493,6 +648,7 @@ def _dev_card_outcomes(state: GameState, action: Action) -> list[tuple[float, Ga
     total = len(state.dev_card_deck)
     outcomes: list[tuple[float, GameState]] = []
     for card in sorted(counts, key=lambda item: item.value):
+        _check_deadline()
         drawn_first = state.clone()
         drawn_first.dev_card_deck.remove(card)
         drawn_first.dev_card_deck.insert(0, card)
@@ -779,6 +935,7 @@ def _rollout(
 ) -> float:
     current = state
     for _ in range(depth):
+        _check_deadline()
         if current.phase == Phase.GAME_OVER:
             break
         legal_actions = get_legal_actions(current)
@@ -960,6 +1117,7 @@ def _immediate_winning_actions(
             continue
         if action_type in _ROAD_AWARD_TYPES and state.longest_road_owner == mover:
             continue
+        _check_deadline()
         if action_type in _VP_UNIFORM_ACTION_TYPES and action_type in uniform_result:
             if uniform_result[action_type]:
                 wins.append(action)
@@ -1040,6 +1198,7 @@ def _score_successors(
     nn_states: list[GameState] = []
     nn_indexes: list[int] = []
     for index, (action, next_state) in enumerate(zip(actions, successors, strict=True)):
+        _check_deadline()
         if next_state is None:
             scores.append(-float("inf"))
             continue
@@ -1091,6 +1250,7 @@ def _scored_main_candidates(
     type_order = sorted(groups, key=lambda action_type: order.get(action_type, len(order)))
     for action_type in type_order:
         indexes = groups[action_type]
+        _check_deadline()
         if len(indexes) > 1:
             cheap = {index: _cheap_action_score(state, legal_actions[index]) for index in indexes}
             indexes.sort(key=lambda index: cheap[index], reverse=True)
@@ -1115,10 +1275,10 @@ def _scored_main_candidates(
     for action_type in type_order:
         indexes = groups[action_type][: quota[action_type]]
         actions = [legal_actions[index] for index in indexes]
-        successors = [
-            win_successors[index] if index in win_successors else _successor(state, legal_actions[index], rng)
-            for index in indexes
-        ]
+        successors: list[GameState | None] = []
+        for index in indexes:
+            _check_deadline()
+            successors.append(win_successors[index] if index in win_successors else _successor(state, legal_actions[index], rng))
         scores = _score_successors(state, player_id, actions, successors, weights, value_network, policy_probs)
         for position, action in enumerate(actions):
             outcomes = _dev_card_outcomes(state, action) if successors[position] is not None else None
@@ -1228,6 +1388,7 @@ def _action_value(
     rng: random.Random,
     policy_probs: dict[str, float] | None = None,
 ) -> float:
+    _check_deadline()
     rng_state = rng.getstate()
     try:
         next_state = apply_action(state, action, rng)
