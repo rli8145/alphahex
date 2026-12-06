@@ -1,24 +1,32 @@
 """Fixed-seed decision recorder shared by the legacy golden test and its fixture generator.
 
-Regenerate the fixture (only when intentionally re-baselining, e.g. after an engine rules
-change that alters legacy play) with:
+The fixture always comes from the pinned ``LegacyMCTSBot`` (never the live ``MCTSBot``),
+and records the git revision, dirty flag and engine ``RULES_VERSION`` it was generated at.
+Regenerate it only when intentionally re-baselining, e.g. after an engine rules change that
+alters legacy play inside the recorded window:
 
-    PYTHONPATH=packages python tests/search/legacy_golden.py
+    python tests/search/legacy_golden.py
 
-The original fixture was produced from ``MCTSBot(use_value_network=False,
-weights=DEFAULT_WEIGHTS)`` at commit 6c3145a (``mcts_bot.py`` unchanged at 5b27b2e).
+Provenance of the committed decisions: first recorded from ``MCTSBot(use_value_network=False,
+weights=DEFAULT_WEIGHTS)`` at 5b27b2e, whose ``mcts_bot.py`` is byte-identical to 6c3145a,
+then regenerated from ``LegacyMCTSBot`` on top of dev 4cc0b46 (engine RULES_VERSION 2) with
+identical decisions.
 """
 
 from __future__ import annotations
 
 import json
 import random
+import subprocess
 import sys
 from pathlib import Path
 
+if __name__ == "__main__":  # allow running as a script without an editable install
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "packages"))
+
 from catan_engine.actions import Phase, action_key
 from catan_engine.rules import apply_action, get_legal_actions
-from catan_engine.state import initialize_game
+from catan_engine.state import RULES_VERSION, initialize_game
 
 FIXTURE_PATH = Path(__file__).with_name("legacy_golden_decisions.json")
 SEEDS = (0, 1)
@@ -67,18 +75,29 @@ def _jsonable_key(value):
     return value
 
 
-def _current_mcts_factory():
-    from catan_bots.mcts_bot import DEFAULT_WEIGHTS, MCTSBot
+def _git_revision() -> dict:
+    repo = Path(__file__).resolve().parents[2]
 
-    return MCTSBot(use_value_network=False, weights=DEFAULT_WEIGHTS)
+    def git(*args: str) -> str:
+        return subprocess.run(["git", *args], cwd=repo, capture_output=True, text=True, check=True).stdout.strip()
+
+    try:
+        return {"commit": git("rev-parse", "HEAD"), "dirty": bool(git("status", "--porcelain"))}
+    except (OSError, subprocess.CalledProcessError):
+        return {"commit": None, "dirty": None}
 
 
 def main() -> int:
+    from catan_bots.legacy import LegacyMCTSBot
+
     payload = {
-        "schema_version": 1,
-        "source": "MCTSBot(use_value_network=False, weights=DEFAULT_WEIGHTS) @ 6c3145a",
+        "schema_version": 2,
+        "source": "LegacyMCTSBot() (catan_bots/legacy/legacy_mcts.py)",
+        "generated_at": {**_git_revision(), "rules_version": RULES_VERSION},
+        "baseline": "decisions first recorded from MCTSBot(use_value_network=False) at 5b27b2e "
+        "(mcts_bot.py identical to 6c3145a)",
         "stop_rule": {"max_decisions": MAX_DECISIONS, "max_turn": MAX_TURN, "max_roads": MAX_ROADS},
-        "games": {str(seed): record_decisions(_current_mcts_factory, seed) for seed in SEEDS},
+        "games": {str(seed): record_decisions(LegacyMCTSBot, seed) for seed in SEEDS},
     }
     FIXTURE_PATH.write_text(json.dumps(payload, indent=1) + "\n", encoding="utf-8")
     for seed, decisions in payload["games"].items():

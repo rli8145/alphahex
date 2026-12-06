@@ -3,19 +3,15 @@
 from __future__ import annotations
 
 import json
-import sys
-from pathlib import Path
 
 import pytest
 
-sys.path.insert(0, str(Path(__file__).parent))
+from legacy_golden import FIXTURE_PATH, record_decisions
 
-from legacy_golden import FIXTURE_PATH, record_decisions  # noqa: E402
-
-from catan_bots import available_bots, create_bot  # noqa: E402
-from catan_bots.legacy import LegacyMCTSBot  # noqa: E402
-from catan_engine.simulator import run_game  # noqa: E402
-from catan_engine.state import GameConfig  # noqa: E402
+from catan_bots import available_bots, create_bot
+from catan_bots.legacy import LegacyMCTSBot
+from catan_engine.simulator import run_game
+from catan_engine.state import GameConfig
 
 GOLDEN = json.loads(FIXTURE_PATH.read_text(encoding="utf-8"))
 
