@@ -301,7 +301,7 @@ def test_main_previews_are_bounded_per_type(applied_actions, branch_limit: int) 
     state = many_actions_state()
     legal = get_legal_actions(state)
     types = {a.action_type for a in legal}
-    assert len(legal) > 70
+    assert len(legal) > 60  # ~69 since T2.2 canonical Year of Plenty (15 variants)
     _candidate_actions(state, 0, legal, branch_limit, DEFAULT_WEIGHTS, None, random.Random(0))
     per_type = max(2, -(-branch_limit // len(types)))
     distinct_dev_cards = len(set(state.dev_card_deck))  # BUY_DEV_CARD is scored by expectation
