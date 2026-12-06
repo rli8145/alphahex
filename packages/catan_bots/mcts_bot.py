@@ -146,6 +146,8 @@ class MCTSBot(Bot):
         self.last_policy_target: str | None = None
         self.last_policy_distribution: dict[str, float] | None = None
         self.last_root_evaluations: dict[str, dict[str, Any]] | None = None
+        # Root of the most recent search tree (None when no search ran); for tests/analysis.
+        self.last_search_root: _Node | None = None
         self.weights = weights or load_trained_weights()
         if value_network is not None:
             self.value_network = value_network
@@ -160,6 +162,7 @@ class MCTSBot(Bot):
         self.last_policy_target = None
         self.last_policy_distribution = None
         self.last_root_evaluations = None
+        self.last_search_root = None
         self._refresh_value_network()
         if len(legal_actions) == 1:
             self._record_policy({action_policy_label(legal_actions[0]): 1.0})
@@ -225,7 +228,7 @@ class MCTSBot(Bot):
             root = self._evaluated_root(state, player_id, root_candidates, rng)
         else:
             # Setup and robber roots keep the original lazy, list-order expansion.
-            root = _Node(state=state.clone(), player_id=player_id, untried_actions=list(root_candidates))
+            root = _Node(state=state.clone(), player_id=player_id, untried_actions=list(root_candidates), chooser=player_id)
         for _ in range(max(0, budget.iterations)):
             node = root
             search_state = state.clone()
@@ -239,7 +242,7 @@ class MCTSBot(Bot):
                     # now and roll out from it, like a newly expanded child.
                     node.pending_expansion = False
                     if search_state.phase != Phase.GAME_OVER:
-                        node.untried_actions = self._expansion_candidates(search_state, player_id, rng)
+                        node.untried_actions, node.chooser = self._expansion_candidates(search_state, rng)
                     fresh = True
                     break
 
@@ -247,8 +250,8 @@ class MCTSBot(Bot):
                 index = max(range(len(node.untried_actions)), key=lambda i: node.untried_actions[i][1])
                 action, prior = node.untried_actions.pop(index)
                 search_state = apply_action(search_state, action, rng)
-                child_candidates = self._expansion_candidates(search_state, player_id, rng)
-                node = node.add_child(action, prior, search_state, child_candidates)
+                child_candidates, child_chooser = self._expansion_candidates(search_state, rng)
+                node = node.add_child(action, prior, search_state, child_candidates, child_chooser)
 
             reward = _rollout(
                 search_state,
@@ -264,6 +267,7 @@ class MCTSBot(Bot):
                 node.value += reward
                 node = node.parent
 
+        self.last_search_root = root
         self.last_root_evaluations = {
             action_key(child.action): {
                 "action": child.action.to_dict(),
@@ -302,7 +306,7 @@ class MCTSBot(Bot):
         position, and a candidate the budget never rolls out (e.g. END_TURN with few
         iterations) still competes on its evaluation.
         """
-        root = _Node(state=state.clone(), player_id=player_id)
+        root = _Node(state=state.clone(), player_id=player_id, chooser=player_id)
         for action, prior in root_candidates:
             child_state = _successor(state, action, rng)
             if child_state is None:
@@ -327,25 +331,30 @@ class MCTSBot(Bot):
             )
         return root
 
-    def _expansion_candidates(self, state: GameState, player_id: int, rng: random.Random) -> list[tuple[Action, float]]:
+    def _expansion_candidates(self, state: GameState, rng: random.Random) -> tuple[list[tuple[Action, float]], int | None]:
+        """Candidates and priors for a new tree node, ranked for the node's actual chooser."""
         legal_actions = get_legal_actions(state)
+        if not legal_actions:
+            return [], None
+        chooser = _chooser(state, legal_actions)
         budget = _effective_budget(
             state,
-            player_id,
+            chooser,
             legal_actions,
             iterations=self.iterations,
             rollout_depth=self.rollout_depth,
             branch_limit=self.branch_limit,
         )
-        return _candidates_with_priors(
+        candidates = _candidates_with_priors(
             state,
-            player_id,
+            chooser,
             legal_actions,
             budget.branch_limit,
             self.weights,
             self.value_network,
             rng,
         )
+        return candidates, chooser
 
     def _refresh_value_network(self) -> None:
         if not self._reload_value_network:
@@ -390,13 +399,23 @@ class _Node:
     # children created before their own candidates were listed.
     initial_value: float | None = None
     pending_expansion: bool = False
+    # Who picks among this node's children (the owner of its legal actions). Values stay
+    # relative to the root player (``player_id``); selection flips them for the opponent.
+    chooser: int | None = None
 
     def q(self) -> float:
         if self.initial_value is not None:
             return (self.initial_value + self.value) / (1 + self.visits)
         return self.value / self.visits if self.visits else 0.5
 
-    def add_child(self, action: Action, prior: float, state: GameState, candidates: list[tuple[Action, float]]) -> _Node:
+    def add_child(
+        self,
+        action: Action,
+        prior: float,
+        state: GameState,
+        candidates: list[tuple[Action, float]],
+        chooser: int | None = None,
+    ) -> _Node:
         child = _Node(
             state=state.clone(),
             player_id=self.player_id,
@@ -404,18 +423,21 @@ class _Node:
             prior=prior,
             parent=self,
             untried_actions=list(candidates),
+            chooser=chooser,
         )
         self.children.append(child)
         return child
 
     def select_child(self, exploration: float, rng: random.Random) -> _Node:
         # PUCT-style selection: the policy prior steers exploration instead of
-        # only ordering candidate moves.
+        # only ordering candidate moves. Q is root-relative, so a node whose chooser is
+        # the opponent selects on 1 - Q (the opponent maximizes its own value).
         sqrt_parent = math.sqrt(max(1, self.visits))
+        opponent_chooses = self.chooser is not None and self.chooser != self.player_id
         best_score = -float("inf")
         best_children: list[_Node] = []
         for child in self.children:
-            exploit = child.q()
+            exploit = 1.0 - child.q() if opponent_chooses else child.q()
             explore = exploration * child.prior * sqrt_parent / (1 + child.visits)
             score = exploit + explore
             if score > best_score:
@@ -588,12 +610,29 @@ def _weighted_action_choice(weighted_actions: list[tuple[Action, float]], rng: r
     return weighted_actions[-1][0]
 
 
-def _policy_probs(state: GameState, value_network: ValueNetwork | None) -> dict[str, float] | None:
+def _policy_probs(
+    state: GameState,
+    value_network: ValueNetwork | None,
+    chooser: int | None = None,
+) -> dict[str, float] | None:
     """Run the NN policy head once for a state; callers reuse it for every action."""
     if value_network is None:
         return None
-    features = extract_state_features(state, state.current_player)
+    features = extract_state_features(state, state.current_player if chooser is None else chooser)
     return value_network.predict_policy(features)
+
+
+def _chooser(state: GameState, legal_actions: list[Action], default: int | None = None) -> int:
+    """The player who makes this decision: the owner of the legal actions.
+
+    It differs from ``GameState.turn_owner()`` for out-of-turn discards, and it follows the
+    snake order in setup (the same seat can choose twice in a row), robber moves and steals.
+    """
+    if legal_actions:
+        return int(legal_actions[0].player_id)
+    if default is not None:
+        return int(default)
+    return int(state.current_player)
 
 
 def _action_prior(action: Action, policy_probs: dict[str, float] | None) -> float:
@@ -691,14 +730,16 @@ def _candidates_with_priors(
     value_network: ValueNetwork | None,
     rng: random.Random,
 ) -> list[tuple[Action, float]]:
-    policy_probs = _policy_probs(state, value_network) if len(legal_actions) > 1 else None
-    actions = _candidate_actions(state, player_id, legal_actions, branch_limit, weights, value_network, rng, policy_probs)
+    # Rank and weigh actions for whoever actually chooses here, not the searching player.
+    chooser = _chooser(state, legal_actions, default=player_id)
+    policy_probs = _policy_probs(state, value_network, chooser) if len(legal_actions) > 1 else None
+    actions = _candidate_actions(state, chooser, legal_actions, branch_limit, weights, value_network, rng, policy_probs)
     if policy_probs is None:
-        return _heuristic_priors(state, player_id, actions)
+        return _heuristic_priors(state, chooser, actions)
     raw = [_action_prior(action, policy_probs) for action in actions]
     total = sum(raw)
     if total <= 0.0:
-        return _heuristic_priors(state, player_id, actions)
+        return _heuristic_priors(state, chooser, actions)
     return [(action, prior / total) for action, prior in zip(actions, raw, strict=True)]
 
 
@@ -748,8 +789,8 @@ def _rollout(
         elif len(legal_actions) == 1:
             action = legal_actions[0]
         else:
-            mover = current.current_player
-            policy_probs = _policy_probs(current, value_network)
+            mover = _chooser(current, legal_actions)
+            policy_probs = _policy_probs(current, value_network, mover)
             if current.phase == Phase.MAIN:
                 # Candidates come back scored with the same _action_values, so reuse them.
                 scored = _scored_main_candidates(current, mover, legal_actions, branch_limit, weights, value_network, rng, policy_probs)

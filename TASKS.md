@@ -63,7 +63,7 @@ Conventions for every task:
 
 | ID | Task | Size | Depends on | Refs | Done when |
 | --- | --- | --- | --- | --- | --- |
-| T3.1 | **Chooser-correct search.** Candidates and priors come from the actual chooser, derived from the decision (including snake setup and out-of-turn discards). Root-relative Q, selected as Q for the root and 1−Q for the opponent | M | T0.6. Rebase onto T2.5 when it lands (same lane) | S1 | Opponent-block and consecutive-same-seat fixtures pass |
+| ✅ T3.1 | **Chooser-correct search.** Candidates and priors come from the actual chooser, derived from the decision (including snake setup and out-of-turn discards). Root-relative Q, selected as Q for the root and 1−Q for the opponent | M | T0.6. Rebase onto T2.5 when it lands (same lane) | S1 | Opponent-block and consecutive-same-seat fixtures pass |
 | T3.2 | **Chance-correct search.** Chance outcomes as distinct children: 2d6 weights (or the balanced-dice law), steal multiplicity, unseen-pool draws. Exact expectation when the branch is small | M | T1.2, T2.5 | S2 | Expected-value and repeatable-sampling tests pass. No frozen outcomes |
 | T3.3 | **Expansion and selection.** Revisits compete with expansion, first-play urgency, widening by merit. Telemetry for visits, root coverage and depth | M | T3.1, T3.2 | S5/S7 | Telemetry shows depth > 1 at the local budget. Arena result recorded |
 | T3.4 | **Greedy and shallow chance-aware lookahead agents** | S–M | T3.2 | 3.3 | Both registered and arena-tested |
