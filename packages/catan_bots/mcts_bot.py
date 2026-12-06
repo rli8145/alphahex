@@ -151,6 +151,7 @@ class MCTSBot(Bot):
         self.root_dirichlet_epsilon = max(0.0, min(1.0, root_dirichlet_epsilon))
         self.last_policy_target: str | None = None
         self.last_policy_distribution: dict[str, float] | None = None
+        self.last_root_evaluations: dict[str, dict[str, Any]] | None = None
         self.weights = weights or load_trained_weights()
         self.value_network = value_network
         self._reload_value_network = value_network is None and use_value_network
@@ -163,6 +164,7 @@ class MCTSBot(Bot):
     def choose_action(self, observation: dict, legal_actions: list[Action], rng: random.Random) -> Action:
         self.last_policy_target = None
         self.last_policy_distribution = None
+        self.last_root_evaluations = None
         self._refresh_value_network()
         if len(legal_actions) == 1:
             self._record_policy({action_policy_label(legal_actions[0]): 1.0})
@@ -218,37 +220,29 @@ class MCTSBot(Bot):
             self._record_policy({action_policy_label(root_candidates[0][0]): 1.0})
             return root_candidates[0][0]
 
-        root = _Node(state=state.clone(), player_id=player_id, untried_actions=list(root_candidates))
+        root = self._evaluated_root(state, player_id, root_candidates, rng)
         for _ in range(max(0, budget.iterations)):
             node = root
             search_state = state.clone()
+            fresh = False
 
             while not node.untried_actions and node.children:
                 node = node.select_child(self.exploration, rng)
                 search_state = node.state.clone()
+                if node.pending_expansion:
+                    # First visit of an eagerly created root child: list its candidates
+                    # now and roll out from it, like a newly expanded child.
+                    node.pending_expansion = False
+                    if search_state.phase != Phase.GAME_OVER:
+                        node.untried_actions = self._expansion_candidates(search_state, player_id, rng)
+                    fresh = True
+                    break
 
-            if node.untried_actions and search_state.phase != Phase.GAME_OVER:
+            if not fresh and node.untried_actions and search_state.phase != Phase.GAME_OVER:
                 index = max(range(len(node.untried_actions)), key=lambda i: node.untried_actions[i][1])
                 action, prior = node.untried_actions.pop(index)
                 search_state = apply_action(search_state, action, rng)
-                child_legal_actions = get_legal_actions(search_state)
-                child_budget = _effective_budget(
-                    search_state,
-                    player_id,
-                    child_legal_actions,
-                    iterations=self.iterations,
-                    rollout_depth=self.rollout_depth,
-                    branch_limit=self.branch_limit,
-                )
-                child_candidates = _candidates_with_priors(
-                    search_state,
-                    player_id,
-                    child_legal_actions,
-                    child_budget.branch_limit,
-                    self.weights,
-                    self.value_network,
-                    rng,
-                )
+                child_candidates = self._expansion_candidates(search_state, player_id, rng)
                 node = node.add_child(action, prior, search_state, child_candidates)
 
             reward = _rollout(
@@ -265,6 +259,15 @@ class MCTSBot(Bot):
                 node.value += reward
                 node = node.parent
 
+        self.last_root_evaluations = {
+            action_policy_label(child.action): {
+                "initial_value": child.initial_value,
+                "visits": child.visits,
+                "q": child.q(),
+            }
+            for child in root.children
+            if child.action is not None
+        }
         policy_distribution = _root_label_distribution(root.children)
         if policy_distribution is None:
             policy_distribution = _candidate_label_distribution(root_candidates)
@@ -274,8 +277,61 @@ class MCTSBot(Bot):
         if temperature > 0.0:
             return _sample_root_action(root.children, root_candidates, temperature, rng)
         if root.children:
-            return max(root.children, key=lambda child: (child.visits, child.value / max(1, child.visits))).action
+            return max(root.children, key=lambda child: (child.visits, child.q())).action
         return max(root_candidates, key=lambda item: item[1])[0]
+
+    def _evaluated_root(
+        self,
+        state: GameState,
+        player_id: int,
+        root_candidates: list[tuple[Action, float]],
+        rng: random.Random,
+    ) -> _Node:
+        """Root with every candidate's child created up front and given an initial value.
+
+        Each child's successor is scored once with ``_reward`` (heuristic, blended with the
+        NN value when one is loaded) and that value seeds its Q with a pseudo-count of one.
+        Selection then visits children in order of that evaluation rather than list
+        position, and a candidate the budget never rolls out (e.g. END_TURN with few
+        iterations) still competes on its evaluation.
+        """
+        root = _Node(state=state.clone(), player_id=player_id)
+        for action, prior in root_candidates:
+            child_state = _successor(state, action, rng)
+            if child_state is None:
+                continue
+            root.children.append(
+                _Node(
+                    state=child_state,
+                    player_id=player_id,
+                    action=action,
+                    prior=prior,
+                    parent=root,
+                    initial_value=_reward(child_state, player_id, self.weights, self.value_network),
+                    pending_expansion=True,
+                )
+            )
+        return root
+
+    def _expansion_candidates(self, state: GameState, player_id: int, rng: random.Random) -> list[tuple[Action, float]]:
+        legal_actions = get_legal_actions(state)
+        budget = _effective_budget(
+            state,
+            player_id,
+            legal_actions,
+            iterations=self.iterations,
+            rollout_depth=self.rollout_depth,
+            branch_limit=self.branch_limit,
+        )
+        return _candidates_with_priors(
+            state,
+            player_id,
+            legal_actions,
+            budget.branch_limit,
+            self.weights,
+            self.value_network,
+            rng,
+        )
 
     def _refresh_value_network(self) -> None:
         if not self._reload_value_network:
@@ -337,6 +393,15 @@ class _Node:
     children: list[_Node] = field(default_factory=list)
     visits: int = 0
     value: float = 0.0
+    # Root children only: a static evaluation counted as one prior visit, and a flag for
+    # children created before their own candidates were listed.
+    initial_value: float | None = None
+    pending_expansion: bool = False
+
+    def q(self) -> float:
+        if self.initial_value is not None:
+            return (self.initial_value + self.value) / (1 + self.visits)
+        return self.value / self.visits if self.visits else 0.5
 
     def add_child(self, action: Action, prior: float, state: GameState, candidates: list[tuple[Action, float]]) -> _Node:
         child = _Node(
@@ -357,7 +422,7 @@ class _Node:
         best_score = -float("inf")
         best_children: list[_Node] = []
         for child in self.children:
-            exploit = child.value / child.visits if child.visits else 0.5
+            exploit = child.q()
             explore = exploration * child.prior * sqrt_parent / (1 + child.visits)
             score = exploit + explore
             if score > best_score:
@@ -640,7 +705,7 @@ def _rollout(
             if current.phase == Phase.MAIN:
                 # Candidates come back scored with the same _action_values, so reuse them.
                 scored = _scored_main_candidates(current, mover, legal_actions, branch_limit, weights, value_network, rng, policy_probs)
-                action = max(scored, key=lambda item: item[1])[0]
+                action = max(scored, key=lambda item: item.score).action
             else:
                 candidates = _candidate_actions(current, mover, legal_actions, branch_limit, weights, value_network, rng, policy_probs)
                 action_scores = _action_values(current, mover, candidates, weights, value_network, rng, policy_probs)
@@ -696,14 +761,27 @@ def _candidate_actions(
             reverse=True,
         )[:branch_limit]
 
-    return [action for action, _score in _scored_main_candidates(state, player_id, legal_actions, branch_limit, weights, value_network, rng, policy_probs)]
+    if state.phase != Phase.MAIN:
+        # DISCARD / ROLL / STEAL keep the old cheap path: no successor previews.
+        return legal_actions[:branch_limit]
+    return [
+        item.action
+        for item in _scored_main_candidates(state, player_id, legal_actions, branch_limit, weights, value_network, rng, policy_probs)
+    ]
+
+
+@dataclass(frozen=True)
+class _ScoredAction:
+    action: Action
+    score: float
+    successor: GameState | None = None
 
 
 # Action types checked for guaranteed immediate wins: deterministic actions that can add VP
 # (buildings, and roads/knights via the Longest Road / Largest Army awards). Chance-driven
 # or hidden-information actions are never guaranteed wins: ROLL_DICE, STEAL_RESOURCE and
-# BUY_DEV_CARD (the deck order is hidden). Trades, Year of Plenty, Monopoly and END_TURN
-# can't change VP, so the scan skips them too (it costs one apply_action per action).
+# BUY_DEV_CARD (the deck order is hidden, so a winning VP draw is not guaranteed). Trades,
+# Year of Plenty, Monopoly and END_TURN can't change VP, so the scan skips them too.
 _VP_CAPABLE_ACTION_TYPES = frozenset(
     {
         ActionType.BUILD_SETTLEMENT,
@@ -713,9 +791,20 @@ _VP_CAPABLE_ACTION_TYPES = frozenset(
         ActionType.PLAY_KNIGHT,
     }
 )
-# Largest VP swing one action can produce (settlement +1 that also takes Longest Road +2).
-# Below ``target_vp - this`` no single action can win, so the win scan is skipped.
-_MAX_SINGLE_ACTION_VP_GAIN = 3
+# Every variant of these types has the same VP effect (a city is +1; a knight's VP effect
+# is Largest Army, which only depends on the knight count), so one representative decides
+# for the whole type.
+_VP_UNIFORM_ACTION_TYPES = frozenset({ActionType.BUILD_CITY, ActionType.PLAY_KNIGHT})
+# Largest VP gain per action type: a settlement is +1 and can also swing Longest Road (+2)
+# by cutting the opponent's road; roads / Road Building / knights only gain an award (+2).
+_MAX_VP_GAIN_BY_TYPE = {
+    ActionType.BUILD_SETTLEMENT: 3,
+    ActionType.BUILD_CITY: 1,
+    ActionType.BUILD_ROAD: 2,
+    ActionType.PLAY_ROAD_BUILDING: 2,
+    ActionType.PLAY_KNIGHT: 2,
+}
+_ROAD_AWARD_TYPES = frozenset({ActionType.BUILD_ROAD, ActionType.PLAY_ROAD_BUILDING})
 _MAIN_PRIORITY_TYPES = (
     ActionType.BUILD_CITY,
     ActionType.BUILD_SETTLEMENT,
@@ -728,36 +817,146 @@ _MAIN_PRIORITY_TYPES = (
     ActionType.MARITIME_TRADE,
     ActionType.END_TURN,
 )
+# Score given to a guaranteed win so it always sorts first.
+_WIN_SCORE = 1e9
+# Full successor previews per action type when it has more actions than this.
+_MIN_PREVIEWS_PER_TYPE = 2
 
 
-def _immediate_winning_actions(state: GameState, legal_actions: list[Action]) -> list[Action]:
+def _successor(state: GameState, action: Action, rng: random.Random) -> GameState | None:
+    """Apply ``action`` without advancing the caller's RNG stream (like ``_action_value``)."""
+    rng_state = rng.getstate()
+    try:
+        return apply_action(state, action, rng)
+    except Exception:
+        return None
+    finally:
+        rng.setstate(rng_state)
+
+
+def _immediate_winning_actions(
+    state: GameState,
+    legal_actions: list[Action],
+    rng: random.Random | None = None,
+    successors: dict[int, GameState] | None = None,
+) -> list[Action]:
     """Legal actions that win the game on the spot, whatever chance does afterwards.
 
-    Only deterministic, VP-capable actions are checked (``_VP_CAPABLE_ACTION_TYPES``). A
-    knight's optional steal is random, but its VP effect (Largest Army) is not, so knights
-    are included and applied with a throwaway RNG to leave the caller's stream untouched.
+    Only deterministic, VP-capable actions are checked (``_VP_CAPABLE_ACTION_TYPES``), and
+    only types whose maximum VP gain can reach the target. A knight's optional steal is
+    random but its VP effect is not, so knights count. ``successors`` (if given) collects
+    the applied states by index into ``legal_actions`` so callers can reuse them.
     """
-    if state.phase in {Phase.GAME_OVER, Phase.SETUP_SETTLEMENT, Phase.SETUP_ROAD}:
+    if state.phase != Phase.MAIN or not legal_actions:
         return []
-    movers = {action.player_id for action in legal_actions}
-    target = state.config.target_vp
-    if all(total_vp(state, mover) < target - _MAX_SINGLE_ACTION_VP_GAIN for mover in movers if 0 <= mover < len(state.players)):
-        return []
+    rng = rng or random.Random(0)
     wins: list[Action] = []
-    for action in legal_actions:
-        if action.action_type not in _VP_CAPABLE_ACTION_TYPES:
+    uniform_result: dict[ActionType, bool] = {}
+    for index, action in enumerate(legal_actions):
+        action_type = action.action_type
+        if action_type not in _VP_CAPABLE_ACTION_TYPES:
             continue
-        try:
-            next_state = apply_action(state, action, random.Random(0))
-        except Exception:
+        mover = action.player_id
+        if not 0 <= mover < len(state.players):
             continue
-        if next_state.winner is not None and next_state.winner == action.player_id:
+        need = state.config.target_vp - total_vp(state, mover)
+        if need > _MAX_VP_GAIN_BY_TYPE[action_type]:
+            continue
+        if action_type in _ROAD_AWARD_TYPES and state.longest_road_owner == mover:
+            continue
+        if action_type in _VP_UNIFORM_ACTION_TYPES and action_type in uniform_result:
+            if uniform_result[action_type]:
+                wins.append(action)
+            continue
+        next_state = _successor(state, action, rng)
+        if next_state is None:
+            continue
+        if successors is not None:
+            successors[index] = next_state
+        won = next_state.winner is not None and next_state.winner == mover
+        if action_type in _VP_UNIFORM_ACTION_TYPES:
+            uniform_result[action_type] = won
+        if won:
             wins.append(action)
     return wins
 
 
 def _per_type_cap(branch_limit: int) -> int:
     return max(2, branch_limit // 2)
+
+
+def _cheap_action_score(state: GameState, action: Action) -> float:
+    """Ranks actions within one type from the current state only (no successor)."""
+    actor = action.player_id
+    action_type = action.action_type
+    if not 0 <= actor < len(state.players):
+        return 0.0
+    if action_type == ActionType.BUILD_CITY:
+        return _city_tactical_value(state, actor, int(action.payload["node_id"]))
+    if action_type == ActionType.BUILD_SETTLEMENT:
+        return _settlement_tactical_value(state, actor, int(action.payload["node_id"]))
+    if action_type in _ROAD_AWARD_TYPES:
+        return _best_road_frontier_target(state, actor, _action_edge_ids(action)) + 0.5 * len(_action_edge_ids(action))
+    if action_type == ActionType.PLAY_KNIGHT:
+        return _robber_score(state, actor, int(action.payload["robber_hex_id"]), action.payload.get("target_player"))
+    if action_type == ActionType.PLAY_MONOPOLY:
+        resource = _resource_from_payload(action.payload["resource"])
+        take = state.players[state.opponent_id(actor)].resources[resource]
+        return take * (1.1 + _resource_need_value(state, actor, resource))
+    if action_type == ActionType.PLAY_YEAR_OF_PLENTY:
+        gained = [_resource_from_payload(resource) for resource in action.payload.get("resources", [])[:2]]
+        fit = sum(_resource_need_value(state, actor, resource) for resource in gained)
+        return 0.8 * fit + 0.85 * _affordability_gain(state, actor, {resource: gained.count(resource) for resource in gained})
+    if action_type == ActionType.MARITIME_TRADE:
+        give = _resource_from_payload(action.payload["give"])
+        receive = _resource_from_payload(action.payload["receive"])
+        give_count = int(action.payload.get("give_count", maritime_trade_ratio(state, actor, give)))
+        delta = _resource_need_value(state, actor, receive) - 0.35 * give_count * _resource_need_value(state, actor, give)
+        return delta + 0.7 * _affordability_gain(state, actor, {receive: 1, give: -give_count})
+    return 0.0
+
+
+def _affordability_gain(state: GameState, player_id: int, delta: dict[Resource, int]) -> float:
+    """Cheap stand-in for ``_immediate_build_potential``: value of costs a hand change unlocks."""
+    hand = dict(state.players[player_id].resources)
+    after = {resource: hand.get(resource, 0) + delta.get(resource, 0) for resource in hand}
+
+    def affordable(resources: dict[Resource, int], cost: dict[Resource, int]) -> bool:
+        return all(resources.get(resource, 0) >= amount for resource, amount in cost.items())
+
+    gain = 0.0
+    for cost, value in ((CITY_COST, 6.0), (SETTLEMENT_COST, 4.0), (ROAD_COST, 1.5), (DEV_CARD_COST, 1.0)):
+        gain += value * (affordable(after, cost) - affordable(hand, cost))
+    return gain
+
+
+def _score_successors(
+    state: GameState,
+    player_id: int,
+    actions: list[Action],
+    successors: list[GameState | None],
+    weights: EvaluationWeights,
+    value_network: ValueNetwork | None,
+    policy_probs: dict[str, float] | None,
+) -> list[float]:
+    """Same score as ``_action_values`` for already-applied successors."""
+    scores: list[float] = []
+    nn_states: list[GameState] = []
+    nn_indexes: list[int] = []
+    for index, (action, next_state) in enumerate(zip(actions, successors, strict=True)):
+        if next_state is None:
+            scores.append(-float("inf"))
+            continue
+        score = _evaluate_state(next_state, player_id, weights) + _action_tactical_value(state, next_state, player_id, action)
+        if value_network is not None:
+            score += 3.0 * _action_prior(action, policy_probs)
+            nn_states.append(next_state)
+            nn_indexes.append(index)
+        scores.append(score)
+    if value_network is not None and nn_states:
+        for index, prediction in zip(nn_indexes, value_network.predict_states(nn_states, player_id), strict=True):
+            scores[index] += 8.0 * (prediction - 0.5)
+    return scores
 
 
 def _scored_main_candidates(
@@ -769,79 +968,112 @@ def _scored_main_candidates(
     value_network: ValueNetwork | None,
     rng: random.Random,
     policy_probs: dict[str, float] | None = None,
-) -> list[tuple[Action, float]]:
-    """Pick up to ``branch_limit`` MAIN-phase candidates with their heuristic scores.
+) -> list[_ScoredAction]:
+    """Pick up to ``branch_limit`` MAIN-phase candidates, best score first.
 
-    1. Guaranteed immediate wins, if any, are the only candidates (a win is terminal).
-    2. Otherwise legal ``END_TURN`` is always kept.
-    3. Each available action type gets its best-scoring action (type priority order),
-       so no single type (trades, Year of Plenty variants, knights) can fill the cap.
-    4. Remaining slots are filled by score, at most ``_per_type_cap`` actions per type
-       while other types still have actions left, then by score without the cap.
-
-    Candidates are returned best score first; search expands untried children in this
-    order, so the order matters when iterations < candidates.
+    1. Guaranteed immediate wins, if any, are the only candidates (up to the cap).
+    2. Actions are ranked within their type by a cheap current-state score, and only the
+       top few per type get a full successor preview (evaluation + tactical score), so
+       large types (Year of Plenty, trades, knights, Road Building pairs) stay cheap.
+       Successors already built by the win scan are reused.
+    3. Selection: legal ``END_TURN`` is kept whenever ``branch_limit >= 2``. Each type's
+       best previewed action is reserved next (best score first, so with a cap of 1 the
+       single slot goes to the best of END_TURN and every type's top action). Remaining
+       slots fill by score with at most ``_per_type_cap`` per type while other types still
+       have previewed actions, then by score without the cap.
     """
-    wins = _immediate_winning_actions(state, legal_actions)
-    if wins:
-        win_scores = _action_values(state, player_id, wins, weights, value_network, rng, policy_probs)
-        ranked_wins = sorted(zip(wins, win_scores, strict=True), key=lambda item: item[1], reverse=True)
-        return ranked_wins[: max(1, branch_limit)]
-
-    by_type: dict[ActionType, list[tuple[Action, float]]] = {}
-    for action_type in _MAIN_PRIORITY_TYPES:
-        typed = [action for action in legal_actions if action.action_type == action_type]
-        if not typed:
-            continue
-        typed_scores = _action_values(state, player_id, typed, weights, value_network, rng, policy_probs)
-        by_type[action_type] = sorted(zip(typed, typed_scores, strict=True), key=lambda item: item[1], reverse=True)
-    known = set(_MAIN_PRIORITY_TYPES)
-    leftovers = [action for action in legal_actions if action.action_type not in known]
-    if leftovers:
-        leftover_scores = _action_values(state, player_id, leftovers, weights, value_network, rng, policy_probs)
-        for action, score in zip(leftovers, leftover_scores, strict=True):
-            by_type.setdefault(action.action_type, []).append((action, score))
-        for action_type in {action.action_type for action in leftovers}:
-            by_type[action_type].sort(key=lambda item: item[1], reverse=True)
-
     limit = max(1, branch_limit)
-    if len(legal_actions) <= limit:
-        return sorted((item for items in by_type.values() for item in items), key=lambda item: item[1], reverse=True)
+    win_successors: dict[int, GameState] = {}
+    wins = _immediate_winning_actions(state, legal_actions, rng, win_successors)
+    if wins:
+        return [_ScoredAction(action, _WIN_SCORE) for action in wins[:limit]]
 
-    selected: list[tuple[Action, float]] = []
+    groups: dict[ActionType, list[int]] = {}
+    for index, action in enumerate(legal_actions):
+        groups.setdefault(action.action_type, []).append(index)
+    order = {action_type: rank for rank, action_type in enumerate(_MAIN_PRIORITY_TYPES)}
+    type_order = sorted(groups, key=lambda action_type: order.get(action_type, len(order)))
+    for action_type in type_order:
+        indexes = groups[action_type]
+        if len(indexes) > 1:
+            cheap = {index: _cheap_action_score(state, legal_actions[index]) for index in indexes}
+            indexes.sort(key=lambda index: cheap[index], reverse=True)
+
+    # Preview budget: enough to fill the cap, at least the top _MIN_PREVIEWS_PER_TYPE of
+    # each type, extra slots handed out round-robin in type priority order.
+    target_previews = min(len(legal_actions), limit)
+    per_type = max(_MIN_PREVIEWS_PER_TYPE, math.ceil(limit / max(1, len(groups))))
+    quota = {action_type: min(len(groups[action_type]), per_type) for action_type in type_order}
+    while sum(quota.values()) < target_previews:
+        grew = False
+        for action_type in type_order:
+            if sum(quota.values()) >= target_previews:
+                break
+            if quota[action_type] < len(groups[action_type]):
+                quota[action_type] += 1
+                grew = True
+        if not grew:
+            break
+
+    by_type: dict[ActionType, list[_ScoredAction]] = {}
+    for action_type in type_order:
+        indexes = groups[action_type][: quota[action_type]]
+        actions = [legal_actions[index] for index in indexes]
+        successors = [
+            win_successors[index] if index in win_successors else _successor(state, legal_actions[index], rng)
+            for index in indexes
+        ]
+        scores = _score_successors(state, player_id, actions, successors, weights, value_network, policy_probs)
+        scored = [
+            _ScoredAction(action, score, successor)
+            for action, score, successor in zip(actions, scores, successors, strict=True)
+            if successor is not None
+        ]
+        if scored:
+            by_type[action_type] = sorted(scored, key=lambda item: item.score, reverse=True)
+
+    previewed = sum(len(items) for items in by_type.values())
+    if previewed <= limit:
+        return sorted((item for items in by_type.values() for item in items), key=lambda item: item.score, reverse=True)
+
+    selected: list[_ScoredAction] = []
     taken = {action_type: 0 for action_type in by_type}
-    if ActionType.END_TURN in by_type:
+    if limit >= 2 and ActionType.END_TURN in by_type:
         selected.append(by_type[ActionType.END_TURN][0])
         taken[ActionType.END_TURN] = 1
-    for action_type, items in by_type.items():
+    representatives = sorted(
+        ((action_type, items[0]) for action_type, items in by_type.items() if taken[action_type] == 0),
+        key=lambda pair: pair[1].score,
+        reverse=True,
+    )
+    for action_type, item in representatives:
         if len(selected) >= limit:
             break
-        if taken[action_type] == 0:
-            selected.append(items[0])
-            taken[action_type] = 1
+        selected.append(item)
+        taken[action_type] = 1
 
     if len(selected) < limit:
         cap = _per_type_cap(limit)
         rest = sorted(
             ((action_type, item) for action_type, items in by_type.items() for item in items[taken[action_type]:]),
-            key=lambda pair: pair[1][1],
+            key=lambda pair: pair[1].score,
             reverse=True,
         )
-        overflow: list[tuple[ActionType, tuple[Action, float]]] = []
+        overflow: list[_ScoredAction] = []
         for action_type, item in rest:
             if len(selected) >= limit:
                 break
             if taken[action_type] >= cap:
-                overflow.append((action_type, item))
+                overflow.append(item)
                 continue
             selected.append(item)
             taken[action_type] += 1
-        for _action_type, item in overflow:
+        for item in overflow:
             if len(selected) >= limit:
                 break
             selected.append(item)
 
-    return sorted(selected, key=lambda item: item[1], reverse=True)
+    return sorted(selected, key=lambda item: item.score, reverse=True)
 
 
 def _action_values(
