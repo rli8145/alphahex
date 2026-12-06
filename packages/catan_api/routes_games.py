@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import random
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 
 from catan_api.auth import current_user
 from catan_api.db import fetch_recent_games, record_finished_game
@@ -12,7 +12,7 @@ from catan_engine.actions import Action, Phase
 from catan_engine.observation import create_observation
 from catan_engine.rules import apply_action, get_legal_actions
 from catan_engine.simulator import run_many_games
-from catan_engine.state import GameState, initialize_game
+from catan_engine.state import GameState, UnsupportedStateVersion, initialize_game
 
 router = APIRouter()
 
@@ -28,7 +28,7 @@ def new_game(request: NewGameRequest) -> dict:
 
 @router.post("/games/action")
 def game_action(request: GameActionRequest, user_id: str | None = Depends(current_user)) -> dict:
-    state = GameState.from_dict(request.state)
+    state = _load_game_state(request.state)
     action = Action.from_dict(request.action)
     rng = random.Random(state.rng_seed + len(state.action_log))
     new_state = apply_action(state, action, rng)
@@ -42,7 +42,7 @@ def game_action(request: GameActionRequest, user_id: str | None = Depends(curren
 @router.post("/games/bot-step")
 def bot_step(request: BotStepRequest, user_id: str | None = Depends(current_user)) -> dict:
     """Let the bot choose and apply a single action for whoever is to move."""
-    state = GameState.from_dict(request.state)
+    state = _load_game_state(request.state)
     if state.phase == Phase.GAME_OVER or state.winner is not None:
         payload = _game_payload(state, player_id=state.current_player)
         payload["action"] = None
@@ -80,6 +80,13 @@ def my_game_history(
     if user_id is None:
         return {"games": []}
     return {"games": fetch_recent_games(limit, user_id=user_id)}
+
+
+def _load_game_state(data: dict) -> GameState:
+    try:
+        return GameState.from_dict(data)
+    except UnsupportedStateVersion as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 def _record_if_finished(state: GameState, new_state: GameState, user_id: str | None) -> None:
