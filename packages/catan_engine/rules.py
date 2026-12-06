@@ -280,8 +280,9 @@ def _main_actions(state: GameState) -> list[Action]:
     actions.extend(_build_settlement_actions(state))
     actions.extend(_build_road_actions(state, free=False))
     actions.extend(_buy_dev_card_actions(state))
-    actions.extend(_dev_card_actions(state))
-    actions.extend(_maritime_trade_actions(state))
+    bank = state.bank_counts()
+    actions.extend(_dev_card_actions(state, bank))
+    actions.extend(_maritime_trade_actions(state, bank))
     actions.append(Action(ActionType.END_TURN, state.current_player))
     return actions
 
@@ -327,7 +328,7 @@ def _buy_dev_card_actions(state: GameState) -> list[Action]:
     return []
 
 
-def _dev_card_actions(state: GameState) -> list[Action]:
+def _dev_card_actions(state: GameState, bank: Mapping[Resource, int]) -> list[Action]:
     player = state.players[state.current_player]
     if player.played_dev_card_this_turn:
         return []
@@ -345,13 +346,24 @@ def _dev_card_actions(state: GameState) -> list[Action]:
     if player.dev_cards[DevCard.ROAD_BUILDING] > 0:
         actions.extend(_road_building_dev_actions(state))
     if player.dev_cards[DevCard.YEAR_OF_PLENTY] > 0:
-        for first in ALL_RESOURCES:
-            for second in ALL_RESOURCES:
-                actions.append(Action(ActionType.PLAY_YEAR_OF_PLENTY, state.current_player, {"resources": [first.name, second.name]}))
+        actions.extend(_year_of_plenty_actions(state, bank))
     if player.dev_cards[DevCard.MONOPOLY] > 0:
         for resource in ALL_RESOURCES:
             actions.append(Action(ActionType.PLAY_MONOPOLY, state.current_player, {"resource": resource.name}))
     return actions
+
+
+def _year_of_plenty_actions(state: GameState, bank: Mapping[Resource, int]) -> list[Action]:
+    available = [resource for resource in ALL_RESOURCES if bank[resource] > 0]
+    pairs = [
+        Action(ActionType.PLAY_YEAR_OF_PLENTY, state.current_player, {"resources": [first.name, second.name]})
+        for first in available
+        for second in available
+        if first != second or bank[first] >= 2
+    ]
+    if len(available) == 1 and not pairs and state.config.year_of_plenty_single_on_shortage:
+        return [Action(ActionType.PLAY_YEAR_OF_PLENTY, state.current_player, {"resources": [available[0].name]})]
+    return pairs
 
 
 def _road_building_dev_actions(state: GameState) -> list[Action]:
@@ -367,7 +379,7 @@ def _road_building_dev_actions(state: GameState) -> list[Action]:
     return actions
 
 
-def _maritime_trade_actions(state: GameState) -> list[Action]:
+def _maritime_trade_actions(state: GameState, bank: Mapping[Resource, int]) -> list[Action]:
     player = state.players[state.current_player]
     actions: list[Action] = []
     for give in ALL_RESOURCES:
@@ -375,7 +387,7 @@ def _maritime_trade_actions(state: GameState) -> list[Action]:
         if player.resources[give] < ratio:
             continue
         for receive in ALL_RESOURCES:
-            if receive == give:
+            if receive == give or bank[receive] <= 0:
                 continue
             actions.append(
                 Action(
@@ -394,7 +406,12 @@ def _apply_place_settlement(state: GameState, action: Action) -> None:
     player.settlements_remaining -= 1
     state.pending_setup_node = node_id
     if state.setup_step in (4, 6):
-        player.add_resources(_starting_resources(state, node_id))
+        bank = state.bank_counts()
+        player.add_resources({
+            resource: min(amount, bank[resource])
+            for resource, amount in _starting_resources(state, node_id).items()
+            if bank[resource] > 0
+        })
     _advance_setup(state)
 
 
@@ -540,7 +557,7 @@ def _apply_play_year_of_plenty(state: GameState, action: Action) -> None:
     player = state.players[action.player_id]
     player.remove_dev_card(DevCard.YEAR_OF_PLENTY)
     player.played_dev_card_this_turn = True
-    for resource_name in action.payload["resources"][:2]:
+    for resource_name in action.payload["resources"]:
         player.resources[Resource[str(resource_name)]] += 1
 
 
@@ -593,6 +610,7 @@ def _starting_resources(state: GameState, node_id: int) -> dict[Resource, int]:
 
 
 def _distribute_resources(state: GameState, roll_value: int) -> None:
+    demand = {resource: [0] * len(state.players) for resource in ALL_RESOURCES}
     for hex_tile in state.board.hexes.values():
         if hex_tile.number_token != roll_value or hex_tile.hex_type == HexType.DESERT:
             continue
@@ -608,8 +626,14 @@ def _distribute_resources(state: GameState, roll_value: int) -> None:
                     amount += 1
                 if node_id in player.cities:
                     amount += 2
-            if amount:
-                player.resources[resource] += amount
+            demand[resource][player_id] += amount
+
+    for resource, supply in state.bank_counts().items():
+        owed = demand[resource]
+        if supply <= 0 or (sum(owed) > supply and sum(amount > 0 for amount in owed) > 1):
+            continue
+        for player, amount in zip(state.players, owed, strict=True):
+            player.resources[resource] += min(amount, supply)
 
 
 def _discard_combinations(player: PlayerState, amount: int) -> list[dict[Resource, int]]:

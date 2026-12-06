@@ -3,6 +3,7 @@
 import pytest
 
 from catan_engine.actions import Phase
+from catan_engine.resources import Resource
 from catan_engine.state import (
     LEGACY_RULES_VERSION,
     RULES_VERSION,
@@ -24,14 +25,15 @@ def test_to_dict_writes_current_rules_version():
     assert initialize_game(seed=0).to_dict()["rules_version"] == RULES_VERSION
 
 
-@pytest.mark.parametrize("version", [None, LEGACY_RULES_VERSION])
+@pytest.mark.parametrize("version", [None, LEGACY_RULES_VERSION, 2, 3])
 def test_active_legacy_game_must_be_restarted(version):
     data = _stale_award_state().to_dict()
     if version is None:
         del data["rules_version"]
     else:
         data["rules_version"] = version
-    with pytest.raises(UnsupportedStateVersion, match="saved game predates rules v2; start a new game"):
+    minimum = 2 if version in (None, LEGACY_RULES_VERSION) else RULES_VERSION
+    with pytest.raises(UnsupportedStateVersion, match=f"saved game predates rules v{minimum}; start a new game"):
         GameState.from_dict(data)
 
 
@@ -50,12 +52,36 @@ def test_legacy_load_of_finished_game_keeps_recorded_result():
     assert loaded.longest_road_owner == loaded.winner == 0
 
 
-@pytest.mark.parametrize("version", [2, RULES_VERSION])
-def test_supported_active_games_keep_serialized_fields(version):
+def test_current_active_games_keep_serialized_fields():
     state = _stale_award_state()
+    assert GameState.from_dict(state.to_dict()).to_dict() == state.to_dict()
+
+
+@pytest.mark.parametrize("version", [2, 3])
+def test_finished_unlimited_bank_save_keeps_overstocked_hands(version):
+    state = _stale_award_state()
+    state.phase = Phase.GAME_OVER
+    state.winner = 0
+    state.players[0].resources[Resource.WOOL] = 24
+    state.players[1].resources[Resource.WOOL] = 7
     data = state.to_dict()
     data["rules_version"] = version
-    assert GameState.from_dict(data).to_dict() == state.to_dict()
+    if version == 2:
+        del data["chance_counters"]
+
+    loaded = GameState.from_dict(data)
+
+    assert loaded.to_dict() == state.to_dict()
+    assert loaded.winner == 0
+
+
+@pytest.mark.parametrize("holdings", [(10, 10), (1, -1)])
+def test_current_active_save_rejects_impossible_bank_holdings(holdings):
+    state = _stale_award_state()
+    for player, amount in zip(state.players, holdings, strict=True):
+        player.resources[Resource.WOOL] = amount
+    with pytest.raises(ValueError, match="19-card bank"):
+        GameState.from_dict(state.to_dict())
 
 
 @pytest.mark.parametrize("phase", [Phase.MAIN, Phase.GAME_OVER])
