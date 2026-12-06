@@ -91,6 +91,18 @@ Key properties:
   `apply_action` falls back to `Random(state.rng_seed)`, so every roll from the
   same state gives the same value.
 
+### Player-view replay observations
+
+The engine's `player_view(replay, seat)` projects `header.initial_state` as an
+observation for that seat. In observation v3, the top-level
+`initial_state.observation_version` identifies the schema of this projection.
+The separate `header.observation_version` retains the version recorded when
+the archive was created and may be null.
+
+The v3 projection omits `chance_counters`. Its `pending_discards` contains
+objects with a `seat` and the number of resources that seat must discard in
+`count`. Earlier player views listed only the seat integers.
+
 ## Bot design (MCTSBot)
 
 ```text
