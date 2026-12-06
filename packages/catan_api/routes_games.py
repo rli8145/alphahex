@@ -16,7 +16,7 @@ from catan_eval import create_agent
 
 router = APIRouter()
 
-_BOT = create_agent("mcts")
+_BOT = create_agent("mcts", reload=True)
 
 
 @router.post("/games/new")

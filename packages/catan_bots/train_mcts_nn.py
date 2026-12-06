@@ -538,7 +538,10 @@ def collect_game_examples(
         root_dirichlet_alpha=SELFPLAY_DIRICHLET_ALPHA,
         root_dirichlet_epsilon=SELFPLAY_DIRICHLET_EPSILON,
     )
-    bots = [create_agent(spec, value_network=seat_network, search_options=options) for seat_network in networks]
+    bots = [
+        create_agent(spec, value_network=seat_network, search_options=options, pin_value_network=False)
+        for seat_network in networks
+    ]
     positions: list[RecordedPosition] = []
 
     def record(state: GameState, action: Action, info: dict | None) -> None:
@@ -549,7 +552,9 @@ def collect_game_examples(
             target = max(distribution, key=distribution.get) if distribution else action_policy_label(action)
             positions.append(RecordedPosition(features, seat, target, distribution))
 
-    game = play_game(bots, seed=seed, max_turns=max_turns, on_action=record)
+    game = play_game(bots, seed=seed, max_turns=max_turns, on_action=record, describe_agents=False)
+    if game.failure is not None:
+        positions.clear()
     final_score = list(game.final_score)
     winner = game.winner
 
@@ -843,8 +848,8 @@ def _play_evaluation_game(
 ) -> dict[str, Any]:
     spec = _search_spec(iterations, rollout_depth, branch_limit)
     networks = (candidate, current) if candidate_player == 0 else (current, candidate)
-    bots = [create_agent(spec, value_network=network) for network in networks]
-    game = play_game(bots, seed=seed, max_turns=max_turns)
+    bots = [create_agent(spec, value_network=network, pin_value_network=False) for network in networks]
+    game = play_game(bots, seed=seed, max_turns=max_turns, describe_agents=False)
     return {
         "winner": game.winner,
         "final_score": list(game.final_score),
