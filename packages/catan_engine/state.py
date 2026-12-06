@@ -205,7 +205,11 @@ class GameState:
         They differ only during DISCARD, where `current_player` is the discarder and the
         turn belongs to the player who rolled the 7 (`pending_robber_player`). In every
         other phase, including setup, robber moves and steals, the chooser owns the turn.
+        In GAME_OVER it is the winner, since `current_player` may still point at a pending
+        discarder when the roller's win was recorded.
         """
+        if self.phase == Phase.GAME_OVER and self.winner is not None:
+            return int(self.winner)
         if self.phase == Phase.DISCARD and self.pending_robber_player is not None:
             return int(self.pending_robber_player)
         return self.current_player

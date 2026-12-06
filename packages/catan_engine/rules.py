@@ -123,6 +123,9 @@ def apply_action(state: GameState, action: Action, rng: random.Random | None = N
     new_state.action_log.append(action.to_dict())
     if new_state.phase != Phase.GAME_OVER:
         _maybe_win(new_state, turn_owner)
+    if action.action_type == ActionType.END_TURN and new_state.phase != Phase.GAME_OVER:
+        # A player who already sits at the target wins as soon as their turn begins.
+        _maybe_win(new_state, new_state.turn_owner())
     return new_state
 
 

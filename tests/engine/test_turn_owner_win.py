@@ -67,8 +67,8 @@ def test_non_turn_owner_discard_does_not_win():
     assert after.current_player == 0
 
 
-def test_out_of_turn_target_wins_on_own_turn():
-    """The discarder who sits at the target wins once their own turn's first action resolves."""
+def test_out_of_turn_target_wins_when_own_turn_begins():
+    """The discarder who sits at the target wins as soon as the turn passes to them."""
     state = _discard_state()
     discard = next(a for a in get_legal_actions(state) if a.action_type == ActionType.DISCARD)
     state = apply_action(state, discard)
@@ -78,11 +78,30 @@ def test_out_of_turn_target_wins_on_own_turn():
         state = apply_action(state, get_legal_actions(state)[0])
     assert state.winner is None
     state = apply_action(state, Action(ActionType.END_TURN, 0))
-    assert state.winner is None
-    assert state.turn_owner() == 1
-    state = apply_action(state, Action(ActionType.ROLL_DICE, 1, {"roll": 8}))
     assert state.winner == 1
     assert state.phase == Phase.GAME_OVER
+    assert state.turn_owner() == 1
+    assert get_legal_actions(state) == []
+
+
+def test_end_turn_outgoing_player_win_takes_precedence():
+    """If the outgoing turn owner is at the target, they win before the handoff check."""
+    state = _main_state()
+    state.players[0].settlements = {0, 10}
+    state.players[0].dev_cards[DevCard.VICTORY_POINT] = TARGET - 2
+    state.players[1].settlements = {20, 30}
+    state.players[1].dev_cards[DevCard.VICTORY_POINT] = TARGET - 2
+    # Unreachable in play (the earlier action would have won); isolates END_TURN ordering.
+    after = apply_action(state, Action(ActionType.END_TURN, 0))
+    assert after.winner == 0
+
+
+def test_end_turn_without_target_continues():
+    state = _main_state()
+    after = apply_action(state, Action(ActionType.END_TURN, 0))
+    assert after.winner is None
+    assert after.phase == Phase.ROLL
+    assert after.current_player == 1
 
 
 def _hand_built_discard_state(pending: set[int]) -> GameState:
@@ -120,6 +139,19 @@ def test_other_seat_discard_checks_turn_owner_not_discarder():
     after = apply_action(state, discard)
     # Before T0.9 the discarder (player 1, below target) was checked and nobody won.
     assert after.winner == 0
+
+
+def test_two_pending_discards_terminal_state_reports_winner_as_turn_owner():
+    """The roller's discard moves current_player to the other discarder before the win lands."""
+    state = _hand_built_discard_state({0, 1})
+    assert state.current_player == 0
+    discard = next(a for a in get_legal_actions(state) if a.action_type == ActionType.DISCARD and a.player_id == 0)
+    after = apply_action(state, discard)
+    assert after.phase == Phase.GAME_OVER
+    assert after.winner == 0
+    assert after.current_player == 1  # chooser pointer left on the next discarder
+    assert after.turn_owner() == 0
+    assert get_legal_actions(after) == []
 
 
 def test_own_turn_vp_card_purchase_wins_immediately():
