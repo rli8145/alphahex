@@ -1,12 +1,25 @@
 import json
 import os
 import random
+from dataclasses import replace
 from functools import partial
+from time import monotonic
 
 import pytest
 
 from catan_bots import available_bots, create_bot, mcts_bot, value_network
-from catan_engine import Action, ActionType, GameConfig, apply_action, get_legal_actions, initialize_game, simulator
+from catan_engine import (
+    Action,
+    ActionType,
+    DevCard,
+    GameConfig,
+    Phase,
+    Resource,
+    apply_action,
+    get_legal_actions,
+    initialize_game,
+    simulator,
+)
 from catan_eval import AGENT_REGISTRY_VERSION, create_agent
 from catan_eval import agents
 
@@ -60,6 +73,16 @@ def test_factory_rejects_unsupported_options(spec, message):
         create_agent(spec)
 
 
+def test_factory_requires_a_string():
+    with pytest.raises(TypeError, match="agent spec must be a string"):
+        create_agent(None)
+
+
+def test_unknown_agent_lists_valid_names():
+    with pytest.raises(ValueError, match="valid names: random, greedy, heuristic, legacy, mcts, optimal, nn"):
+        create_agent("missing")
+
+
 def test_nn_is_reserved():
     with pytest.raises(NotImplementedError, match="T4.x"):
         create_agent("nn:ckpt=model.json,sims=4")
@@ -67,32 +90,104 @@ def test_nn_is_reserved():
 
 def test_greedy_evaluates_all_actions_from_same_rng_state(monkeypatch):
     state = initialize_game(config=GameConfig(starting_player=0), seed=0)
+    state.action_log.append({"prior": "action"})
     legal_actions = get_legal_actions(state)
     rng = random.Random(42)
     original_rng_state = rng.getstate()
     original_state = state.to_dict()
     trials = []
 
-    def apply_and_record(state, action, trial_rng):
-        trials.append((action, trial_rng.random()))
-        return apply_action(state, action, trial_rng)
+    def apply_and_record(trial_root, action, trial_rng):
+        assert trial_root is not state
+        assert trial_root.action_log == []
+        trials.append((action, trial_rng.getstate()))
+        return apply_action(trial_root, action, trial_rng)
 
     monkeypatch.setattr(agents, "apply_action", apply_and_record)
     chosen = create_agent("greedy").choose_action({"_state": state, "player_id": 0}, legal_actions, rng)
 
     assert len(legal_actions) > 1
-    expected_draw = random.Random(42).random()
-    assert trials == [(action, expected_draw) for action in legal_actions]
+    trial_state = trials[0][1]
+    assert trial_state != original_rng_state
+    assert trials == [(action, trial_state) for action in legal_actions]
     assert rng.getstate() == original_rng_state
     assert state.to_dict() == original_state
-    assert chosen == max(
-        legal_actions, key=lambda action: mcts_bot._evaluate_state(apply_action(state, action, random.Random(42)), 0)
-    )
+    def score(action):
+        successor = apply_action(state, action, random.Random(42))
+        return mcts_bot._evaluate_state(successor, 0) + mcts_bot._action_tactical_value(state, successor, 0, action)
+
+    assert chosen == max(legal_actions, key=score)
 
 
 def test_greedy_takes_first_roll_action_without_state():
     legal_actions = [Action(ActionType.ROLL_DICE, 0, {"roll": roll}) for roll in (2, 12)]
     assert create_agent("greedy").choose_action({"phase": "ROLL"}, legal_actions, random.Random(0)) == legal_actions[0]
+
+
+def test_greedy_uses_discard_heuristic_without_trials(monkeypatch):
+    state = initialize_game(seed=0)
+    state.phase = Phase.DISCARD
+    state.pending_discards = {0}
+    state.players[0].resources.update({Resource.LUMBER: 5, Resource.ORE: 5})
+    legal_actions = get_legal_actions(state)
+
+    def unexpected_trial(*args):
+        pytest.fail("discard should bypass greedy trials")
+
+    monkeypatch.setattr(agents, "apply_action", unexpected_trial)
+    rng = random.Random(0)
+    rng_state = rng.getstate()
+    action = create_agent("greedy").choose_action({"_state": state, "player_id": 0}, legal_actions, rng)
+    assert len(legal_actions) > 1
+    assert action in legal_actions
+    assert action.payload["resources"] == {"LUMBER": 5}
+    assert rng.getstate() == rng_state
+
+
+def test_greedy_knight_trial_does_not_see_actual_steal(monkeypatch):
+    state = initialize_game(config=GameConfig(friendly_robber=False, starting_player=0), seed=0)
+    state.phase = Phase.MAIN
+    state.players[0].dev_cards[DevCard.KNIGHT] = 1
+    hex_id = next(hex_id for hex_id in state.board.hexes if hex_id != state.board.robber_hex_id)
+    state.players[1].settlements.add(state.board.hexes[hex_id].node_ids[0])
+    state.players[1].resources.update({Resource.LUMBER: 1, Resource.ORE: 1})
+    legal_actions = get_legal_actions(state)
+    rng = random.Random(2)
+    original_rng_state = rng.getstate()
+    original_state = state.to_dict()
+    trial_steals = {}
+
+    def record_steal(root, action, trial_rng):
+        successor = apply_action(root, action, trial_rng)
+        stolen = successor.action_log[-1]["payload"].get("stolen_resource")
+        if stolen is not None:
+            trial_steals[action.payload["robber_hex_id"]] = stolen
+        return successor
+
+    monkeypatch.setattr(agents, "apply_action", record_steal)
+    action = create_agent("greedy").choose_action({"_state": state, "player_id": 0}, legal_actions, rng)
+    assert action in legal_actions
+    assert action.action_type == ActionType.PLAY_KNIGHT
+    assert rng.getstate() == original_rng_state
+    assert state.to_dict() == original_state
+    actual = apply_action(state, action, rng)
+    assert trial_steals[action.payload["robber_hex_id"]] != actual.action_log[-1]["payload"]["stolen_resource"]
+
+
+def test_greedy_self_play_builds_early_and_scores():
+    result = simulator.run_game(
+        create_agent("greedy"), create_agent("greedy"), seed=3, max_turns=150, save_replay_file=False
+    )
+    turn = 1
+    for action in result["action_log"]:
+        if action["action_type"] in {"BUILD_ROAD", "BUILD_SETTLEMENT"}:
+            break
+        turn += action["action_type"] == "END_TURN"
+    else:
+        pytest.fail("greedy self-play never built a road or settlement after setup")
+    assert turn <= 10
+    assert sum(result["final_score"]) > 8
+    assert result["illegal_action_count"] == result["crash_count"] == 0
 
 
 def test_agent_identity_is_stable_and_json_serializable():
@@ -101,15 +196,22 @@ def test_agent_identity_is_stable_and_json_serializable():
     assert json.loads(json.dumps(identity)) == identity
     assert identity["registry_version"] == AGENT_REGISTRY_VERSION
     assert identity["name"] == agent.name == "heuristic"
-    assert identity["spec"] == "heuristic:b=3,it=8"
+    assert identity["spec"] == "heuristic:b=3,d=6,it=8"
+    assert agent.requested_spec == "Heuristic:it=8,b=3"
     assert identity["config"] == agent.config
     assert identity["config"]["iterations"] == 8
     assert identity["config"]["rollout_depth"] == mcts_bot.MCTSBot(use_value_network=False).rollout_depth
     assert identity["config"]["branch_limit"] == 3
     assert identity["config"]["use_value_network"] is False
-    assert identity["model_digest"] is None
+    assert len(identity["model_digest"]) == 64
     agent.config["weights"]["own_vp"] = 0.0
     assert agent.describe() == identity == create_agent("heuristic:b=3,it=8").describe()
+
+
+def test_heuristic_specs_normalize_defaults_and_leading_zeroes():
+    default = create_agent("heuristic").describe()
+    assert default["spec"] == "heuristic:b=6,d=6,it=4"
+    assert create_agent(" Heuristic:it=004 , d=06,b=006 ").describe() == default
 
 
 def test_mcts_aliases_match_existing_fixed_seed_decision():
@@ -117,30 +219,85 @@ def test_mcts_aliases_match_existing_fixed_seed_decision():
     observation = {"_state": state, "player_id": 0}
     legal_actions = get_legal_actions(state)
     expected = create_bot("mcts").choose_action(observation, legal_actions, random.Random(0))
-    for spec in ("mcts", "optimal"):
+    canonical = create_agent("mcts").describe()
+    for spec in ("mcts", " OPTIMAL "):
         agent = create_agent(spec)
         assert agent.choose_action(observation, legal_actions, random.Random(0)) == expected
         assert agent.name == "mcts"
-        assert agent.describe()["spec"] == spec
+        assert agent.requested_spec == spec
+        assert agent.describe() == canonical
+
+
+def test_search_decision_info_is_copied_and_cleared():
+    agent = create_agent("heuristic")
+    action = Action(ActionType.ROLL_DICE, 0)
+    assert agent.last_decision_info() is None
+    assert agent.choose_action({}, [action], random.Random(0), deadline=monotonic() + 5) is action
+    info = agent.last_decision_info()
+    label = mcts_bot.action_policy_label(action)
+    assert info == {"policy_distribution": {label: 1.0}}
+    info["policy_distribution"].clear()
+    assert agent.last_decision_info() == {"policy_distribution": {label: 1.0}}
+    agent.reset(seat=0)
+    assert agent.last_decision_info() is None
+    agent.choose_action({}, [action], random.Random(0))
+    assert agent.choose_action({}, [action], random.Random(0), deadline=0) is action
+    assert agent.last_decision_info() is None
+    assert create_agent("greedy").last_decision_info() is None
+
+
+def _network_data(output_bias=0.0):
+    input_size = len(value_network.FEATURE_NAMES)
+    return {
+        "input_size": input_size,
+        "hidden_size": 1,
+        "hidden_weights": [[0.0] * input_size],
+        "hidden_bias": [0.0],
+        "output_weights": [0.0],
+        "output_bias": output_bias,
+    }
+
+
+def test_search_overrides_change_identity_and_pin_snapshot(monkeypatch):
+    original_choose = mcts_bot.MCTSBot.choose_action
+    weights_seen = []
+    models_seen = []
+
+    def record_model(bot, observation, legal_actions, rng):
+        weights_seen.append(bot.weights)
+        models_seen.append(bot.value_network.to_dict())
+        return original_choose(bot, observation, legal_actions, rng)
+
+    monkeypatch.setattr(mcts_bot.MCTSBot, "choose_action", record_model)
+    weights = replace(mcts_bot.DEFAULT_WEIGHTS, own_vp=30.0)
+    network = value_network.ValueNetwork.from_dict(_network_data())
+    expected = network.to_dict()
+    agent = create_agent("heuristic", weights=weights, value_network=network)
+    identity = agent.describe()
+    assert identity["config"]["weights"] == weights.to_dict()
+    assert identity["config"]["use_value_network"] is True
+    assert len(identity["config"]["value_network_digest"]) == 64
+    assert identity == create_agent("heuristic:it=04", weights=weights, value_network=network).describe()
+    assert identity["model_digest"] != create_agent("heuristic", value_network=network).describe()["model_digest"]
+    network.output_bias = value_network.ValueNetwork.from_dict(_network_data(1.0)).output_bias
+    changed = create_agent("heuristic", weights=weights, value_network=network).describe()
+    assert identity["model_digest"] != changed["model_digest"]
+    assert identity["config"]["value_network_digest"] != changed["config"]["value_network_digest"]
+    agent.choose_action({}, [Action(ActionType.ROLL_DICE, 0)], random.Random(0))
+    assert weights_seen == [weights]
+    assert models_seen == [expected]
+    assert agent.describe() == identity
 
 
 def test_mcts_pins_the_loaded_model(tmp_path, monkeypatch):
     path = tmp_path / "value_network.json"
     monkeypatch.setattr(value_network, "DEFAULT_VALUE_NETWORK_PATH", path)
     monkeypatch.setattr(mcts_bot, "DEFAULT_VALUE_NETWORK_PATH", path)
-    input_size = len(value_network.FEATURE_NAMES)
     data = {
         "schema_version": 1,
         "kind": "mcts_value_network",
         "training": {"serving_ready": True},
-        "network": {
-            "input_size": input_size,
-            "hidden_size": 1,
-            "hidden_weights": [[0.0] * input_size],
-            "hidden_bias": [0.0],
-            "output_weights": [0.0],
-            "output_bias": 0.0,
-        },
+        "network": _network_data(),
     }
     path.write_text(json.dumps(data), encoding="utf-8")
     agent = create_agent("mcts")
@@ -170,3 +327,28 @@ def test_simulator_cli_accepts_specs(capsys, monkeypatch):
     summary = json.loads(capsys.readouterr().out)
     assert summary["games_played"] == 1
     assert summary["illegal_action_count"] == summary["crash_count"] == 0
+
+
+def test_simulator_calls_optional_reset_before_play():
+    resets = []
+
+    class BotWithReset:
+        def reset(self, seat):
+            resets.append(seat)
+
+        def choose_action(self, observation, legal_actions, rng):
+            assert resets == [0, 1]
+            return legal_actions[0]
+
+    result = simulator.run_game(
+        BotWithReset(), BotWithReset(), config=GameConfig(target_vp=1), save_replay_file=False
+    )
+    assert resets == [0, 1]
+    assert result["illegal_action_count"] == result["crash_count"] == 0
+
+
+def test_simulator_cli_rejects_bad_spec(capsys):
+    with pytest.raises(SystemExit) as exc:
+        simulator.main(["--bot-a", "heuristic:it=0", "--no-replay"])
+    assert exc.value.code == 2
+    assert "heuristic option it must be a positive integer" in capsys.readouterr().err

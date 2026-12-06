@@ -23,6 +23,10 @@ def run_game(
     rng = random.Random(seed)
     state = initialize_game(config=config, seed=seed)
     bots = [bot_a, bot_b]
+    for seat, bot in enumerate(bots):
+        reset = getattr(bot, "reset", None)
+        if reset is not None:
+            reset(seat)
     illegal_action_count = 0
     crash_count = 0
     max_actions = max_turns * 200

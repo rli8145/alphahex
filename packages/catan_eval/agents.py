@@ -9,23 +9,27 @@ import re
 from collections.abc import Callable, Mapping
 from copy import deepcopy
 from dataclasses import dataclass
+from functools import partial
+from time import monotonic
 from types import MappingProxyType
 from typing import Any, Protocol, TypedDict
 
 from catan_bots import EvaluationWeights, MCTSBot, ValueNetwork, create_bot, load_value_network
-from catan_bots.mcts_bot import DEFAULT_WEIGHTS, _evaluate_state
+from catan_bots.mcts_bot import DEFAULT_WEIGHTS, _action_tactical_value, _evaluate_state, _least_valuable_discard
 from catan_engine.actions import Action, Phase
 from catan_engine.rules import apply_action
 
 AGENT_REGISTRY_VERSION = 1
 _IDENTIFIER = re.compile(r"[a-z][a-z0-9_-]*")
 _HEURISTIC_OPTIONS = {"it": "iterations", "d": "rollout_depth", "b": "branch_limit"}
+_AGENT_NAMES = ("random", "greedy", "heuristic", "legacy", "mcts", "optimal", "nn")
 
 
 class AgentIdentity(TypedDict):
     """JSON-serializable identity for the settings and model pinned to an agent.
 
-    model_digest is the SHA-256 of the loaded model's canonical JSON, or None.
+    model_digest hashes the canonical JSON of the effective weights and network.
+    Agents without either use None.
     """
 
     registry_version: int
@@ -99,6 +103,8 @@ def parse_spec(spec: str) -> AgentSpec:
     delimit options and cannot occur in a value. The factory validates which
     names and options it supports.
     """
+    if not isinstance(spec, str):
+        raise TypeError(f"agent spec must be a string, got {type(spec).__name__}")
     name, separator, option_text = spec.partition(":")
     name = name.strip().lower()
     if not _IDENTIFIER.fullmatch(name):
@@ -124,11 +130,16 @@ def create_agent(
     weights: EvaluationWeights | None = None,
     value_network: ValueNetwork | None = None,
 ) -> Agent:
-    """Build an agent from a spec, pinning its config and model at creation."""
-    if weights is not None or value_network is not None:
-        raise NotImplementedError("agent overrides are not available yet")
+    """Build an agent from a spec, pinning its config and model at creation.
+
+    Greedy accepts custom heuristic weights. Heuristic and MCTS search accept
+    custom weights and an explicit value network. Without a network override,
+    heuristic uses weights only and MCTS loads the serving checkpoint, if any.
+    """
     parsed = parse_spec(spec)
     name = parsed.name
+    if name not in _AGENT_NAMES:
+        raise ValueError(f"unknown agent: {name}; valid names: {', '.join(_AGENT_NAMES)}")
     if name == "nn":
         raise NotImplementedError("nn agent specs are reserved for the T4.x neural tasks")
     if name == "heuristic":
@@ -139,26 +150,45 @@ def create_agent(
             if not value.isascii() or not value.isdecimal() or int(value) < 1:
                 raise ValueError(f"heuristic option {key} must be a positive integer")
             settings[_HEURISTIC_OPTIONS[key]] = int(value)
-        return _search_agent(parsed, MCTSBot(use_value_network=False, **settings), spec)
-    if name not in {"random", "greedy", "legacy", "mcts", "optimal"}:
-        raise ValueError(f"unknown agent: {name}")
+        network = _snapshot_network(value_network)
+        bot = MCTSBot(use_value_network=False, weights=weights, value_network=network, **settings)
+        return _search_agent("heuristic", spec, bot)
     if parsed.options:
         raise ValueError(f"agent {name} does not accept options")
     if name == "random":
+        if weights is not None or value_network is not None:
+            raise ValueError("random does not accept model overrides")
         return _RegisteredAgent(name, spec, str(parsed), {}, _choose_random)
     if name == "greedy":
-        return _RegisteredAgent(name, spec, str(parsed), {"weights": DEFAULT_WEIGHTS.to_dict()}, _choose_greedy)
+        if value_network is not None:
+            raise ValueError("greedy does not accept a value network override")
+        effective_weights = weights or DEFAULT_WEIGHTS
+        settings = {"weights": effective_weights.to_dict()}
+        return _RegisteredAgent(
+            name,
+            spec,
+            str(parsed),
+            settings,
+            partial(_choose_greedy, weights=effective_weights),
+            _model_digest=_model_digest(settings["weights"], None),
+        )
     if name == "legacy":
+        if weights is not None or value_network is not None:
+            raise ValueError("legacy does not accept model overrides")
         try:
             bot = create_bot("legacy")
         except ValueError as exc:
             raise ValueError("legacy agent is unavailable; it requires the frozen T0.3 bot") from exc
-        return _search_agent(parsed, bot, spec)
+        return _search_agent("legacy", spec, bot)
 
     # Match the default MCTSBot's checkpoint selection at construction time.
     # Passing the snapshot explicitly disables checkpoint refresh during play.
-    network = load_value_network(require_serving_ready=True)
-    return _search_agent(parsed, MCTSBot(value_network=network, use_value_network=False), spec)
+    network = (
+        _snapshot_network(value_network)
+        if value_network is not None
+        else load_value_network(require_serving_ready=True)
+    )
+    return _search_agent("mcts", spec, MCTSBot(weights=weights, value_network=network, use_value_network=False))
 
 
 @dataclass(frozen=True)
@@ -169,6 +199,7 @@ class _RegisteredAgent:
     _config: dict[str, Any]
     _choose: Callable[[dict, list[Action], random.Random], Action]
     _model_digest: str | None = None
+    _search_bot: Any = None
 
     @property
     def config(self) -> dict[str, Any]:
@@ -191,38 +222,74 @@ class _RegisteredAgent:
         *,
         deadline: float | None = None,
     ) -> Action:
+        if deadline is not None and monotonic() >= deadline:
+            self._clear_policy()
+            return legal_actions[0]
         return self._choose(observation, legal_actions, rng)
 
     def last_decision_info(self) -> dict | None:
-        return None
+        if self._search_bot is None or self._search_bot.last_policy_distribution is None:
+            return None
+        return {"policy_distribution": dict(self._search_bot.last_policy_distribution)}
 
     def reset(self, seat: int) -> None:
-        """These adapters have no per-game state to clear yet."""
+        self._clear_policy()
 
+    def _clear_policy(self) -> None:
+        if self._search_bot is not None:
+            self._search_bot.last_policy_target = None
+            self._search_bot.last_policy_distribution = None
 
 def _choose_random(observation: dict, legal_actions: list[Action], rng: random.Random) -> Action:
     return rng.choice(legal_actions)
 
 
-def _choose_greedy(observation: dict, legal_actions: list[Action], rng: random.Random) -> Action:
-    if len(legal_actions) == 1 or observation.get("phase") == Phase.ROLL:
+def _choose_greedy(
+    observation: dict, legal_actions: list[Action], rng: random.Random, *, weights: EvaluationWeights
+) -> Action:
+    state = observation.get("_state")
+    phase = state.phase if state is not None else observation.get("phase")
+    if len(legal_actions) == 1 or phase == Phase.ROLL:
         return legal_actions[0]
+    if phase == Phase.DISCARD:
+        return _least_valuable_discard(legal_actions)
 
-    state = observation["_state"]
+    state = observation["_state"].clone()
+    state.action_log = []
     player_id = observation["player_id"]
     trial_rng = random.Random(0)
-    rng_state = rng.getstate()
+    trial_rng.setstate(rng.getstate())
+    # Reseed from a private copy so hypothetical steals don't reuse the real
+    # outcome while the simulator still shares its RNG with agents (T1.2/T1.5).
+    trial_rng.seed(trial_rng.getrandbits(128) ^ 0x9E3779B9)
+    trial_state = trial_rng.getstate()
 
     def score(action: Action) -> float:
-        trial_rng.setstate(rng_state)
+        trial_rng.setstate(trial_state)
         successor = apply_action(state, action, trial_rng)
-        return _evaluate_state(successor, player_id)
+        return _evaluate_state(successor, player_id, weights) + _action_tactical_value(
+            state, successor, player_id, action
+        )
 
     return max(legal_actions, key=score)
 
 
-def _search_agent(spec: AgentSpec, bot: Any, requested_spec: str) -> Agent:
+def _snapshot_network(network: ValueNetwork | None) -> ValueNetwork | None:
+    return ValueNetwork.from_dict(network.to_dict()) if network is not None else None
+
+
+def _digest(data: dict) -> str:
+    payload = json.dumps(data, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def _model_digest(weights: dict, network: dict | None) -> str:
+    return _digest({"weights": weights, "value_network": network})
+
+
+def _search_agent(name: str, requested_spec: str, bot: Any) -> Agent:
     """Adapt the shared settings of the current and frozen MCTS bots."""
+    network = bot.value_network.to_dict() if bot.value_network is not None else None
     settings = {
         "iterations": bot.iterations,
         "rollout_depth": bot.rollout_depth,
@@ -233,11 +300,16 @@ def _search_agent(spec: AgentSpec, bot: Any, requested_spec: str) -> Agent:
         "root_dirichlet_alpha": bot.root_dirichlet_alpha,
         "root_dirichlet_epsilon": bot.root_dirichlet_epsilon,
         "weights": bot.weights.to_dict(),
-        "use_value_network": bot.value_network is not None,
+        "use_value_network": network is not None,
+        "value_network_digest": _digest(network) if network is not None else None,
     }
-    digest = None
-    if bot.value_network is not None:
-        model = json.dumps(bot.value_network.to_dict(), sort_keys=True, separators=(",", ":"))
-        digest = hashlib.sha256(model.encode("utf-8")).hexdigest()
-    name = "mcts" if spec.name == "optimal" else spec.name
-    return _RegisteredAgent(name, requested_spec, str(spec), settings, bot.choose_action, digest)
+    options = (
+        {key: str(settings[field]) for key, field in _HEURISTIC_OPTIONS.items()}
+        if name == "heuristic"
+        else {}
+    )
+    spec = str(AgentSpec(name, options))
+    digest = _model_digest(settings["weights"], network)
+    return _RegisteredAgent(
+        name, requested_spec, spec, settings, bot.choose_action, _model_digest=digest, _search_bot=bot
+    )
