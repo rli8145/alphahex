@@ -1,0 +1,1069 @@
+{
+ "schema_version": 2,
+ "source": "LegacyMCTSBot() (catan_bots/legacy/legacy_mcts.py)",
+ "generated_at": {
+  "commit": "cb7c879c8560a1ea49e21c0d9df4a855967b7c20",
+  "dirty": false,
+  "rules_version": 2
+ },
+ "baseline": "decisions first recorded from MCTSBot(use_value_network=False) at 5b27b2e (mcts_bot.py identical to 6c3145a)",
+ "stop_rule": {
+  "max_decisions": 40,
+  "max_turn": 20,
+  "max_roads": 4
+ },
+ "games": {
+  "0": [
+   {
+    "turn": 1,
+    "phase": "SETUP_SETTLEMENT",
+    "player": 1,
+    "legal_count": 54,
+    "key": [
+     "PLACE_SETTLEMENT",
+     1,
+     [
+      [
+       "node_id",
+       32
+      ]
+     ]
+    ]
+   },
+   {
+    "turn": 1,
+    "phase": "SETUP_ROAD",
+    "player": 1,
+    "legal_count": 3,
+    "key": [
+     "PLACE_ROAD",
+     1,
+     [
+      [
+       "edge_id",
+       46
+      ]
+     ]
+    ]
+   },
+   {
+    "turn": 1,
+    "phase": "SETUP_SETTLEMENT",
+    "player": 0,
+    "legal_count": 50,
+    "key": [
+     "PLACE_SETTLEMENT",
+     0,
+     [
+      [
+       "node_id",
+       21
+      ]
+     ]
+    ]
+   },
+   {
+    "turn": 1,
+    "phase": "SETUP_ROAD",
+    "player": 0,
+    "legal_count": 3,
+    "key": [
+     "PLACE_ROAD",
+     0,
+     [
+      [
+       "edge_id",
+       23
+      ]
+     ]
+    ]
+   },
+   {
+    "turn": 1,
+    "phase": "SETUP_SETTLEMENT",
+    "player": 0,
+    "legal_count": 46,
+    "key": [
+     "PLACE_SETTLEMENT",
+     0,
+     [
+      [
+       "node_id",
+       22
+      ]
+     ]
+    ]
+   },
+   {
+    "turn": 1,
+    "phase": "SETUP_ROAD",
+    "player": 0,
+    "legal_count": 3,
+    "key": [
+     "PLACE_ROAD",
+     0,
+     [
+      [
+       "edge_id",
+       33
+      ]
+     ]
+    ]
+   },
+   {
+    "turn": 1,
+    "phase": "SETUP_SETTLEMENT",
+    "player": 1,
+    "legal_count": 42,
+    "key": [
+     "PLACE_SETTLEMENT",
+     1,
+     [
+      [
+       "node_id",
+       40
+      ]
+     ]
+    ]
+   },
+   {
+    "turn": 1,
+    "phase": "SETUP_ROAD",
+    "player": 1,
+    "legal_count": 3,
+    "key": [
+     "PLACE_ROAD",
+     1,
+     [
+      [
+       "edge_id",
+       56
+      ]
+     ]
+    ]
+   },
+   {
+    "turn": 1,
+    "phase": "ROLL",
+    "player": 1,
+    "legal_count": 1,
+    "key": [
+     "ROLL_DICE",
+     1,
+     []
+    ]
+   },
+   {
+    "turn": 1,
+    "phase": "MAIN",
+    "player": 1,
+    "legal_count": 2,
+    "key": [
+     "BUY_DEV_CARD",
+     1,
+     []
+    ]
+   },
+   {
+    "turn": 1,
+    "phase": "MAIN",
+    "player": 1,
+    "legal_count": 1,
+    "key": [
+     "END_TURN",
+     1,
+     []
+    ]
+   },
+   {
+    "turn": 2,
+    "phase": "ROLL",
+    "player": 0,
+    "legal_count": 1,
+    "key": [
+     "ROLL_DICE",
+     0,
+     []
+    ]
+   },
+   {
+    "turn": 2,
+    "phase": "MAIN",
+    "player": 0,
+    "legal_count": 2,
+    "key": [
+     "BUY_DEV_CARD",
+     0,
+     []
+    ]
+   },
+   {
+    "turn": 2,
+    "phase": "MAIN",
+    "player": 0,
+    "legal_count": 1,
+    "key": [
+     "END_TURN",
+     0,
+     []
+    ]
+   },
+   {
+    "turn": 3,
+    "phase": "ROLL",
+    "player": 1,
+    "legal_count": 1,
+    "key": [
+     "ROLL_DICE",
+     1,
+     []
+    ]
+   },
+   {
+    "turn": 3,
+    "phase": "MOVE_ROBBER",
+    "player": 1,
+    "legal_count": 8,
+    "key": [
+     "MOVE_ROBBER",
+     1,
+     [
+      [
+       "hex_id",
+       11
+      ]
+     ]
+    ]
+   },
+   {
+    "turn": 3,
+    "phase": "MAIN",
+    "player": 1,
+    "legal_count": 1,
+    "key": [
+     "END_TURN",
+     1,
+     []
+    ]
+   },
+   {
+    "turn": 4,
+    "phase": "ROLL",
+    "player": 0,
+    "legal_count": 1,
+    "key": [
+     "ROLL_DICE",
+     0,
+     []
+    ]
+   },
+   {
+    "turn": 4,
+    "phase": "MAIN",
+    "player": 0,
+    "legal_count": 9,
+    "key": [
+     "PLAY_KNIGHT",
+     0,
+     [
+      [
+       "robber_hex_id",
+       3
+      ]
+     ]
+    ]
+   },
+   {
+    "turn": 4,
+    "phase": "MAIN",
+    "player": 0,
+    "legal_count": 1,
+    "key": [
+     "END_TURN",
+     0,
+     []
+    ]
+   },
+   {
+    "turn": 5,
+    "phase": "ROLL",
+    "player": 1,
+    "legal_count": 1,
+    "key": [
+     "ROLL_DICE",
+     1,
+     []
+    ]
+   },
+   {
+    "turn": 5,
+    "phase": "MOVE_ROBBER",
+    "player": 1,
+    "legal_count": 8,
+    "key": [
+     "MOVE_ROBBER",
+     1,
+     [
+      [
+       "hex_id",
+       2
+      ]
+     ]
+    ]
+   },
+   {
+    "turn": 5,
+    "phase": "MAIN",
+    "player": 1,
+    "legal_count": 1,
+    "key": [
+     "END_TURN",
+     1,
+     []
+    ]
+   },
+   {
+    "turn": 6,
+    "phase": "ROLL",
+    "player": 0,
+    "legal_count": 1,
+    "key": [
+     "ROLL_DICE",
+     0,
+     []
+    ]
+   },
+   {
+    "turn": 6,
+    "phase": "MAIN",
+    "player": 0,
+    "legal_count": 1,
+    "key": [
+     "END_TURN",
+     0,
+     []
+    ]
+   },
+   {
+    "turn": 7,
+    "phase": "ROLL",
+    "player": 1,
+    "legal_count": 1,
+    "key": [
+     "ROLL_DICE",
+     1,
+     []
+    ]
+   },
+   {
+    "turn": 7,
+    "phase": "MAIN",
+    "player": 1,
+    "legal_count": 1,
+    "key": [
+     "END_TURN",
+     1,
+     []
+    ]
+   },
+   {
+    "turn": 8,
+    "phase": "ROLL",
+    "player": 0,
+    "legal_count": 1,
+    "key": [
+     "ROLL_DICE",
+     0,
+     []
+    ]
+   },
+   {
+    "turn": 8,
+    "phase": "MAIN",
+    "player": 0,
+    "legal_count": 5,
+    "key": [
+     "MARITIME_TRADE",
+     0,
+     [
+      [
+       "give",
+       "GRAIN"
+      ],
+      [
+       "give_count",
+       4
+      ],
+      [
+       "receive",
+       "ORE"
+      ]
+     ]
+    ]
+   },
+   {
+    "turn": 8,
+    "phase": "MAIN",
+    "player": 0,
+    "legal_count": 1,
+    "key": [
+     "END_TURN",
+     0,
+     []
+    ]
+   },
+   {
+    "turn": 9,
+    "phase": "ROLL",
+    "player": 1,
+    "legal_count": 1,
+    "key": [
+     "ROLL_DICE",
+     1,
+     []
+    ]
+   },
+   {
+    "turn": 9,
+    "phase": "MAIN",
+    "player": 1,
+    "legal_count": 2,
+    "key": [
+     "END_TURN",
+     1,
+     []
+    ]
+   },
+   {
+    "turn": 10,
+    "phase": "ROLL",
+    "player": 0,
+    "legal_count": 1,
+    "key": [
+     "ROLL_DICE",
+     0,
+     []
+    ]
+   },
+   {
+    "turn": 10,
+    "phase": "MAIN",
+    "player": 0,
+    "legal_count": 1,
+    "key": [
+     "END_TURN",
+     0,
+     []
+    ]
+   },
+   {
+    "turn": 11,
+    "phase": "ROLL",
+    "player": 1,
+    "legal_count": 1,
+    "key": [
+     "ROLL_DICE",
+     1,
+     []
+    ]
+   },
+   {
+    "turn": 11,
+    "phase": "MOVE_ROBBER",
+    "player": 1,
+    "legal_count": 8,
+    "key": [
+     "MOVE_ROBBER",
+     1,
+     [
+      [
+       "hex_id",
+       0
+      ]
+     ]
+    ]
+   },
+   {
+    "turn": 11,
+    "phase": "MAIN",
+    "player": 1,
+    "legal_count": 2,
+    "key": [
+     "END_TURN",
+     1,
+     []
+    ]
+   },
+   {
+    "turn": 12,
+    "phase": "ROLL",
+    "player": 0,
+    "legal_count": 1,
+    "key": [
+     "ROLL_DICE",
+     0,
+     []
+    ]
+   },
+   {
+    "turn": 12,
+    "phase": "MAIN",
+    "player": 0,
+    "legal_count": 4,
+    "key": [
+     "END_TURN",
+     0,
+     []
+    ]
+   },
+   {
+    "turn": 13,
+    "phase": "ROLL",
+    "player": 1,
+    "legal_count": 1,
+    "key": [
+     "ROLL_DICE",
+     1,
+     []
+    ]
+   }
+  ],
+  "1": [
+   {
+    "turn": 1,
+    "phase": "SETUP_SETTLEMENT",
+    "player": 0,
+    "legal_count": 54,
+    "key": [
+     "PLACE_SETTLEMENT",
+     0,
+     [
+      [
+       "node_id",
+       45
+      ]
+     ]
+    ]
+   },
+   {
+    "turn": 1,
+    "phase": "SETUP_ROAD",
+    "player": 0,
+    "legal_count": 3,
+    "key": [
+     "PLACE_ROAD",
+     0,
+     [
+      [
+       "edge_id",
+       57
+      ]
+     ]
+    ]
+   },
+   {
+    "turn": 1,
+    "phase": "SETUP_SETTLEMENT",
+    "player": 1,
+    "legal_count": 50,
+    "key": [
+     "PLACE_SETTLEMENT",
+     1,
+     [
+      [
+       "node_id",
+       16
+      ]
+     ]
+    ]
+   },
+   {
+    "turn": 1,
+    "phase": "SETUP_ROAD",
+    "player": 1,
+    "legal_count": 3,
+    "key": [
+     "PLACE_ROAD",
+     1,
+     [
+      [
+       "edge_id",
+       22
+      ]
+     ]
+    ]
+   },
+   {
+    "turn": 1,
+    "phase": "SETUP_SETTLEMENT",
+    "player": 1,
+    "legal_count": 46,
+    "key": [
+     "PLACE_SETTLEMENT",
+     1,
+     [
+      [
+       "node_id",
+       40
+      ]
+     ]
+    ]
+   },
+   {
+    "turn": 1,
+    "phase": "SETUP_ROAD",
+    "player": 1,
+    "legal_count": 3,
+    "key": [
+     "PLACE_ROAD",
+     1,
+     [
+      [
+       "edge_id",
+       50
+      ]
+     ]
+    ]
+   },
+   {
+    "turn": 1,
+    "phase": "SETUP_SETTLEMENT",
+    "player": 0,
+    "legal_count": 43,
+    "key": [
+     "PLACE_SETTLEMENT",
+     0,
+     [
+      [
+       "node_id",
+       14
+      ]
+     ]
+    ]
+   },
+   {
+    "turn": 1,
+    "phase": "SETUP_ROAD",
+    "player": 0,
+    "legal_count": 3,
+    "key": [
+     "PLACE_ROAD",
+     0,
+     [
+      [
+       "edge_id",
+       21
+      ]
+     ]
+    ]
+   },
+   {
+    "turn": 1,
+    "phase": "ROLL",
+    "player": 0,
+    "legal_count": 1,
+    "key": [
+     "ROLL_DICE",
+     0,
+     []
+    ]
+   },
+   {
+    "turn": 1,
+    "phase": "MAIN",
+    "player": 0,
+    "legal_count": 9,
+    "key": [
+     "BUILD_ROAD",
+     0,
+     [
+      [
+       "edge_id",
+       29
+      ]
+     ]
+    ]
+   },
+   {
+    "turn": 1,
+    "phase": "MAIN",
+    "player": 0,
+    "legal_count": 1,
+    "key": [
+     "END_TURN",
+     0,
+     []
+    ]
+   },
+   {
+    "turn": 2,
+    "phase": "ROLL",
+    "player": 1,
+    "legal_count": 1,
+    "key": [
+     "ROLL_DICE",
+     1,
+     []
+    ]
+   },
+   {
+    "turn": 2,
+    "phase": "MAIN",
+    "player": 1,
+    "legal_count": 1,
+    "key": [
+     "END_TURN",
+     1,
+     []
+    ]
+   },
+   {
+    "turn": 3,
+    "phase": "ROLL",
+    "player": 0,
+    "legal_count": 1,
+    "key": [
+     "ROLL_DICE",
+     0,
+     []
+    ]
+   },
+   {
+    "turn": 3,
+    "phase": "MAIN",
+    "player": 0,
+    "legal_count": 1,
+    "key": [
+     "END_TURN",
+     0,
+     []
+    ]
+   },
+   {
+    "turn": 4,
+    "phase": "ROLL",
+    "player": 1,
+    "legal_count": 1,
+    "key": [
+     "ROLL_DICE",
+     1,
+     []
+    ]
+   },
+   {
+    "turn": 4,
+    "phase": "MAIN",
+    "player": 1,
+    "legal_count": 2,
+    "key": [
+     "END_TURN",
+     1,
+     []
+    ]
+   },
+   {
+    "turn": 5,
+    "phase": "ROLL",
+    "player": 0,
+    "legal_count": 1,
+    "key": [
+     "ROLL_DICE",
+     0,
+     []
+    ]
+   },
+   {
+    "turn": 5,
+    "phase": "MOVE_ROBBER",
+    "player": 0,
+    "legal_count": 7,
+    "key": [
+     "MOVE_ROBBER",
+     0,
+     [
+      [
+       "hex_id",
+       9
+      ]
+     ]
+    ]
+   },
+   {
+    "turn": 5,
+    "phase": "MAIN",
+    "player": 0,
+    "legal_count": 1,
+    "key": [
+     "END_TURN",
+     0,
+     []
+    ]
+   },
+   {
+    "turn": 6,
+    "phase": "ROLL",
+    "player": 1,
+    "legal_count": 1,
+    "key": [
+     "ROLL_DICE",
+     1,
+     []
+    ]
+   },
+   {
+    "turn": 6,
+    "phase": "MAIN",
+    "player": 1,
+    "legal_count": 2,
+    "key": [
+     "END_TURN",
+     1,
+     []
+    ]
+   },
+   {
+    "turn": 7,
+    "phase": "ROLL",
+    "player": 0,
+    "legal_count": 1,
+    "key": [
+     "ROLL_DICE",
+     0,
+     []
+    ]
+   },
+   {
+    "turn": 7,
+    "phase": "MAIN",
+    "player": 0,
+    "legal_count": 1,
+    "key": [
+     "END_TURN",
+     0,
+     []
+    ]
+   },
+   {
+    "turn": 8,
+    "phase": "ROLL",
+    "player": 1,
+    "legal_count": 1,
+    "key": [
+     "ROLL_DICE",
+     1,
+     []
+    ]
+   },
+   {
+    "turn": 8,
+    "phase": "MAIN",
+    "player": 1,
+    "legal_count": 4,
+    "key": [
+     "BUILD_CITY",
+     1,
+     [
+      [
+       "node_id",
+       40
+      ]
+     ]
+    ]
+   },
+   {
+    "turn": 8,
+    "phase": "MAIN",
+    "player": 1,
+    "legal_count": 1,
+    "key": [
+     "END_TURN",
+     1,
+     []
+    ]
+   },
+   {
+    "turn": 9,
+    "phase": "ROLL",
+    "player": 0,
+    "legal_count": 1,
+    "key": [
+     "ROLL_DICE",
+     0,
+     []
+    ]
+   },
+   {
+    "turn": 9,
+    "phase": "MOVE_ROBBER",
+    "player": 0,
+    "legal_count": 12,
+    "key": [
+     "MOVE_ROBBER",
+     0,
+     [
+      [
+       "hex_id",
+       18
+      ]
+     ]
+    ]
+   },
+   {
+    "turn": 9,
+    "phase": "STEAL",
+    "player": 0,
+    "legal_count": 1,
+    "key": [
+     "STEAL_RESOURCE",
+     0,
+     [
+      [
+       "target_player",
+       1
+      ]
+     ]
+    ]
+   },
+   {
+    "turn": 9,
+    "phase": "MAIN",
+    "player": 0,
+    "legal_count": 1,
+    "key": [
+     "END_TURN",
+     0,
+     []
+    ]
+   },
+   {
+    "turn": 10,
+    "phase": "ROLL",
+    "player": 1,
+    "legal_count": 1,
+    "key": [
+     "ROLL_DICE",
+     1,
+     []
+    ]
+   },
+   {
+    "turn": 10,
+    "phase": "MAIN",
+    "player": 1,
+    "legal_count": 1,
+    "key": [
+     "END_TURN",
+     1,
+     []
+    ]
+   },
+   {
+    "turn": 11,
+    "phase": "ROLL",
+    "player": 0,
+    "legal_count": 1,
+    "key": [
+     "ROLL_DICE",
+     0,
+     []
+    ]
+   },
+   {
+    "turn": 11,
+    "phase": "MOVE_ROBBER",
+    "player": 0,
+    "legal_count": 12,
+    "key": [
+     "MOVE_ROBBER",
+     0,
+     [
+      [
+       "hex_id",
+       14
+      ]
+     ]
+    ]
+   },
+   {
+    "turn": 11,
+    "phase": "STEAL",
+    "player": 0,
+    "legal_count": 1,
+    "key": [
+     "STEAL_RESOURCE",
+     0,
+     [
+      [
+       "target_player",
+       1
+      ]
+     ]
+    ]
+   },
+   {
+    "turn": 11,
+    "phase": "MAIN",
+    "player": 0,
+    "legal_count": 9,
+    "key": [
+     "MARITIME_TRADE",
+     0,
+     [
+      [
+       "give",
+       "WOOL"
+      ],
+      [
+       "give_count",
+       4
+      ],
+      [
+       "receive",
+       "GRAIN"
+      ]
+     ]
+    ]
+   },
+   {
+    "turn": 11,
+    "phase": "MAIN",
+    "player": 0,
+    "legal_count": 5,
+    "key": [
+     "MARITIME_TRADE",
+     0,
+     [
+      [
+       "give",
+       "ORE"
+      ],
+      [
+       "give_count",
+       4
+      ],
+      [
+       "receive",
+       "BRICK"
+      ]
+     ]
+    ]
+   },
+   {
+    "turn": 11,
+    "phase": "MAIN",
+    "player": 0,
+    "legal_count": 10,
+    "key": [
+     "BUILD_ROAD",
+     0,
+     [
+      [
+       "edge_id",
+       23
+      ]
+     ]
+    ]
+   }
+  ]
+ }
+}

@@ -20,8 +20,12 @@ def create_bot(name: str) -> Bot:
         from catan_bots.mcts_bot import MCTSBot
 
         return MCTSBot()
+    if normalized == "legacy":
+        from catan_bots.legacy import LegacyMCTSBot
+
+        return LegacyMCTSBot()
     raise ValueError(f"unknown bot: {name}")
 
 
 def available_bots() -> list[str]:
-    return ["mcts"]
+    return ["mcts", "legacy"]
