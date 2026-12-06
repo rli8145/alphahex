@@ -15,6 +15,7 @@ A standalone 1v1 version of *Settlers of Catan*, played against an AlphaZero-sty
 - `api/` + `vercel.json` - Vercel config
 - `docs/` - [architecture](docs/ARCHITECTURE.md), [rules variant](docs/RULES.md), [training](docs/TRAINING.md), [evaluation](docs/EVALUATION.md), [API](docs/API.md)
 - [`PLAN.md`](PLAN.md) - engine audit, benchmarks and the ranked improvement roadmap
+- [`ROADMAP.md`](ROADMAP.md) / [`TASKS.md`](TASKS.md) - milestones and the task breakdown
 
 > **Status:** the live site plays **heuristic-only MCTS**. No neural checkpoint compatible with
 > the current 95-feature encoder has been trained yet, and the live NN file is excluded from the

@@ -2,6 +2,8 @@
 
 Independent review on 2026-12-05, based on `19d41d3` on `docs/engine-audit-plan`. The engine and bot source match the original audit baseline at `6c3145a`. This review changes only this plan. The existing [architecture](docs/ARCHITECTURE.md), [rules](docs/RULES.md), [training](docs/TRAINING.md), [evaluation](docs/EVALUATION.md), and [API](docs/API.md) documents describe the current implementation and earlier proposals. Use this plan for implementation priorities where they differ.
 
+**Execution:** milestones in [ROADMAP.md](ROADMAP.md). Implementable tasks with sizes, dependencies and acceptance criteria in [TASKS.md](TASKS.md).
+
 ## 0. TL;DR
 
 **Goal (owner decision): a reliable 1v1 engine and a strong, fair NN-MCTS bot that we can play and watch locally at a responsive move budget.** The heuristic bot is a stepping stone. It's the default and fallback until the NN-MCTS bot clearly beats it, then it leaves the play path (Phase 6). Until then, the strongest *verified* agent is the default.
