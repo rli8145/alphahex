@@ -19,7 +19,13 @@ dependencies = [
 training = [
   "torch>=2.2",
 ]
+dev = [
+  "pytest>=8",
+]
 
 [tool.setuptools.packages.find]
 where = ["packages"]
 include = ["catan_engine*", "catan_bots*", "catan_api*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
