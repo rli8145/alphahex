@@ -2,19 +2,30 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import random
 import re
+from collections.abc import Callable
+from copy import deepcopy
 from dataclasses import dataclass
 from typing import Any, Protocol, TypedDict
 
-from catan_engine.actions import Action
+from catan_bots import MCTSBot, create_bot, load_value_network
+from catan_bots.mcts_bot import DEFAULT_WEIGHTS, _evaluate_state
+from catan_engine.actions import Action, Phase
+from catan_engine.rules import apply_action
 
 AGENT_REGISTRY_VERSION = 1
 _IDENTIFIER = re.compile(r"[a-z][a-z0-9_-]*")
+_HEURISTIC_OPTIONS = {"it": "iterations", "d": "rollout_depth", "b": "branch_limit"}
 
 
 class AgentIdentity(TypedDict):
-    """JSON-serializable identity for the settings and model pinned to an agent."""
+    """JSON-serializable identity for the settings and model pinned to an agent.
+
+    model_digest is the SHA-256 of the loaded model's canonical JSON, or None.
+    """
 
     registry_version: int
     name: str
@@ -85,4 +96,103 @@ def parse_spec(spec: str) -> AgentSpec:
 
 def create_agent(spec: str) -> Agent:
     """Build an agent from a spec, pinning its config and model at creation."""
-    raise NotImplementedError("agent registry implementation pending")
+    parsed = parse_spec(spec)
+    name = parsed.name
+    if name == "nn":
+        raise NotImplementedError("nn agent specs are reserved for the T4.x neural tasks")
+    if name == "heuristic":
+        settings = {}
+        for key, value in parsed.options.items():
+            if key not in _HEURISTIC_OPTIONS:
+                raise ValueError(f"unknown heuristic option: {key}; expected it, d, or b")
+            if not value.isascii() or not value.isdecimal() or int(value) < 1:
+                raise ValueError(f"heuristic option {key} must be a positive integer")
+            settings[_HEURISTIC_OPTIONS[key]] = int(value)
+        return _search_agent(parsed, MCTSBot(use_value_network=False, **settings))
+    if name not in {"random", "greedy", "legacy", "mcts", "optimal"}:
+        raise ValueError(f"unknown agent: {name}")
+    if parsed.options:
+        raise ValueError(f"agent {name} does not accept options")
+    if name == "random":
+        return _RegisteredAgent(name, str(parsed), {}, _choose_random)
+    if name == "greedy":
+        return _RegisteredAgent(name, str(parsed), {"weights": DEFAULT_WEIGHTS.to_dict()}, _choose_greedy)
+    if name == "legacy":
+        try:
+            bot = create_bot("legacy")
+        except ValueError as exc:
+            raise ValueError("legacy agent is unavailable; it requires the frozen T0.3 bot") from exc
+        return _search_agent(parsed, bot)
+
+    # Match the default MCTSBot's checkpoint selection at construction time.
+    # Passing the snapshot explicitly disables checkpoint refresh during play.
+    network = load_value_network(require_serving_ready=True)
+    return _search_agent(parsed, MCTSBot(value_network=network, use_value_network=False))
+
+
+@dataclass(frozen=True)
+class _RegisteredAgent:
+    name: str
+    _spec: str
+    _config: dict[str, Any]
+    _choose: Callable[[dict, list[Action], random.Random], Action]
+    _model_digest: str | None = None
+
+    @property
+    def config(self) -> dict[str, Any]:
+        return deepcopy(self._config)
+
+    def describe(self) -> AgentIdentity:
+        return {
+            "registry_version": AGENT_REGISTRY_VERSION,
+            "name": self.name,
+            "spec": self._spec,
+            "config": self.config,
+            "model_digest": self._model_digest,
+        }
+
+    def choose_action(self, observation: dict, legal_actions: list[Action], rng: random.Random) -> Action:
+        return self._choose(observation, legal_actions, rng)
+
+
+def _choose_random(observation: dict, legal_actions: list[Action], rng: random.Random) -> Action:
+    return rng.choice(legal_actions)
+
+
+def _choose_greedy(observation: dict, legal_actions: list[Action], rng: random.Random) -> Action:
+    if len(legal_actions) == 1 or observation.get("phase") == Phase.ROLL:
+        return legal_actions[0]
+
+    state = observation["_state"]
+    player_id = observation["player_id"]
+    trial_rng = random.Random(0)
+    rng_state = rng.getstate()
+
+    def score(action: Action) -> float:
+        trial_rng.setstate(rng_state)
+        successor = apply_action(state, action, trial_rng)
+        return _evaluate_state(successor, player_id)
+
+    return max(legal_actions, key=score)
+
+
+def _search_agent(spec: AgentSpec, bot: Any) -> Agent:
+    """Adapt the shared settings of the current and frozen MCTS bots."""
+    settings = {
+        "iterations": bot.iterations,
+        "rollout_depth": bot.rollout_depth,
+        "branch_limit": bot.branch_limit,
+        "exploration": bot.exploration,
+        "root_temperature": bot.root_temperature,
+        "temperature_turns": bot.temperature_turns,
+        "root_dirichlet_alpha": bot.root_dirichlet_alpha,
+        "root_dirichlet_epsilon": bot.root_dirichlet_epsilon,
+        "weights": bot.weights.to_dict(),
+        "use_value_network": bot.value_network is not None,
+    }
+    digest = None
+    if bot.value_network is not None:
+        model = json.dumps(bot.value_network.to_dict(), sort_keys=True, separators=(",", ":"))
+        digest = hashlib.sha256(model.encode("utf-8")).hexdigest()
+    name = "mcts" if spec.name == "optimal" else spec.name
+    return _RegisteredAgent(name, str(spec), settings, bot.choose_action, digest)

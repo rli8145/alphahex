@@ -35,7 +35,7 @@ Conventions for every task:
 
 | ID | Task | Size | Depends on | Refs | Done when |
 | --- | --- | --- | --- | --- | --- |
-| 🚧 T1.1 | **Agent registry.** `create_agent(spec)` for `random`, `greedy`, `legacy`, `heuristic:…`, and later `nn:…`. Keep the `mcts` / `optimal` aliases. Each match pins agent config and model identity | S–M | T0.3 | 7, 8 #1 | Simulator, trainer and API build agents only through the registry |
+| ✅ T1.1 | **Agent registry.** `create_agent(spec)` for `random`, `greedy`, `legacy`, `heuristic:…`, and later `nn:…`. Keep the `mcts` / `optimal` aliases. Each match pins agent config and model identity | S–M | T0.3 | 7, 8 #1 | Simulator, trainer and API build agents only through the registry |
 | T1.2 | **Chance interface and RNG split.** One transition interface resolves dice, steals (incl. Knight) and dev draws from an explicit chance source or a validated resolved outcome. Use separate streams for initial state, dice (by roll ordinal), steals, draws, and each agent's search. Remove the no-RNG fallback and the eager dice default | M | T0.2 | 3.2, 8 #2 | Varying agent RNG consumption leaves the environment chance schedule unchanged (test) |
 | T1.3 | **Versioned replay format.** Initial board/rules snapshot plus resolved events (roll totals, stolen resources, private draws), as a private archival replay with player-specific views. A legacy reader marks old logs summary-only | M | T1.2 | 3.2 | Replays written by the runner validate against the schema |
 | T1.4 | **Replay reconstruction test.** Rebuild full games with agents disabled and check state equality at every step: setup, a 7 with two discards, both steal kinds, a dev purchase, a win | S–M | T1.3 | 3.2 | Test passes on several seeds |

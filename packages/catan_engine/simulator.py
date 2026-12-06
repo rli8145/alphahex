@@ -135,18 +135,24 @@ def _final_state_summary(state) -> dict:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Run standalone 1v1 Catan bot simulations.")
-    parser.add_argument("--bot-a", default="mcts")
-    parser.add_argument("--bot-b", default="mcts")
+    parser.add_argument("--bot-a", default="mcts", help="seat A agent spec, e.g. heuristic:it=8")
+    parser.add_argument("--bot-b", default="mcts", help="seat B agent spec, e.g. random")
     parser.add_argument("--games", type=int, default=1)
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--no-replay", action="store_true", help="run simulations without writing replay JSON files")
     args = parser.parse_args(argv)
 
-    from catan_bots import create_bot
+    from catan_eval import create_agent
+
+    try:
+        bot_a = create_agent(args.bot_a)
+        bot_b = create_agent(args.bot_b)
+    except (ValueError, NotImplementedError) as exc:
+        parser.error(str(exc))
 
     summary = run_many_games(
-        create_bot(args.bot_a),
-        create_bot(args.bot_b),
+        bot_a,
+        bot_b,
         args.games,
         seed=args.seed,
         save_replays=not args.no_replay,
