@@ -49,8 +49,9 @@ city returns the settlement piece.
 ## Awards
 
 - **Longest road** (2 VP): at least 5 connected segments. Opponent buildings break
-  continuity. The award transfers only to a strictly longer road. A tie at first
-  claim awards nobody.
+  continuity (a route may end at one but not pass through it). The award transfers
+  only to a strictly longer qualifying road, and a qualifying incumbent keeps it on a
+  tie. A tie at first claim awards nobody. If nobody has 5+, the award is set aside.
 - **Largest army** (2 VP): at least 3 played knights, with the same transfer rule.
 
 ## Development cards
@@ -77,7 +78,7 @@ A player wins as soon as their *total* VP (visible + hidden VP cards) reaches
 | R2 | Dev cards can only be played in `MAIN`, i.e. after rolling | Knights may be played before rolling | Minor strategic loss (pre-roll knight off your own hex) |
 | R3 | No player-to-player trading | Domestic trade allowed | Intentional simplification for 1v1 |
 | R4 | `PLAY_YEAR_OF_PLENTY` lists ordered pairs: (A, B) and (B, A) are separate actions | One unordered choice | Duplicate branches in search and split policy mass |
-| R5 | Longest road: (a) if the owner's road is cut and nobody has 5+ anymore, the owner keeps the card (verified: kept at 3 segments). (b) ~~a DFS that starts at an opponent-blocked node can go around a loop and continue through that node (loop + spur through an opponent settlement scored 7 instead of 6)~~ fixed in T0.4: a route may start at a blocked node but stops on every later arrival at one | The card is set aside when nobody qualifies. Roads never pass through an opponent's building | Wrong award and VP in loop positions. Fix planned in PLAN.md Phase 0 |
+| R5 | Longest road: (a) ~~if the owner's road is cut and nobody has 5+ anymore, the owner keeps the card (kept at 3 segments)~~ fixed in T0.5: the award is cleared when nobody qualifies. (b) ~~a DFS that starts at an opponent-blocked node can go around a loop and continue through that node (loop + spur through an opponent settlement scored 7 instead of 6)~~ fixed in T0.4: a route may start at a blocked node but stops on every later arrival at one | The card is set aside when nobody qualifies. Roads never pass through an opponent's building | Wrong award and VP in loop positions. Fix planned in PLAN.md Phase 0 |
 | R6 | Friendly-robber protection also stops the thief from placing the robber on a hex touching *their own* buildings while they have at most 2 VP | Friendly robber normally protects only the victim | Variant quirk. Document it or change it |
 | R7 | Discard order is always lowest player id first, and the human (player 0) discards before the bot | Simultaneous | Cosmetic |
 | R8 | `pending_road_building` exists in state and in `_main_actions`, but nothing ever sets it (dead code) | n/a | Can be reused to make road building a two-step action (see PLAN.md) |
