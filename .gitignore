@@ -4,6 +4,7 @@
 .DS_Store
 __pycache__/
 data/replays/
+data/eval/
 data/training/*.jsonl
 data/training/leaderboard.json
 data/training/checkpoints/
