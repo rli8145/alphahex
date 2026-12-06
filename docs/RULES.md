@@ -73,7 +73,7 @@ A player wins as soon as their *total* VP (visible + hidden VP cards) reaches
 
 | # | Behavior | Standard | Impact |
 | --- | --- | --- | --- |
-| R1 | **Bank supply is unlimited.** Production, trades and year of plenty never run out (random games reach 31 of one resource in hands; the web Bank panel displays `19 - held`, clamped at 0) | 19 of each resource. If the bank can't pay everyone, nobody gets that resource | Engine/web display mismatch, and strategy differs late game |
+| R1 | **Bank supply is unlimited.** (Decided: will be enforced, see PLAN.md 11.1) Production, trades and year of plenty never run out (random games reach 31 of one resource in hands; the web Bank panel displays `19 - held`, clamped at 0) | 19 of each resource. If the bank can't pay everyone, nobody gets that resource | Engine/web display mismatch, and strategy differs late game |
 | R2 | Dev cards can only be played in `MAIN`, i.e. after rolling | Knights may be played before rolling | Minor strategic loss (pre-roll knight off your own hex) |
 | R3 | No player-to-player trading | Domestic trade allowed | Intentional simplification for 1v1 |
 | R4 | `PLAY_YEAR_OF_PLENTY` lists ordered pairs: (A, B) and (B, A) are separate actions | One unordered choice | Duplicate branches in search and split policy mass |

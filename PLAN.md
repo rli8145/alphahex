@@ -122,7 +122,7 @@ no deadlocks and no duplicate legal actions. Deviations, with full detail in
 
 | ID | Finding | Severity |
 | --- | --- | --- |
-| R1 | Bank is unlimited. Hands reached 31 of one resource in random games. The web Bank panel shows `19 - held` clamped at 0, which disagrees with the engine | Medium |
+| R1 | Bank is unlimited. Hands reached 31 of one resource in random games. The web Bank panel shows `19 - held` clamped at 0, which disagrees with the engine. **Decided: enforce the 19-card limit** | Medium |
 | R2 | Dev cards can't be played before rolling | Low |
 | R4 | Year of Plenty enumerates ordered pairs (25 actions for 15 choices) | Low (search waste) |
 | R5 | Longest road isn't set aside when the owner drops below 5 or ties | Low |
@@ -149,7 +149,7 @@ no deadlocks and no duplicate legal actions. Deviations, with full detail in
 | --- | --- | --- | --- |
 | S1 | **No perspective flip**: `_Node.player_id` is always the root player and PUCT maximizes the root's Q at opponent-to-move nodes, so the search assumes a cooperative opponent | `mcts_bot.py` `add_child` / `select_child` | High (latent at 4 iterations, live at higher budgets) |
 | S2 | **Frozen chance outcomes**: a child's `state` snapshot (with its dice roll or stolen card) is reused on every later visit | `search_state = node.state.clone()` | High |
-| S3 | **Hidden-information cheating**: the bot searches the true state, including the opponent's hand and dev cards and the ordered dev deck (it knows what it'll draw). Features include `opp_total_vp` (hidden VP cards) and the exact opponent hand | `observation["_state"]`, `extract_state_features` | High (fairness and transfer) |
+| S3 | **Hidden-information cheating**: the bot searches the true state, including the opponent's unplayed dev cards and the ordered dev deck (it knows what it'll draw). Features include `opp_total_vp`, which counts hidden VP cards. (The exact opponent *resource* hand is fine: in 1v1 it equals perfect card counting, see 5.1) | `observation["_state"]`, `extract_state_features` | High (fairness and transfer) |
 | S4 | **END_TURN pruned** from MAIN candidates in **31%** of sampled states. In 86 of those 304 states the only candidates were maritime trades | priority-type walk in `_candidate_actions` | High |
 | S5 | Depth-1 tree at production budget: iterations (4) are fewer than root candidates (6), so no node below the root is ever expanded | code path | High |
 | S6 | Static discard policy: always dumps lumber/brick first, whatever you need | `_least_valuable_discard` | Medium |
@@ -244,10 +244,11 @@ Recommended target design, in priority order:
 
 1. **Fix the search before training anything** (S1-S5). A network trained against a
    cooperative-opponent, cheating, END_TURN-pruned teacher learns the wrong game.
-2. **Observation-only inputs plus determinized search.** Encode only what a player can know:
-   own hand, opponent hand *count* (plus card-tracking estimates), public VP, dev-card
-   counts. Search by sampling opponent hands and deck orders consistent with
-   the observation (PIMC / IS-MCTS lite: 4-8 determinizations, then aggregate visits).
+2. **Observation-only inputs plus determinized search**, following the information
+   policy in [section 5.1](#51-information-policy-decided). The bot sees the opponent's
+   exact resource hand, since in 1v1 that's perfect card counting. It never sees their
+   dev-card identities or the deck order. Search samples only those hidden parts
+   (4-8 determinizations, then aggregate visits).
 3. **Board-aware encoder.** Per-node (owner, building, pips per resource, port
    type), per-edge (road owner), per-hex (resource, number, robber), plus
    global scalars (keep the current 95 features as extra inputs for a warm start).
@@ -268,6 +269,46 @@ Recommended target design, in priority order:
 8. **A real loop.** Actors write games to a binary (npz/parquet) sliding-window buffer.
    The learner trains continuously. Snapshot every N steps. Gate by SPRT through the
    arena *at the serving budget*. Track Elo vs frozen baselines.
+
+### 5.1 Information policy (decided)
+
+**Rule:** the bot may use anything a careful human player at the table could know,
+including perfect memory and card counting. It may not use anything it would have
+to peek at.
+
+In 1v1 Catan every resource movement is visible to both players. Production comes from
+public dice and buildings. Building costs, maritime trades, year of plenty, monopoly and
+discards are announced. On a steal, both players know the card, because it either comes
+out of your hand or goes into it. So **perfect counting of the opponent's resource hand
+is exact.** The only real secrets are the opponent's unplayed dev cards and the deck order.
+
+| Information | Bot may use? | How |
+| --- | --- | --- |
+| Board, buildings, roads, robber, ports, dice history | Yes | public |
+| Own resources and dev cards (incl. bought-this-turn) | Yes | own hand |
+| **Opponent resources, by type** | **Yes** | equals perfect card counting in 1v1. The observation exposes it directly, documented as derived info |
+| Opponent dev-card **count**, and how many were bought this turn | Yes | public (you see them buy) |
+| Opponent **played** dev cards (knights, monopoly, YoP, road building) | Yes | public |
+| Opponent **unplayed** dev-card identities, including VP cards | **No** | sampled in search from the unseen pool |
+| Opponent total VP | **No** | use visible VP. Hidden VP cards are inferred only from the unseen pool |
+| Dev deck order / next draw | **No** | in search, the deck is reshuffled from the unseen pool on each determinization |
+| RNG seed / future dice | **No** | the environment RNG is hidden from agents (A6) |
+
+Unseen pool = the 25-card composition minus own cards (held and played), minus the
+opponent's played cards. The opponent's hidden hand and the remaining deck are both
+drawn from it.
+
+Implementation consequences:
+- `create_observation` becomes the only thing bots receive. The `_state` backdoor is
+  removed, and search builds determinized `GameState`s from an observation.
+- Features drop `opp_total_vp`, `opp_dev_cards` by type and `dev_card_deck` order.
+  They keep the opponent's resources by type, and add an expected hidden-VP term
+  (opp hidden cards × VP share of the unseen pool).
+- **UI parity (recommended):** show the human the bot's exact resource hand, or a card
+  tracker. The bot has that information, so the human should too. Only the bot's dev-card
+  identities stay hidden.
+- Determinization is needed only for dev cards, so it's cheap. Most positions have
+  0-2 hidden cards.
 
 Target throughput after Phase 2 + 5 (estimate, to be confirmed):
 ~0.5 ms per simulation (fast engine, vectorized features, batched NN) × 100
@@ -374,7 +415,7 @@ or wasted effort. Priority = impact first, then lower difficulty and risk.
 | 6 | S1/S2 | Perspective-correct backup. Chance nodes for dice. Re-sampled steals | H | M | M | 3 |
 | 7 | N1 | Board-aware encoder + legal-action masked policy + soft visit targets + BCE value | H | M-L | M | 4 |
 | 8 | T1 | Training loop rework: binary buffer, uniform window, SPRT gate at serving budget, Elo tracking, warm start from heuristic distillation | H | M | M | 4 |
-| 9 | S3 | Observation-only features + determinized search | H | M-L | M | 3 |
+| 9 | S3 | Observation-only features + dev-card determinization (policy in 5.1). Smaller than first estimated, since resources are countable | H | M | M | 3 |
 | 10 | N2 | NN leaf eval (drop rollouts and the 0.7/0.3 blend), NN-prior progressive widening, FPU | H | M | M | 4 |
 | 11 | D1 | Ship the model: versioned artifact, numpy inference, encoder hash, time-budgeted search, `/bots/version` | H | S-M | M | 5 |
 | 12 | P1e | Vectorized features with per-board static tables | M-H | M | L | 2 |
@@ -385,7 +426,7 @@ or wasted effort. Priority = impact first, then lower difficulty and risk.
 | 17 | N3 | 12-fold symmetry augmentation | M | M | L | 4 |
 | 18 | A1 | Server-side game sessions with secret RNG | M | M | M | 5 |
 | 19 | S6 | Learned/searched discard (falls out of T2 + NN) | M | S | L | 4 |
-| 20 | R1 | Enforce the 19-card bank (rules fidelity. Changes the game, so do it before the big training run) | L-M | S | L | 2 |
+| 20 | R1 | **Decided: enforce the 19-card bank.** Standard shortage rule: if the bank can't pay every player owed a resource, nobody gets it, unless only one player is owed. YoP and maritime trades are limited to what the bank holds. Bank counts go in state, observation and the web Bank panel. **Must land before any Phase 4 training data is generated** | M | S | L | 2 |
 | 21 | A4/A7/A9 | Dedupe heuristic helpers. Delete stale `packages/bots/`. Encoder hash in checkpoints | L-M | S | L | 0-4 |
 | 22 | P1d | Incremental longest road | L-M | S-M | L | 2 |
 | 23 | P1j | Rust/numba engine core | H (throughput) | L | M | later, only if needed |
@@ -420,8 +461,12 @@ tests passing. All work happens on branches.
   workload. Production decision p95 < 1 s at the current budget.
 
 ### Phase 3: Correct search (1-2 weeks)
-- S1 perspective, S2 chance nodes, S7 FPU, time-budgeted search, S3 observation
-  encoder + determinization (card tracker for opponent hand estimates).
+- S1 perspective, S2 chance nodes, S7 FPU, time-budgeted search.
+- S3 per the information policy in 5.1: bots receive only `create_observation` (which
+  now includes the opponent's resources by type and bank counts). Remove the `_state`
+  backdoor. Search determinizes opponent dev cards and deck order from the unseen pool.
+  Add a test that asserts no agent code path can reach the true opponent dev cards or
+  the deck order.
 - **Exit:** the arena shows the new search at equal wall time ≥ the old one (or the
   reason it isn't is understood). More iterations now help monotonically
   (heuristic@12 > heuristic@4 with significance).
@@ -430,6 +475,11 @@ tests passing. All work happens on branches.
 - N1 encoder and network, policy over legal actions, soft targets, BCE value. N3 augmentation.
 - Warm start: distill ~5-10k heuristic-search games. Then T1 self-play loop with
   N2 leaf evaluation and SPRT gating at the serving budget.
+- Hardware: your PC with a **GTX 1660 Super** (6 GB VRAM, CUDA works: PyTorch already
+  detects it) as the learner. Self-play actors run on the 11 spare CPU threads. To make
+  the GPU useful for self-play as well, run many games per actor process (e.g. 32-64)
+  and batch their NN leaf evaluations into one GPU call. Otherwise do actor inference
+  on CPU with numpy. See 11.5.
 - **Exit:** NN-MCTS beats heuristic-MCTS at equal wall time with **≥65% over ≥200
   mirrored games** (SPRT accept), with no illegal actions or crashes. Value head
   Brier score beats a VP-difference logistic baseline on held-out games.
@@ -453,16 +503,60 @@ serving. Two options for the arena baseline:
 
 ---
 
-## 11. Decisions for you
+## 11. Decisions
 
-1. **Rules fidelity:** add the 19-card bank limit (R1) and pre-roll dev cards (R2)
-   before the big training run? They change the game the model learns. Recommended: R1 yes, R2 optional.
-2. **Hidden information:** commit to a fair, observation-only bot (recommended), or
-   keep a "cheating" bot as a hard difficulty?
-3. **Hosting:** stay on Vercel serverless (needs a fast numpy model and a ~1.5 s budget)
-   or add a small always-on worker for stronger search?
-4. **Heuristic after sunset:** option (a) frozen eval baseline, or (b) full deletion?
-5. **Compute:** is a GPU box available for the Phase 4 learner? The CPU actors are the bottleneck either way.
+### 11.1 Bank limit: decided, yes
+Enforce the 19-card bank (R1, backlog rank 20). It lands in Phase 2, before any
+Phase 4 training data exists. Pre-roll dev cards (R2) stay optional and undecided.
+
+### 11.2 Information: decided, fair bot with card counting
+The bot only uses information a player could know. It can count the opponent's
+resources (exact in 1v1). It can't see their unplayed dev cards, hidden VP or the deck
+order. Full policy in [5.1](#51-information-policy-decided). Recommended follow-on: show
+the human the bot's resource hand too, so both sides have the same information.
+
+### 11.3 Hosting: open, explained
+**Today (Vercel serverless):** each bot move is a separate HTTP request. Vercel starts
+(or reuses) a short-lived Python instance, runs the search, returns, and may shut the
+instance down. Consequences:
+- **Time limit per request.** The function is killed if a move takes too long
+  (seconds to about a minute, depending on plan and config). The search has to stop
+  at a fixed budget.
+- **Cold starts.** A fresh instance must import Python and load the model before thinking.
+- **Nothing persists between moves.** The search tree is thrown away after every move,
+  so it can't keep thinking during your turn or reuse last move's analysis. Game state
+  has to live in the client (today) or a database (A1).
+- **Modest, shared CPU, no GPU.**
+- Free or cheap, and zero maintenance.
+
+**Alternative (small always-on server):** one process that stays running, such as a
+$5-20/month VM or container host, or your own PC for local play. The model stays loaded.
+The bot can think longer per move, *ponder* during your turn, reuse its search tree
+between moves, and keep games in memory. Costs: money, plus keeping a server up
+(deploys, restarts, monitoring).
+
+**Middle ground:** keep the website on Vercel and point only the bot endpoint at the
+always-on server when it exists.
+
+**Recommendation:** stay on Vercel for Phase 5 with a ~1.5 s budget and numpy
+inference, and measure strength at that budget with the arena. Add an always-on bot
+server only if a "hard" difficulty needs more thinking time than serverless allows.
+Local watching and training run on your PC regardless.
+
+### 11.4 Heuristic after sunset: open
+(a) a frozen evaluation-only baseline (recommended), or (b) full deletion. See Phase 6.
+
+### 11.5 Compute: decided, GTX 1660 Super
+That's enough for this project. The planned network has ~0.3-0.5 M parameters. A
+1660 Super (6 GB, ~5 TFLOPS FP32, no tensor cores) trains it in seconds to minutes per
+cycle, and a training epoch over 100k+ positions is trivial. The real bottleneck is
+**CPU self-play**, which is why Phase 2 (10x engine) comes before Phase 4.
+Plan for:
+- Learner on the GPU (PyTorch with CUDA, already installed and detected).
+- 11 CPU actor processes. GPU-batched leaf evaluation across many concurrent games per
+  actor if NN inference becomes the actor bottleneck.
+- Use FP32 (FP16 gains on Turing without tensor cores are small and not worth the risk).
+- Don't use the GPU for serving. Production inference stays CPU/numpy.
 
 ---
 
