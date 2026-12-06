@@ -8,7 +8,7 @@ import random
 import re
 from collections.abc import Callable, Mapping
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from functools import partial
 from time import monotonic
 from types import MappingProxyType
@@ -96,6 +96,16 @@ class AgentSpec:
         return f"{self.name}:{options}"
 
 
+@dataclass(frozen=True)
+class SearchOptions:
+    """Match-pinned root exploration settings for trainer self-play."""
+
+    root_temperature: float = 0.0
+    temperature_turns: int | None = None
+    root_dirichlet_alpha: float = 0.3
+    root_dirichlet_epsilon: float = 0.0
+
+
 def parse_spec(spec: str) -> AgentSpec:
     """Parse name[:k=v,k=v]. Names and keys are case-insensitive.
 
@@ -129,6 +139,7 @@ def create_agent(
     *,
     weights: EvaluationWeights | None = None,
     value_network: ValueNetwork | None = None,
+    search_options: SearchOptions | None = None,
 ) -> Agent:
     """Build an agent from a spec, pinning its config and model at creation.
 
@@ -142,6 +153,9 @@ def create_agent(
         raise ValueError(f"unknown agent: {name}; valid names: {', '.join(_AGENT_NAMES)}")
     if name == "nn":
         raise NotImplementedError("nn agent specs are reserved for the T4.x neural tasks")
+    if search_options is not None and name not in {"heuristic", "mcts", "optimal"}:
+        raise ValueError(f"{name} does not accept search options")
+    exploration = asdict(search_options) if search_options is not None else {}
     if name == "heuristic":
         settings = {}
         for key, value in parsed.options.items():
@@ -151,7 +165,7 @@ def create_agent(
                 raise ValueError(f"heuristic option {key} must be a positive integer")
             settings[_HEURISTIC_OPTIONS[key]] = int(value)
         network = _snapshot_network(value_network)
-        bot = MCTSBot(use_value_network=False, weights=weights, value_network=network, **settings)
+        bot = MCTSBot(use_value_network=False, weights=weights, value_network=network, **settings, **exploration)
         return _search_agent("heuristic", spec, bot)
     if parsed.options:
         raise ValueError(f"agent {name} does not accept options")
@@ -188,7 +202,8 @@ def create_agent(
         if value_network is not None
         else load_value_network(require_serving_ready=True)
     )
-    return _search_agent("mcts", spec, MCTSBot(weights=weights, value_network=network, use_value_network=False))
+    bot = MCTSBot(weights=weights, value_network=network, use_value_network=False, **exploration)
+    return _search_agent("mcts", spec, bot)
 
 
 @dataclass(frozen=True)
