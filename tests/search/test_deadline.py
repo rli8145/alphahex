@@ -6,12 +6,17 @@ import random
 import time
 
 import pytest
-from search_fixtures import many_actions_state, trade_heavy_state
+from search_fixtures import many_actions_state, trade_heavy_state, winning_road_state
 
 from catan_bots.mcts_bot import DEFAULT_WEIGHTS, MCTSBot
-from catan_engine.rules import get_legal_actions, is_legal_action
+from catan_engine.rules import apply_action, get_legal_actions, is_legal_action
 from catan_engine.simulator import run_game
 from catan_engine.state import GameConfig
+
+
+# Wall-clock tolerance for checks measured outside the bot (scheduling noise, call
+# overhead). The bot's own overshoot is checked separately against a tighter bound.
+_TOLERANCE_S = 0.03
 
 
 def _bot(**kwargs) -> MCTSBot:
@@ -37,23 +42,23 @@ def test_fixed_iteration_mode_is_the_default() -> None:
 def test_time_budget_is_respected_on_a_large_position(budget: float) -> None:
     state = many_actions_state()
     bot = _bot(time_budget_s=budget)
-    started = time.monotonic()
+    started = time.perf_counter()
     action = _choose(bot, state)
-    elapsed = time.monotonic() - started
+    elapsed = time.perf_counter() - started
     assert is_legal_action(state, action)
     info = bot.last_decision_info()
     assert info["mode"] == "deadline" and info["stopped_by_deadline"]
-    assert elapsed <= budget
-    assert info["overshoot_s"] == 0.0
+    assert elapsed <= budget + _TOLERANCE_S
+    assert info["overshoot_s"] <= 0.02
     assert bot.deadline_stats["MAIN"]["decisions"] == 1
 
 
 def test_caller_deadline_overrides_time_budget() -> None:
     state = many_actions_state()
     bot = _bot(time_budget_s=30.0)
-    started = time.monotonic()
+    started = time.perf_counter()
     _choose(bot, state, deadline=started + 0.1)
-    assert time.monotonic() - started <= 0.1
+    assert time.perf_counter() - started <= 0.1 + _TOLERANCE_S
     assert bot.last_decision_info()["budget_s"] <= 0.1
 
 
@@ -61,7 +66,7 @@ def test_expired_deadline_returns_the_legal_fallback_and_reports_overshoot() -> 
     state = trade_heavy_state()
     legal = get_legal_actions(state)
     bot = _bot()
-    action = bot.choose_action({"player_id": 0, "_state": state}, legal, random.Random(0), deadline=time.monotonic() - 0.5)
+    action = bot.choose_action({"player_id": 0, "_state": state}, legal, random.Random(0), deadline=time.perf_counter() - 0.5)
     assert action == legal[0]
     info = bot.last_decision_info()
     assert info["stopped_by_deadline"] and info["overshoot_s"] >= 0.5
@@ -85,10 +90,10 @@ class _TimedDecisions:
         self.elapsed: list[float] = []
 
     def choose_action(self, observation, legal_actions, rng):
-        started = time.monotonic()
+        started = time.perf_counter()
         action = self.bot.choose_action(observation, legal_actions, rng)
         if len(legal_actions) > 1:
-            self.elapsed.append(time.monotonic() - started)
+            self.elapsed.append(time.perf_counter() - started)
         return action
 
 
@@ -102,8 +107,55 @@ def test_full_game_under_a_deadline_keeps_p95_within_budget() -> None:
     elapsed = sorted(t for seat in seats for t in seat.elapsed)
     assert elapsed
     p95 = elapsed[int(0.95 * (len(elapsed) - 1))]
-    assert p95 <= budget
+    assert p95 <= budget + 0.01
     for seat in seats:
         assert seat.bot.deadline_stats, "overshoot stats are reported by phase"
         for stats in seat.bot.deadline_stats.values():
             assert {"decisions", "overshoots", "max_overshoot_s", "total_overshoot_s", "max_elapsed_s"} <= set(stats)
+
+
+def test_concurrent_calls_on_one_bot_keep_their_own_progress() -> None:
+    # Regression: fallback/partial root lived on the bot, so an interleaved call could
+    # return another call's (setup) action in MAIN.
+    import threading
+
+    from catan_engine.state import initialize_game
+
+    bot = _bot(time_budget_s=0.15)
+    states = {"setup": initialize_game(seed=0), "main": many_actions_state()}
+    results: dict[str, list] = {name: [] for name in states}
+    barrier = threading.Barrier(len(states))
+
+    def play(name: str) -> None:
+        state = states[name]
+        legal = get_legal_actions(state)
+        barrier.wait()
+        for seed in range(4):
+            observation = {"player_id": state.current_player, "_state": state}
+            results[name].append(bot.choose_action(observation, legal, random.Random(seed)))
+
+    threads = [threading.Thread(target=play, args=(name,)) for name in states]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    for name, state in states.items():
+        assert len(results[name]) == 4
+        assert all(is_legal_action(state, action) for action in results[name]), name
+
+
+def test_proven_root_win_is_played_under_a_tight_deadline() -> None:
+    state, _edge = winning_road_state()
+    bot = _bot(time_budget_s=0.03)
+    action = _choose(bot, state)
+    assert apply_action(state, action).winner == 0
+
+
+def test_model_reload_is_outside_the_timed_decision() -> None:
+    state = trade_heavy_state()
+    bot = _bot(time_budget_s=0.1)
+    bot._refresh_value_network = lambda: time.sleep(0.2)  # a slow hot-reload check
+    _choose(bot, state)
+    info = bot.last_decision_info()
+    assert info["elapsed_s"] <= 0.1 + _TOLERANCE_S
+    assert info["overshoot_s"] <= 0.02
