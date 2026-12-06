@@ -1436,7 +1436,6 @@ def main(argv: list[str] | None = None) -> int:
             branch_limit=settings["branch_limit"],
             max_turns=settings["max_turns"],
             workers=workers,
-            mirrored=True,
         )
         print(json.dumps(report, indent=2))
         return 0
