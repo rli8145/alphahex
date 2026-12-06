@@ -3,7 +3,7 @@
 From today's heuristic-only bot to a strong, fair **NN-MCTS bot you can play and
 watch locally**. The heuristic is removed from play at the end. Why each step
 exists is in [PLAN.md](PLAN.md). The individual tasks, sizes and acceptance
-criteria are in [TASKS.md](TASKS.md). Deployment is deferred.
+criteria are in [TASKS.md](TASKS.md). For parallel agents, see [docs/WORKSTREAMS.md](docs/WORKSTREAMS.md). Deployment is deferred.
 
 ## Milestones
 

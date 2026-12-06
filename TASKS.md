@@ -2,7 +2,9 @@
 
 The work in [PLAN.md](PLAN.md), split into implementable tasks. Each task is
 sized to land as **one branch / one PR** with its own tests. For sequencing and
-milestones, see [ROADMAP.md](ROADMAP.md).
+milestones, see [ROADMAP.md](ROADMAP.md). For lane ownership and how to run several agents in parallel, see [docs/WORKSTREAMS.md](docs/WORKSTREAMS.md) and [AGENTS.md](AGENTS.md).
+
+**Status:** mark a task done by prefixing its ID with ✅ (e.g. `✅ T0.4`) in the PR that completes it. Mark it in progress with 🚧. Use GitHub issues instead if you've set them up.
 
 **Size:** S ≈ ≤1 focused day · M ≈ 2–4 days · L ≈ 1–2 weeks. Estimates are
 for a single developer and exclude unattended training compute.
@@ -54,14 +56,14 @@ Conventions for every task:
 | T2.6 | **Performance pass 1.** Occupancy maps once per generation/analysis pass. Precomputed geometry, adjacency and static production (dynamic robber and occupancy kept out of shared caches). Checked public transition vs internal fast path. History-free search clone | M | T0.2, T1.2 | 6 rows 1–2 | Differential tests (checked == fast) pass. Named benchmark fixtures (setup, MAIN, robber, discard) show measured speedups |
 | T2.7 | **Performance pass 2.** Cheap scores before successor evaluation. Reuse deterministic successors (keyed by resolved outcome). Award caching with invalidation | M | T2.6, T0.5 | 6 row 3 | Benchmarks improve. No change in fixed-simulation decisions vs pass 1 |
 | T2.8 | **Improved heuristic.** Discard by retained-hand value (S6). Opening resource coverage and number diversity. Roads toward viable sites. Trades valued by the builds they enable | M | T1.6, T2.5 | S6, 3.3 | Each change shows a paired-arena gain over its predecessor or is reverted |
-| T2.9 | **Per-move deadline.** Compute a legal fallback first, check the deadline inside long loops, track overshoot by phase. Fixed-simulation mode stays for regression runs | S–M | T2.6 | 7 | Full games at a 1.5 s budget with p95 within budget and overshoot reported |
+| T2.9 | **Per-move deadline.** Compute a legal fallback first, check the deadline inside long loops, track overshoot by phase. Fixed-simulation mode stays for regression runs | S–M | T0.3 (mechanism). Tune budgets after T2.6 | 7 | Full games at a 1.5 s budget with p95 within budget and overshoot reported |
 | T2.10 | **Rebaseline under final rules.** Re-run the pilot panel under bank + observation rules, kept separate from the historical baseline | S + compute | T2.1–T2.9 | 2.1 | Report committed |
 
 ## Phase 3: Stronger search and live watching
 
 | ID | Task | Size | Depends on | Refs | Done when |
 | --- | --- | --- | --- | --- | --- |
-| T3.1 | **Chooser-correct search.** Candidates and priors come from the actual chooser, derived from the decision (including snake setup and out-of-turn discards). Root-relative Q, selected as Q for the root and 1−Q for the opponent | M | T2.5 | S1 | Opponent-block and consecutive-same-seat fixtures pass |
+| T3.1 | **Chooser-correct search.** Candidates and priors come from the actual chooser, derived from the decision (including snake setup and out-of-turn discards). Root-relative Q, selected as Q for the root and 1−Q for the opponent | M | T0.6. Rebase onto T2.5 when it lands (same lane) | S1 | Opponent-block and consecutive-same-seat fixtures pass |
 | T3.2 | **Chance-correct search.** Chance outcomes as distinct children: 2d6 weights (or the balanced-dice law), steal multiplicity, unseen-pool draws. Exact expectation when the branch is small | M | T1.2, T2.5 | S2 | Expected-value and repeatable-sampling tests pass. No frozen outcomes |
 | T3.3 | **Expansion and selection.** Revisits compete with expansion, first-play urgency, widening by merit. Telemetry for visits, root coverage and depth | M | T3.1, T3.2 | S5/S7 | Telemetry shows depth > 1 at the local budget. Arena result recorded |
 | T3.4 | **Greedy and shallow chance-aware lookahead agents** | S–M | T3.2 | 3.3 | Both registered and arena-tested |
