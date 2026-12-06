@@ -168,11 +168,22 @@ def test_real_board_split_road():
     assert _engine_and_oracle(state) == (3, 3)
 
 
-def test_real_board_branch():
-    # Ring path 19-13-7-6-12-18 plus spur 18-24: no loop closed, length 6.
+def test_real_board_straight_path():
+    # Ring path 19-13-7-6-12-18 plus edge 18-24: no loop closed, length 6.
     roads = {20, 11, 9, 10, 18, SPUR_EDGE_27}
     state = _real_case(roads, set())
     assert _engine_and_oracle(state) == (6, 6)
+
+
+def test_real_board_branch_at_degree_three_junction():
+    # Path 13-7-6-12-18, then node 18 forks to 19 (edge 26) and 24 (edge 27).
+    roads = {11, 9, 10, 18, 26, SPUR_EDGE_27}
+    state = _real_case(roads, set())
+    junction_edges = [eid for eid in roads if 18 in _board_edges(state)[eid]]
+    assert len(junction_edges) == 3
+    assert _engine_and_oracle(state) == (5, 5)
+    # Blocked at the junction: the 4-edge stem reaches 18 and stops.
+    assert _engine_and_oracle(_real_case(roads, {18})) == (4, 4)
 
 
 def _random_connected_roads(state, rng: random.Random, size: int) -> set[int]:
