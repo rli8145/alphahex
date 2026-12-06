@@ -7,7 +7,7 @@ from collections.abc import Callable
 
 from catan_engine.actions import Action, ActionType, IllegalActionError, Phase
 from catan_engine.board import Board, hex_resource
-from catan_engine.chance import ChanceKind, RollOutcome, ScriptedChance
+from catan_engine.chance import ChanceKind, DrawOutcome, RollOutcome, ScriptedChance
 from catan_engine.dev_cards import DevCard
 from catan_engine.resources import ALL_RESOURCES, Resource, normalize_resources
 from catan_engine.rules import apply_action, get_legal_actions, is_legal_action
@@ -142,7 +142,7 @@ def _check_dev_card_timing() -> None:
     state.dev_card_deck = [DevCard.KNIGHT]
     state.players[0].resources = normalize_resources({Resource.WOOL: 1, Resource.GRAIN: 1, Resource.ORE: 1})
 
-    state = apply_action(state, _legal_action(state, ActionType.BUY_DEV_CARD))
+    state = apply_action(state, _legal_action(state, ActionType.BUY_DEV_CARD), outcome=DrawOutcome(DevCard.KNIGHT))
     _expect(state.players[0].new_dev_cards[DevCard.KNIGHT] == 1, "bought dev card was not marked new")
     _expect(state.players[0].dev_cards[DevCard.KNIGHT] == 0, "bought dev card became playable immediately")
     _expect(not _has_legal_action(state, ActionType.PLAY_KNIGHT), "newly bought knight was playable this turn")
