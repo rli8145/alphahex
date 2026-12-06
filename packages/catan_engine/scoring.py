@@ -37,34 +37,48 @@ def calculate_longest_road(board, state: GameState, player_id: int) -> int:
         for node_id in opponent.settlements | opponent.cities
     }
 
-    def dfs(node_id: int, used_edges: set[int], start_node: int) -> int:
-        if node_id in blocked_nodes and node_id != start_node:
-            return 0
+    # A route is an edge-simple trail. It may *start* at a node holding an opponent
+    # building, but every later arrival at such a node ends the route, including a
+    # return to the start node after going around a loop.
+    def extend(node_id: int, used_edges: set[int]) -> int:
         best = 0
-        for next_node, edge_id in graph.get(node_id, []):
+        for next_node, edge_id in graph[node_id]:
             if edge_id in used_edges:
                 continue
+            if next_node in blocked_nodes:
+                best = max(best, 1)
+                continue
             used_edges.add(edge_id)
-            best = max(best, 1 + dfs(next_node, used_edges, start_node))
+            best = max(best, 1 + extend(next_node, used_edges))
             used_edges.remove(edge_id)
         return best
 
-    return max((dfs(node_id, set(), node_id) for node_id in graph), default=0)
+    return max((extend(node_id, set()) for node_id in graph), default=0)
+
+
+LONGEST_ROAD_MIN = 5
 
 
 def update_longest_road(state: GameState) -> None:
+    """Re-derive the Longest Road owner from current road lengths.
+
+    - Nobody has at least LONGEST_ROAD_MIN segments: the award is set aside (None).
+    - A qualifying incumbent keeps it unless a challenger is strictly longer.
+    - With no qualifying incumbent, a unique longest qualifier takes it, and a tie
+      at the top awards nobody.
+    """
     lengths = {player_id: calculate_longest_road(state.board, state, player_id) for player_id in (0, 1)}
-    current = state.longest_road_owner
-    if current is None:
-        best_player, best_length = max(lengths.items(), key=lambda item: item[1])
-        if best_length >= 5 and list(lengths.values()).count(best_length) == 1:
-            state.longest_road_owner = best_player
+    best_length = max(lengths.values())
+    if best_length < LONGEST_ROAD_MIN:
+        state.longest_road_owner = None
         return
 
-    current_length = lengths[current]
-    challenger = 1 - current
-    if lengths[challenger] >= 5 and lengths[challenger] > current_length:
-        state.longest_road_owner = challenger
+    current = state.longest_road_owner
+    if current is not None and lengths[current] == best_length:
+        return  # qualifying incumbent keeps it on a tie (or as sole leader)
+
+    leaders = [player_id for player_id, length in lengths.items() if length == best_length]
+    state.longest_road_owner = leaders[0] if len(leaders) == 1 else None
 
 
 def update_largest_army(state: GameState) -> None:

@@ -8,6 +8,16 @@ from catan_engine.board import Board, create_standard_board
 from catan_engine.dev_cards import DevCard, dev_cards_to_json, normalize_dev_cards, shuffled_dev_card_deck
 from catan_engine.resources import Resource, normalize_resources, resource_dict_from_json, resource_dict_to_json
 
+# Version of the rules that derived the persisted award and terminal fields.
+#   1: pre-T0.4/T0.5/T0.9. Longest Road could pass through a blocker after a loop and was
+#      never cleared below five; wins were checked for the chooser, not the turn owner.
+#   2: corrected Longest Road traversal and award rules, turn-owner win checks.
+# Serialized states without the key are treated as version 1. Loading an active version-1
+# state re-derives those fields under the current rules (see `_migrate_rules`). Versions
+# newer than this engine are rejected.
+RULES_VERSION = 2
+LEGACY_RULES_VERSION = 1
+
 
 @dataclass
 class GameConfig:
@@ -189,6 +199,21 @@ class GameState:
             seven_roll_history=list(self.seven_roll_history),
         )
 
+    def turn_owner(self) -> int:
+        """The player whose turn it is, as distinct from the chooser (`current_player`).
+
+        They differ only during DISCARD, where `current_player` is the discarder and the
+        turn belongs to the player who rolled the 7 (`pending_robber_player`). In every
+        other phase, including setup, robber moves and steals, the chooser owns the turn.
+        In GAME_OVER it is the winner, since `current_player` may still point at a pending
+        discarder when the roller's win was recorded.
+        """
+        if self.phase == Phase.GAME_OVER and self.winner is not None:
+            return int(self.winner)
+        if self.phase == Phase.DISCARD and self.pending_robber_player is not None:
+            return int(self.pending_robber_player)
+        return self.current_player
+
     def current_player_state(self) -> PlayerState:
         return self.players[self.current_player]
 
@@ -214,6 +239,7 @@ class GameState:
 
     def to_dict(self) -> dict:
         return {
+            "rules_version": RULES_VERSION,
             "board": self.board.to_dict(),
             "config": self.config.to_dict(),
             "players": [player.to_dict() for player in self.players],
@@ -238,7 +264,10 @@ class GameState:
 
     @classmethod
     def from_dict(cls, data: dict) -> GameState:
-        return cls(
+        rules_version = int(data.get("rules_version", LEGACY_RULES_VERSION))
+        if rules_version > RULES_VERSION:
+            raise ValueError(f"state rules_version {rules_version} is newer than supported version {RULES_VERSION}")
+        state = cls(
             board=Board.from_dict(data["board"]),
             config=GameConfig.from_dict(data.get("config")),
             players=[PlayerState.from_dict(player) for player in data["players"]],
@@ -260,6 +289,27 @@ class GameState:
             pending_road_building=int(data.get("pending_road_building", 0)),
             seven_roll_history=[int(item) for item in data.get("seven_roll_history", [])],
         )
+        if rules_version < RULES_VERSION:
+            _migrate_rules(state)
+        return state
+
+
+def _migrate_rules(state: GameState) -> None:
+    """Re-derive rule-dependent fields of an older active state under the current rules.
+
+    Terminal states keep their recorded result. For active states, Longest Road is
+    recomputed with the corrected traversal and award rules, then the turn owner is
+    checked for a win as the current rules would have done.
+    """
+    if state.phase == Phase.GAME_OVER:
+        return
+    from catan_engine.scoring import total_vp, update_longest_road
+
+    update_longest_road(state)
+    owner = state.turn_owner()
+    if total_vp(state, owner) >= state.config.target_vp:
+        state.phase = Phase.GAME_OVER
+        state.winner = owner
 
 
 def initialize_game(config: GameConfig | None = None, seed: int = 0) -> GameState:
