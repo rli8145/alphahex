@@ -62,10 +62,12 @@ def test_player_view_exposes_public_resources_and_keeps_private_fields_private(a
     assert "telemetry" not in view["events"][0]
     assert view["result"]["final_vp"] == [None, 0]
     assert player_view(archive, 0)["events"][0]["outcomes"] == [{"kind": "draw", "card": "KNIGHT"}]
+    for seat in (0, 1):
+        assert "_private" not in json.dumps(player_view(archive, seat))
 
 
 @pytest.mark.parametrize(("section", "key", "value", "error"), [
-    ("header", "replay_version", 2, "unsupported replay_version"),
+    ("header", "replay_version", 3, "unsupported replay_version"),
     ("event", "ply", 0, "expected event ply 1"),
     ("event", "actor", 1, "event actor differs"),
     ("event", "outcomes", [], "unexpected chance outcomes"),
@@ -89,3 +91,10 @@ def test_legacy_and_archive_file_helpers_remain_json_object_apis(tmp_path, monke
     assert load_replay("old.json") == {**legacy, "kind": "legacy_summary"}
     assert decode_replay(load_replay("old.json")) == LegacyReplay(legacy)
     assert decode_replay(load_replay("new.json")) == archive
+
+
+def test_replay_v1_archives_are_rejected_with_a_clear_error(archive):
+    data = encode_replay(archive)
+    data["header"]["replay_version"] = 1
+    with pytest.raises(ReplayFormatError, match="replay_version 1 archives are no longer supported.*re-record"):
+        decode_replay(data)

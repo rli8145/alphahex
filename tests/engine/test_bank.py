@@ -234,3 +234,13 @@ def test_random_legal_transitions_conserve_bank_stock(seed):
         action = chooser.choice(get_legal_actions(state))
         state = apply_action(state, action, chance=chance)
         _assert_conservation(state)
+
+
+def test_observation_bank_counts_clamp_over_supplied_finished_legacy_saves():
+    state = initialize_game(GameConfig(starting_player=0), seed=1)
+    state.phase = Phase.GAME_OVER
+    state.winner = 0
+    state.players[0].resources[Resource.WOOL] = 15
+    state.players[1].resources[Resource.WOOL] = 15
+    assert state.bank_counts()[Resource.WOOL] == -11
+    assert create_observation(state, 0)["bank_counts"]["WOOL"] == 0
