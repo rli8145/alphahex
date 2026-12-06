@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+import logging
 import math
 import os
 import random
@@ -156,7 +157,10 @@ def train(
     progress: bool = False,
 ) -> dict[str, Any]:
     rng = random.Random(seed)
-    incumbent = load_value_network(output) if resume and _checkpoint_matches_board_rules(output) else None
+    compatible_incumbent = resume and _checkpoint_matches_board_rules(output)
+    if resume and not compatible_incumbent and output.is_file():
+        logging.getLogger(__name__).warning("Ignoring incumbent checkpoint %s with incompatible board rules", output)
+    incumbent = load_value_network(output) if compatible_incumbent else None
     incumbent_serving_ready = incumbent is not None and checkpoint_serving_ready(output)
     base_network = incumbent or ValueNetwork.create(len(FEATURE_NAMES), hidden_size, rng)
     history_networks = _load_history_networks(history_dir, limit=history_opponents)

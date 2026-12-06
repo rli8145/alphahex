@@ -5,6 +5,7 @@ import random
 
 import pytest
 
+from catan_engine.actions import Phase
 from catan_engine.rules import get_legal_actions
 from catan_engine.state import RULES_VERSION, initialize_game
 
@@ -31,6 +32,22 @@ def test_game_routes_return_bad_request_for_active_v1_state(endpoint):
 
     assert response.status_code == 400
     assert response.json() == {"detail": "saved game predates rules v2; start a new game"}
+
+
+def test_game_action_returns_bad_request_for_forged_roll():
+    pytest.importorskip("httpx")
+    from fastapi.testclient import TestClient
+
+    from catan_api.app import app
+
+    state = initialize_game(seed=0)
+    state.phase = Phase.ROLL
+    forged = get_legal_actions(state)[0].to_dict()
+    forged["payload"] = {"roll": 8}
+    with TestClient(app) as client:
+        response = client.post("/games/action", json={"state": state.to_dict(), "action": forged})
+    assert response.status_code == 400
+    assert response.json()["detail"].startswith("illegal action:")
 
 
 def test_trainer_filters_old_and_untagged_replay_rows(tmp_path):

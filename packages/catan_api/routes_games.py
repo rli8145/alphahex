@@ -8,7 +8,7 @@ from catan_api.auth import current_user
 from catan_api.db import fetch_recent_games, record_finished_game
 from catan_api.schemas import BotMatchRequest, BotStepRequest, GameActionRequest, NewGameRequest
 from catan_bots import create_bot
-from catan_engine.actions import Action, Phase
+from catan_engine.actions import Action, IllegalActionError, Phase
 from catan_engine.observation import create_observation
 from catan_engine.rules import apply_action, get_legal_actions
 from catan_engine.simulator import run_many_games
@@ -31,7 +31,7 @@ def game_action(request: GameActionRequest, user_id: str | None = Depends(curren
     state = _load_game_state(request.state)
     action = Action.from_dict(request.action)
     rng = random.Random(state.rng_seed + len(state.action_log))
-    new_state = apply_action(state, action, rng)
+    new_state = _apply_game_action(state, action, rng)
     _record_if_finished(state, new_state, user_id)
     payload = _game_payload(new_state, player_id=new_state.current_player)
     payload["observations"] = [create_observation(new_state, 0), create_observation(new_state, 1)]
@@ -54,7 +54,7 @@ def bot_step(request: BotStepRequest, user_id: str | None = Depends(current_user
     observation["_state"] = state
     rng = random.Random(state.rng_seed + len(state.action_log))
     action = _BOT.choose_action(observation, legal_actions, rng)
-    new_state = apply_action(state, action, rng)
+    new_state = _apply_game_action(state, action, rng)
     _record_if_finished(state, new_state, user_id)
     payload = _game_payload(new_state, player_id=new_state.current_player)
     payload["action"] = new_state.action_log[-1] if new_state.action_log else action.to_dict()
@@ -86,6 +86,13 @@ def _load_game_state(data: dict) -> GameState:
     try:
         return GameState.from_dict(data)
     except UnsupportedStateVersion as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+def _apply_game_action(state: GameState, action: Action, rng: random.Random) -> GameState:
+    try:
+        return apply_action(state, action, rng)
+    except IllegalActionError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
