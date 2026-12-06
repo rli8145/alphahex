@@ -24,7 +24,7 @@ jobs:
           pip install -e ".[dev]"
 
       - name: Pytest
-        run: python -m pytest
+        run: python -m pytest -rP
 
       - name: Engine smoke checks
         run: python -m catan_engine.validation

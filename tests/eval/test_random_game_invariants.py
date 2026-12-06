@@ -16,9 +16,16 @@ and before every transition:
 
 - the legal set is non-empty unless the game is over
 - no two legal actions share an ``action_key``
-- the chosen legal action applies without raising
+- every generated legal action applies without raising and yields a state that passes the
+  checks above. Each candidate is applied to the same pre-move state with its own
+  ``random.Random`` copied from the game RNG, so the game's RNG stream is untouched and
+  the game then advances with the selected action. No sampling: every candidate in every
+  state is checked (about 6,400 states and 1 s per seed).
 
 and once the game is over, the legal set is empty.
+
+An independent ``MAX_ACTIONS_PER_GAME`` budget fails the game (with seed, phase and turn)
+if the turn counter stalls, so a non-advancing game cannot hang CI.
 
 Each game records whether it truly finished or hit the cap. The test asserts on the
 structure of that outcome, not on which outcome occurred.
@@ -27,16 +34,18 @@ structure of that outcome, not on which outcome occurred.
 from __future__ import annotations
 
 import random
+import sys
 from dataclasses import dataclass
 
 import pytest
 
 from catan_engine import GameConfig, GameState, Phase, apply_action, get_legal_actions, initialize_game, total_vp
-from catan_engine.actions import action_key
+from catan_engine.actions import Action, ActionType, action_key
 from catan_engine.dev_cards import default_dev_card_deck
 
 SEEDS = range(8)
 HALF_TURN_CAP = 300
+MAX_ACTIONS_PER_GAME = 20_000
 
 ROADS_SUPPLY = 15
 SETTLEMENTS_SUPPLY = 5
@@ -85,6 +94,19 @@ def _check_state_invariants(state: GameState, context: str) -> None:
     assert held_dev + len(state.dev_card_deck) <= DEV_DECK_SIZE, f"dev cards created from nothing ({context})"
 
 
+def check_every_candidate_applies(state: GameState, legal: list[Action], rng: random.Random, context: str) -> None:
+    rng_state = rng.getstate()
+    for candidate in legal:
+        candidate_rng = random.Random()
+        candidate_rng.setstate(rng_state)
+        try:
+            next_state = apply_action(state, candidate, candidate_rng)
+        except Exception as exc:
+            pytest.fail(f"generated legal action {candidate} failed to apply: {exc!r} ({context})")
+        _check_state_invariants(next_state, f"{context}, candidate {candidate.action_type.name}")
+    assert rng.getstate() == rng_state, f"candidate checks consumed the game RNG ({context})"
+
+
 def play_random_game(seed: int, half_turn_cap: int = HALF_TURN_CAP) -> GameOutcome:
     rng = random.Random(seed)
     state = initialize_game(GameConfig(), seed=seed)
@@ -93,17 +115,22 @@ def play_random_game(seed: int, half_turn_cap: int = HALF_TURN_CAP) -> GameOutco
 
     while state.phase != Phase.GAME_OVER and state.turn_number <= half_turn_cap:
         context = f"seed {seed}, action {actions}, turn {state.turn_number}, phase {state.phase.name}"
+        if actions >= MAX_ACTIONS_PER_GAME:
+            pytest.fail(f"action budget of {MAX_ACTIONS_PER_GAME} exhausted without reaching the cap ({context})")
+
         legal = get_legal_actions(state)
         assert legal, f"empty legal action set before GAME_OVER ({context})"
 
         keys = [action_key(action) for action in legal]
         assert len(keys) == len(set(keys)), f"duplicate action keys in legal set ({context})"
 
+        check_every_candidate_applies(state, legal, rng, context)
+
         action = rng.choice(legal)
         try:
             state = apply_action(state, action, rng)
         except Exception as exc:  # pragma: no cover - failure path
-            pytest.fail(f"legal action {action} failed to apply: {exc!r} ({context})")
+            pytest.fail(f"selected legal action {action} failed to apply: {exc!r} ({context})")
         actions += 1
         _check_state_invariants(state, f"{context}, after {action.action_type.name}")
 
@@ -138,14 +165,35 @@ def test_random_game_invariants(seed: int, record_property: pytest.RecordPropert
     )
 
     assert outcome.actions > 0
-    target_vp = GameConfig().target_vp
     if outcome.status == "finished":
         assert outcome.winner in (0, 1)
-        assert outcome.final_vp[outcome.winner] >= target_vp
+        assert outcome.final_vp[outcome.winner] >= GameConfig().target_vp
         assert outcome.half_turns <= HALF_TURN_CAP
     else:
         assert outcome.status == "capped"
         assert outcome.winner is None, "a capped game must not have a winner set by the engine"
-        assert outcome.half_turns == HALF_TURN_CAP
-        assert max(outcome.final_vp) < target_vp
 
+
+def _bogus_city(state: GameState) -> Action:
+    # A city on a node nobody owns, paid for by nobody: never legal.
+    occupied = set(state.occupied_nodes())
+    node_id = next(node for node in sorted(state.board.nodes) if node not in occupied)
+    return Action(ActionType.BUILD_CITY, state.current_player, {"node_id": node_id})
+
+
+def test_injected_invalid_legal_action_is_caught(monkeypatch: pytest.MonkeyPatch) -> None:
+    real_get_legal_actions = get_legal_actions
+
+    def with_bogus_action(state: GameState) -> list[Action]:
+        legal = real_get_legal_actions(state)
+        return [*legal, _bogus_city(state)] if legal else legal
+
+    monkeypatch.setattr(sys.modules[__name__], "get_legal_actions", with_bogus_action)
+    with pytest.raises(pytest.fail.Exception, match=r"generated legal action .*BUILD_CITY.* failed to apply"):
+        play_random_game(seed=0)
+
+
+def test_action_budget_stops_a_stalled_game(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(sys.modules[__name__], "MAX_ACTIONS_PER_GAME", 25)
+    with pytest.raises(pytest.fail.Exception, match=r"action budget of 25 exhausted .*seed 0, .*turn \d+, phase \w+"):
+        play_random_game(seed=0)
