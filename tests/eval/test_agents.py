@@ -3,7 +3,8 @@ import os
 import random
 from dataclasses import replace
 from functools import partial
-from time import monotonic
+from inspect import signature
+from time import perf_counter
 
 import pytest
 
@@ -232,12 +233,12 @@ def test_search_decision_info_is_copied_and_cleared():
     agent = create_agent("heuristic")
     action = Action(ActionType.ROLL_DICE, 0)
     assert agent.last_decision_info() is None
-    assert agent.choose_action({}, [action], random.Random(0), deadline=monotonic() + 5) is action
+    assert agent.choose_action({}, [action], random.Random(0), deadline=perf_counter() + 5) is action
     info = agent.last_decision_info()
     label = mcts_bot.action_policy_label(action)
-    assert info == {"policy_distribution": {label: 1.0}}
+    assert info["policy_distribution"] == {label: 1.0}
     info["policy_distribution"].clear()
-    assert agent.last_decision_info() == {"policy_distribution": {label: 1.0}}
+    assert agent.last_decision_info()["policy_distribution"] == {label: 1.0}
     agent.reset(seat=0)
     assert agent.last_decision_info() is None
     agent.choose_action({}, [action], random.Random(0))
@@ -319,6 +320,58 @@ def test_mcts_pins_the_loaded_model(tmp_path, monkeypatch):
     action = get_legal_actions(initialize_game(seed=0))[0]
     assert agent.choose_action({}, [action], random.Random(0)) == action
     assert agent.describe() == identity
+
+
+def test_serving_agent_reloads_promoted_checkpoint(tmp_path, monkeypatch):
+    path = tmp_path / "value_network.json"
+    monkeypatch.setattr(value_network, "DEFAULT_VALUE_NETWORK_PATH", path)
+    monkeypatch.setattr(mcts_bot, "DEFAULT_VALUE_NETWORK_PATH", path)
+    agent = create_agent("mcts", reload=True)
+    assert agent.config["use_value_network"] is False
+    path.write_text(json.dumps({"training": {"serving_ready": True}, "network": _network_data()}), encoding="utf-8")
+    action = Action(ActionType.ROLL_DICE, 0)
+    assert agent.choose_action({}, [action], random.Random(0)) == action
+    assert agent.config["use_value_network"] is True
+    assert agent.config["value_network_digest"]
+
+
+def test_registered_agent_forwards_deadline_and_timing(monkeypatch):
+    timing = {"mode": "deadline", "budget_s": 0.05, "elapsed_s": 0.01, "overshoot_s": 0.0, "phase": "ROLL"}
+    original = mcts_bot.MCTSBot.choose_action
+    deadlines = []
+
+    def choose(bot, observation, legal_actions, rng, *, deadline=None):
+        deadlines.append(deadline)
+        return original(bot, observation, legal_actions, rng)
+
+    monkeypatch.setattr(mcts_bot.MCTSBot, "choose_action", choose)
+    monkeypatch.setattr(mcts_bot.MCTSBot, "last_decision_info", lambda self: timing, raising=False)
+    agent = create_agent("heuristic")
+    action = Action(ActionType.ROLL_DICE, 0)
+    deadline = perf_counter() + 0.05
+    assert agent.choose_action({"phase": "ROLL"}, [action], random.Random(0), deadline=deadline) == action
+    assert deadlines == [deadline]
+    info = agent.last_decision_info()
+    assert {key: info[key] for key in timing} == timing
+    assert info["policy_distribution"]
+
+
+def test_registered_search_honors_short_deadline():
+    if "deadline" not in signature(mcts_bot.MCTSBot.choose_action).parameters:
+        pytest.skip("search lane T2.9 is required for an in-search deadline")
+    state = initialize_game(seed=0)
+    legal = get_legal_actions(state)
+    agent = create_agent("heuristic:it=100,d=6,b=6")
+    started = perf_counter()
+    action = agent.choose_action(
+        {"_state": state, "phase": state.phase.name, "player_id": state.current_player},
+        legal, random.Random(0), deadline=started + 0.05,
+    )
+    assert action in legal
+    assert perf_counter() - started < 1.0
+    info = agent.last_decision_info()
+    assert info["mode"] == "deadline" and info["phase"] == state.phase.name
+    assert 0 < info["budget_s"] <= 0.05 and info["overshoot_s"] >= 0
 
 
 def test_simulator_cli_accepts_specs(capsys, monkeypatch):

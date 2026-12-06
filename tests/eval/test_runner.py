@@ -7,6 +7,7 @@ from catan_engine.chance import SeededChance, derive_seed
 from catan_engine.replay import StopReason, decode_replay, encode_replay, reconstruct
 from catan_engine.robber import eligible_steal_targets
 from catan_engine.rules import roll_context
+from catan_engine import simulator
 from catan_engine.state import GameConfig, initialize_game
 from catan_eval import runner
 
@@ -110,3 +111,37 @@ def test_deadline_fallback_is_legal_and_reported_separately():
     assert game.failure is None
     assert game.decisions[0].deadline_fallback
     assert game.replay.events[0].telemetry["fallback"]
+
+
+def test_runner_rejects_mutation_and_preserves_recorded_state():
+    class MutatingAgent(FixedAgent):
+        def choose_action(self, observation, legal, rng):
+            observation["_state"].players[0].settlements.add(7)
+            return legal[0]
+
+    game = runner.play_game((MutatingAgent(), MutatingAgent()), seed=0, record_replay=True)
+    assert game.stop_reason == StopReason.ERROR
+    assert game.failure.kind == "agent_crash"
+    assert "mutated" in game.failure.message
+    assert not game.state.players[0].settlements and not game.state.action_log
+    assert list(reconstruct(game.replay))[-1].to_dict() == game.state.to_dict()
+
+
+def test_rule_config_keeps_board_seed_starting_seat():
+    for seed in range(4):
+        expected = random.Random(derive_seed(seed, "board")).randrange(2)
+        game = runner.play_game(("random", "random"), seed=seed, config=GameConfig(target_vp=4), max_actions=0)
+        assert game.state.config.starting_player == expected
+        assert game.state.config.target_vp == 4
+
+
+def test_simulator_averages_exclude_failed_games(monkeypatch):
+    fields = {"truncated": False, "illegal_action_count": 0, "crash_count": 0, "replay_path": None}
+    games = iter([
+        {**fields, "winner": None, "stop_reason": "error", "turn_count": 1, "final_score": [1, 0]},
+        {**fields, "winner": 0, "stop_reason": "finished", "turn_count": 21, "final_score": [15, 4]},
+    ])
+    monkeypatch.setattr(simulator, "run_game", lambda *args, **kwargs: next(games))
+    summary = simulator.run_many_games(None, None, 2, save_replays=False)
+    assert summary["failed_games"] == 1
+    assert summary["average_turns"] == 21 and summary["average_final_vp"] == [15, 4]

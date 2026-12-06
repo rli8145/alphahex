@@ -5,8 +5,9 @@ from __future__ import annotations
 import math
 import random
 from collections.abc import Callable, Sequence
+from copy import deepcopy
 from dataclasses import dataclass, replace
-from time import monotonic
+from time import perf_counter
 from typing import Literal
 
 from catan_engine.actions import Action, IllegalActionError, Phase
@@ -70,11 +71,13 @@ def play_game(
     *,
     seed: int,
     config: GameConfig | None = None,
+    starting_player: int | None = None,
     max_turns: int = 1000,
     max_actions: int | None = None,
     record_replay: bool = False,
     deadline_s: float | None = None,
     on_action: ActionObserver | None = None,
+    describe_agents: bool = True,
 ) -> GameResult:
     """Play a match. deadline_s is a per-decision budget in seconds.
 
@@ -83,8 +86,12 @@ def play_game(
     action and optional agent telemetry after each successful transition.
 
     initialize_game currently takes one seed for the board, shuffled deck and
-    default starting seat. All three use the derived board seed. SeededChance
-    takes the root seed and derives independent streams by event kind and ordinal.
+    default starting seat. All three use the derived board seed unless the
+    caller explicitly supplies starting_player. The board seed is a 256-bit
+    integer. JavaScript consumers should preserve its decimal representation
+    losslessly rather than round-tripping it through Number. SeededChance takes
+    the root seed and derives independent streams by event kind and ordinal.
+    Trainers may omit identity generation when they do not record a replay.
     """
     if len(seats) != 2:
         raise ValueError("exactly two seats are required")
@@ -93,9 +100,14 @@ def play_game(
     if deadline_s is not None and (not math.isfinite(deadline_s) or deadline_s < 0):
         raise ValueError("deadline_s must be finite and nonnegative")
     action_cap = max_actions if max_actions is not None else max_turns * 200
-    state = initialize_game(
-        config=replace(config) if config is not None else None, seed=derive_seed(seed, "board")
-    )
+    board_seed = derive_seed(seed, "board")
+    state = initialize_game(seed=board_seed)
+    if starting_player is None:
+        starting_player = state.config.starting_player
+    if starting_player not in (0, 1):
+        raise ValueError("starting_player must be 0 or 1")
+    state.config = replace(config or state.config, starting_player=starting_player)
+    state.current_player = starting_player
     bots = tuple(create_agent(seat) if isinstance(seat, str) else seat for seat in seats)
     chance = SeededChance(seed)
     rngs = [random.Random(derive_seed(seed, f"agent/{seat}")) for seat in range(2)]
@@ -105,7 +117,7 @@ def play_game(
 
     for seat, bot in enumerate(bots):
         try:
-            if (describe := getattr(bot, "describe", None)) is not None:
+            if (describe_agents or record_replay) and (describe := getattr(bot, "describe", None)) is not None:
                 identities[seat] = describe()
             if (reset := getattr(bot, "reset", None)) is not None:
                 reset(seat)
@@ -130,29 +142,37 @@ def play_game(
             stop_reason = StopReason.ACTION_CAP
             break
 
-        started = monotonic()
+        # The compatibility state is private to this decision. Verify it after
+        # the agent returns so even nested mutation leaves the engine untouched.
+        agent_state = deepcopy(state)
+        started = perf_counter()
         seat, phase = state.current_player, state.phase
         legal = get_legal_actions(state)
         if not legal:
             failure = GameFailure("empty_legal_set", seat, phase, "nonterminal state has no legal actions")
             break
         observation = create_observation(state, seat)
-        observation["_state"] = state
+        observation["_state"] = agent_state
         bot = bots[seat]
         deadline = started + deadline_s if deadline_s is not None else None
+        asked = deadline is None or perf_counter() < deadline
         try:
-            if deadline is None:
-                action = bot.choose_action(observation, legal.copy(), rngs[seat])
-            elif monotonic() >= deadline:
+            if not asked:
                 action = legal[0]
+            elif deadline is None:
+                action = bot.choose_action(observation, legal.copy(), rngs[seat])
             else:
                 action = bot.choose_action(observation, legal.copy(), rngs[seat], deadline=deadline)
         except Exception as exc:
-            decisions.append(Decision(seat, phase, monotonic() - started))
+            decisions.append(Decision(seat, phase, perf_counter() - started))
             failure = GameFailure("agent_crash", seat, phase, f"{type(exc).__name__}: {exc}")
             break
 
-        ended = monotonic()
+        ended = perf_counter()
+        if agent_state != state:
+            decisions.append(Decision(seat, phase, ended - started))
+            failure = GameFailure("agent_crash", seat, phase, "agent mutated its observation state")
+            break
         if not isinstance(action, Action) or action not in legal:
             decisions.append(Decision(seat, phase, ended - started))
             failure = GameFailure("illegal_action", seat, phase, f"agent returned {action!r}")
@@ -163,7 +183,7 @@ def play_game(
             action = legal[0]
 
         info = None
-        if not expired and (recorder is not None or on_action is not None):
+        if asked and (recorder is not None or (on_action is not None and not expired)):
             try:
                 if (read_info := getattr(bot, "last_decision_info", None)) is not None:
                     info = read_info()
@@ -188,12 +208,13 @@ def play_game(
                 "agent": info,
             })
         if on_action is not None:
-            on_action(state, action, info)
+            on_action(state, action, None if expired else info)
         state = successor
         action_count += 1
 
     if failure is not None:
         stop_reason = StopReason.ERROR
+    # TODO(T1.3b): Pass the failing seat, kind and detail to recorder.finish.
     return GameResult(
         seed, state, stop_reason, (total_vp(state, 0), total_vp(state, 1)), agent_identities,
         tuple(decisions), failure, recorder.finish(stop_reason) if recorder is not None else None,

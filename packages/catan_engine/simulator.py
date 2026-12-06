@@ -18,7 +18,10 @@ def run_game(
     max_turns: int = 1000,
     save_replay_file: bool = True,
 ) -> dict:
-    game = play_game((bot_a, bot_b), seed=seed, config=config, max_turns=max_turns)
+    game = play_game(
+        (bot_a, bot_b), seed=seed, config=config, max_turns=max_turns,
+        starting_player=config.starting_player if config is not None else None,
+    )
     state = game.state
     result = {
         "seed": seed,
@@ -61,22 +64,24 @@ def run_many_games(bot_a, bot_b, n: int, seed: int = 0, save_replays: bool = Tru
             wins[winner] += 1
         else:
             wins["draw"] += 1
-        total_turns += result["turn_count"]
-        total_vp[0] += result["final_score"][0]
-        total_vp[1] += result["final_score"][1]
+        if result["stop_reason"] != "error":
+            total_turns += result["turn_count"]
+            total_vp[0] += result["final_score"][0]
+            total_vp[1] += result["final_score"][1]
         illegal_action_count += result["illegal_action_count"]
         crash_count += result["crash_count"]
         if result["replay_path"] is not None:
             replay_paths.append(result["replay_path"])
         results.append(result)
 
+    valid_games = n - failed_games
     return {
         "games_played": n,
         "failed_games": failed_games,
         "truncated_games": truncated_games,
         "wins_by_player": {"0": wins[0], "1": wins[1], "draw": wins["draw"]},
-        "average_turns": total_turns / n if n else 0.0,
-        "average_final_vp": [total_vp[0] / n if n else 0.0, total_vp[1] / n if n else 0.0],
+        "average_turns": total_turns / valid_games if valid_games else 0.0,
+        "average_final_vp": [vp / valid_games if valid_games else 0.0 for vp in total_vp],
         "illegal_action_count": illegal_action_count,
         "crash_count": crash_count,
         "replay_path": replay_paths[-1] if replay_paths else None,
