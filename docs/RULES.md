@@ -66,7 +66,9 @@ city returns the settlement piece.
 ## Winning
 
 A player wins as soon as their *total* VP (visible + hidden VP cards) reaches
-`target_vp` on an action they take. Simulators and trainers that hit their
+`target_vp` after an action taken during their own turn. The check uses the turn owner
+(`GameState.turn_owner()`), not the chooser: during `DISCARD` the discarder chooses but
+the turn belongs to the player who rolled the 7. Simulators and trainers that hit their
 `max_turns` cap declare the VP leader the winner. `turn_number` counts
 *half-turns*: it increments on every `END_TURN`.
 

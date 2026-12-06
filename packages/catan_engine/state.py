@@ -189,6 +189,17 @@ class GameState:
             seven_roll_history=list(self.seven_roll_history),
         )
 
+    def turn_owner(self) -> int:
+        """The player whose turn it is, as distinct from the chooser (`current_player`).
+
+        They differ only during DISCARD, where `current_player` is the discarder and the
+        turn belongs to the player who rolled the 7 (`pending_robber_player`). In every
+        other phase, including setup, robber moves and steals, the chooser owns the turn.
+        """
+        if self.phase == Phase.DISCARD and self.pending_robber_player is not None:
+            return int(self.pending_robber_player)
+        return self.current_player
+
     def current_player_state(self) -> PlayerState:
         return self.players[self.current_player]
 

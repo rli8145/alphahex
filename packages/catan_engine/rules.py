@@ -79,6 +79,9 @@ def apply_action(state: GameState, action: Action, rng: random.Random | None = N
     rng = rng or random.Random(state.rng_seed)
     if not is_legal_action(state, action):
         raise IllegalActionError(f"illegal action: {action}")
+    # Win checks belong to the player whose turn the action happens in, not the chooser:
+    # a discarder acting during the roller's turn can't win on that action.
+    turn_owner = state.turn_owner()
     new_state = state.clone()
     action = Action(action.action_type, action.player_id, dict(action.payload))
 
@@ -119,7 +122,7 @@ def apply_action(state: GameState, action: Action, rng: random.Random | None = N
 
     new_state.action_log.append(action.to_dict())
     if new_state.phase != Phase.GAME_OVER:
-        _maybe_win(new_state, action.player_id)
+        _maybe_win(new_state, turn_owner)
     return new_state
 
 
