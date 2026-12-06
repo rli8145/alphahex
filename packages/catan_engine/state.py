@@ -14,11 +14,14 @@ from catan_engine.resources import Resource, normalize_resources, resource_dict_
 #      never cleared below five; wins were checked for the chooser, not the turn owner.
 #   2: corrected Longest Road traversal and award rules, turn-owner win checks.
 #   3: independently seeded chance events with per-kind ordinals and resolved outcomes.
-# Serialized states without the key are treated as version 1. Loading an active version-1
-# state re-derives those fields under the current rules (see `_migrate_rules`). Versions
-# newer than this engine are rejected.
+# Serialized states without the key are treated as version 1. Their completed results
+# can be read for summaries. Active games predating version 2 and newer versions are rejected.
 RULES_VERSION = 3
 LEGACY_RULES_VERSION = 1
+
+
+class UnsupportedStateVersion(ValueError):
+    """The saved state's rules version is unsupported for loading."""
 
 
 def _load_chance_counters(data: object, rules_version: int, action_log: list[dict]) -> ChanceCounters:
@@ -295,9 +298,13 @@ class GameState:
     def from_dict(cls, data: dict) -> GameState:
         rules_version = int(data.get("rules_version", LEGACY_RULES_VERSION))
         if rules_version > RULES_VERSION:
-            raise ValueError(f"state rules_version {rules_version} is newer than supported version {RULES_VERSION}")
+            raise UnsupportedStateVersion(
+                f"state rules_version {rules_version} is newer than supported version {RULES_VERSION}"
+            )
+        if rules_version < 2 and data.get("phase") != Phase.GAME_OVER.name:
+            raise UnsupportedStateVersion("saved game predates rules v2; start a new game")
         action_log = list(data.get("action_log", []))
-        state = cls(
+        return cls(
             board=Board.from_dict(data["board"]),
             config=GameConfig.from_dict(data.get("config")),
             players=[PlayerState.from_dict(player) for player in data["players"]],
@@ -320,27 +327,6 @@ class GameState:
             seven_roll_history=[int(item) for item in data.get("seven_roll_history", [])],
             chance_counters=_load_chance_counters(data.get("chance_counters"), rules_version, action_log),
         )
-        if rules_version < 2:
-            _migrate_rules(state)
-        return state
-
-
-def _migrate_rules(state: GameState) -> None:
-    """Re-derive rule-dependent fields of an older active state under the current rules.
-
-    Terminal states keep their recorded result. For active states, Longest Road is
-    recomputed with the corrected traversal and award rules, then the turn owner is
-    checked for a win as the current rules would have done.
-    """
-    if state.phase == Phase.GAME_OVER:
-        return
-    from catan_engine.scoring import total_vp, update_longest_road
-
-    update_longest_road(state)
-    owner = state.turn_owner()
-    if total_vp(state, owner) >= state.config.target_vp:
-        state.phase = Phase.GAME_OVER
-        state.winner = owner
 
 
 def initialize_game(config: GameConfig | None = None, seed: int = 0) -> GameState:
