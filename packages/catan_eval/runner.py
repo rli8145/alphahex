@@ -13,7 +13,7 @@ from typing import Literal
 from catan_engine.actions import Action, IllegalActionError, Phase
 from catan_engine.chance import SeededChance, derive_seed
 from catan_engine.observation import create_observation
-from catan_engine.replay import Replay, ReplayRecorder, StopReason
+from catan_engine.replay import FailureKind, Replay, ReplayFailure, ReplayRecorder, StopReason
 from catan_engine.rules import apply_action, get_legal_actions
 from catan_engine.scoring import total_vp
 from catan_engine.state import GameConfig, GameState, initialize_game
@@ -212,10 +212,26 @@ def play_game(
         state = successor
         action_count += 1
 
+    replay_failure = None
     if failure is not None:
         stop_reason = StopReason.ERROR
-    # TODO(T1.3b): Pass the failing seat, kind and detail to recorder.finish.
+        replay_failure = _replay_failure(failure)
     return GameResult(
         seed, state, stop_reason, (total_vp(state, 0), total_vp(state, 1)), agent_identities,
-        tuple(decisions), failure, recorder.finish(stop_reason) if recorder is not None else None,
+        tuple(decisions), failure,
+        recorder.finish(stop_reason, failure=replay_failure) if recorder is not None else None,
     )
+
+
+_REPLAY_FAILURE_KINDS = {
+    "agent_crash": FailureKind.CRASH,
+    "illegal_action": FailureKind.ILLEGAL_MOVE,
+    "empty_legal_set": FailureKind.EMPTY_LEGAL,
+    "transition_error": FailureKind.CRASH,
+}
+
+
+def _replay_failure(failure: GameFailure) -> ReplayFailure:
+    """Map a runner failure onto the replay contract's failure record."""
+    kind = _REPLAY_FAILURE_KINDS.get(failure.kind, FailureKind.CRASH)
+    return ReplayFailure(failure.seat, kind, f"{failure.kind}: {failure.message}")
