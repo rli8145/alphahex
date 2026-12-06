@@ -20,8 +20,10 @@ from catan_engine.replay import (
     load_replay,
     player_view,
     save_replay,
+    state_digest,
 )
 from catan_engine.resources import Resource
+from catan_engine.rules import apply_action
 from catan_engine.state import GameConfig, initialize_game
 
 
@@ -31,10 +33,13 @@ def archive():
     state.phase = Phase.MAIN
     state.players[0].add_resources({Resource.WOOL: 1, Resource.GRAIN: 1, Resource.ORE: 1})
     state.players[0].dev_cards[DevCard.VICTORY_POINT] = 1
+    action = Action(ActionType.BUY_DEV_CARD, 0)
+    outcome = DrawOutcome(DevCard.KNIGHT)
+    after = apply_action(state, action, outcome=outcome)
     return Replay(
         ReplayHeader(42, state, ({"name": "random", "seed": 42}, {"name": "legacy"})),
-        (ReplayEvent(1, Action(ActionType.BUY_DEV_CARD, 0), 0, (DrawOutcome(DevCard.KNIGHT),), {"deck": ["KNIGHT"]}),),
-        ReplayResult(None, (1, 0), StopReason.ACTION_CAP, True),
+        (ReplayEvent(1, action, 0, (outcome,), {"deck": ["KNIGHT"]}),),
+        ReplayResult(None, (1, 0), StopReason.ACTION_CAP, True, state_digest(after)),
     )
 
 
@@ -79,6 +84,7 @@ def test_legacy_and_archive_file_helpers_remain_json_object_apis(tmp_path, monke
     legacy = {"seed": 13, "winner": 1, "final_score": [4, 5], "action_log": []}
     save_replay(legacy, str(tmp_path / "old.json"))
     save_replay(archive, str(tmp_path / "new.json"))
+    assert "\n" not in (tmp_path / "new.json").read_text(encoding="utf-8")
     assert list_replays() == ["new.json", "old.json"]
     assert load_replay("old.json") == {**legacy, "kind": "legacy_summary"}
     assert decode_replay(load_replay("old.json")) == LegacyReplay(legacy)

@@ -10,21 +10,21 @@ For example, encode a game that stops at its action cap before the first move::
     from catan_engine.state import initialize_game
 
     initial = initialize_game(seed=42)
-    result = ReplayResult(None, (0, 0), StopReason.ACTION_CAP, truncated=True)
-    replay = Replay(ReplayHeader(seed=42, initial_state=initial), (), result)
+    replay = ReplayRecorder(initial, seed=42).finish(StopReason.ACTION_CAP)
     archive = encode_replay(replay)
     restored = decode_replay(json.loads(json.dumps(archive)))
     seat_zero = player_view(replay, 0)
 
 ``kind`` distinguishes ``archive``, ``player_view`` and ``legacy_summary``.
 Serve archives only to trusted local spectators. A player view omits the seed,
-deck, opponent dev identities and hidden VP. It also omits opaque agent metadata
-and telemetry, which may contain private information. An opponent's draw has
+deck, opponent dev identities and hidden VP. It also omits opaque agent metadata,
+telemetry, failure detail and the final-state digest. An opponent's draw has
 ``{"kind": "draw"}`` with no card field. The opponent's final VP is null.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import subprocess
 from collections.abc import Iterator
@@ -49,7 +49,7 @@ from catan_engine.chance import (
     outcome_from_dict,
     outcome_to_dict,
 )
-from catan_engine.observation import create_observation
+from catan_engine.observation import OBSERVATION_VERSION, create_observation
 from catan_engine.resources import resource_dict_to_json
 from catan_engine.rules import apply_action
 from catan_engine.scoring import total_vp
@@ -70,6 +70,20 @@ class StopReason(str, Enum):
     ERROR = "error"
 
 
+class FailureKind(str, Enum):
+    CRASH = "crash"
+    ILLEGAL_MOVE = "illegal_move"
+    EMPTY_LEGAL = "empty_legal"
+    DEADLINE = "deadline"
+
+
+@dataclass(frozen=True)
+class ReplayFailure:
+    seat: int
+    kind: FailureKind
+    detail: str
+
+
 @dataclass(frozen=True)
 class ReplayHeader:
     seed: int
@@ -81,10 +95,16 @@ class ReplayHeader:
     replay_version: int = REPLAY_VERSION
     rules_version: int = RULES_VERSION
     chance_version: int = CHANCE_VERSION
+    engine_git_dirty: bool | None = None
 
 
 @dataclass(frozen=True)
 class ReplayEvent:
+    """Telemetry reserves latency_ms (float), phase (string), and fallback (bool).
+
+    The search lane's telemetry contract owns the remaining keys.
+    """
+
     ply: int
     action: Action
     actor: int
@@ -98,6 +118,8 @@ class ReplayResult:
     final_vp: tuple[int, int]
     stop_reason: StopReason
     truncated: bool
+    final_state_digest: str
+    failure: ReplayFailure | None = None
 
 
 @dataclass(frozen=True)
@@ -121,6 +143,7 @@ def _public_header(header: ReplayHeader) -> dict:
         "chance_version": header.chance_version,
         "observation_version": header.observation_version,
         "engine_git_sha": header.engine_git_sha,
+        "engine_git_dirty": header.engine_git_dirty,
         "created_at": header.created_at,
     }
 
@@ -149,6 +172,10 @@ def _encode_result(result: ReplayResult) -> dict:
         "final_vp": list(result.final_vp),
         "stop_reason": result.stop_reason.value,
         "truncated": result.truncated,
+        "final_state_digest": result.final_state_digest,
+        "failure": None if result.failure is None else {
+            "seat": result.failure.seat, "kind": result.failure.kind.value, "detail": result.failure.detail,
+        },
     }
 
 
@@ -189,6 +216,13 @@ def _object(value: object, name: str) -> dict:
     return value
 
 
+def _require_json(value: object, name: str) -> None:
+    try:
+        json.dumps(value, allow_nan=False)
+    except (TypeError, ValueError) as exc:
+        raise ReplayFormatError(f"{name} must be JSON-serializable: {exc}") from exc
+
+
 def _decode_header(data: dict) -> ReplayHeader:
     for field_name, version in (
         ("replay_version", REPLAY_VERSION), ("rules_version", RULES_VERSION), ("chance_version", CHANCE_VERSION),
@@ -200,12 +234,16 @@ def _decode_header(data: dict) -> ReplayHeader:
         agent is not None and not isinstance(agent, dict) for agent in agents
     ):
         raise ReplayFormatError("agents must contain two seat descriptors or nulls")
+    _require_json(agents, "agents")
     created_at = data["created_at"]
     if not isinstance(created_at, str) or datetime.fromisoformat(created_at).utcoffset() is None:
         raise ReplayFormatError("created_at must be an ISO 8601 timestamp with a UTC offset")
     sha = data["engine_git_sha"]
     if sha is not None and not isinstance(sha, str):
         raise ReplayFormatError("engine_git_sha must be a string or null")
+    dirty = data["engine_git_dirty"]
+    if dirty is not None and type(dirty) is not bool:
+        raise ReplayFormatError("engine_git_dirty must be a boolean or null")
     observation_version = data["observation_version"]
     if observation_version is not None:
         _integer(observation_version, "observation_version", minimum=1)
@@ -224,6 +262,7 @@ def _decode_header(data: dict) -> ReplayHeader:
         agents=(deepcopy(agents[0]), deepcopy(agents[1])),
         created_at=created_at,
         engine_git_sha=sha,
+        engine_git_dirty=dirty,
         observation_version=observation_version,
     )
 
@@ -242,6 +281,7 @@ def _decode_event(data: dict, ply: int) -> ReplayEvent:
     telemetry = data.get("telemetry")
     if telemetry is not None:
         _object(telemetry, "telemetry")
+        _require_json(telemetry, "telemetry")
     event = ReplayEvent(data["ply"], action, data["actor"], resolved, deepcopy(telemetry))
     _validate_event(event, ply)
     return event
@@ -279,7 +319,19 @@ def _decode_result(data: dict) -> ReplayResult:
     truncated = data["truncated"]
     if type(truncated) is not bool or truncated != (reason in (StopReason.TURN_CAP, StopReason.ACTION_CAP)):
         raise ReplayFormatError("truncated must be true exactly for turn_cap and action_cap")
-    return ReplayResult(winner, final_vp, reason, truncated)
+    digest = data["final_state_digest"]
+    if not isinstance(digest, str) or len(digest) != 64 or any(char not in "0123456789abcdef" for char in digest):
+        raise ReplayFormatError("final_state_digest must be a lowercase SHA-256 hex digest")
+    failure_data = data["failure"]
+    if (failure_data is not None) != (reason == StopReason.ERROR):
+        raise ReplayFormatError("failure is required exactly when stop_reason is error")
+    failure = None
+    if failure_data is not None:
+        failure_data = _object(failure_data, "failure")
+        if failure_data.keys() != {"seat", "kind", "detail"} or not isinstance(failure_data["detail"], str):
+            raise ReplayFormatError("failure must contain seat, kind, and a detail string")
+        failure = ReplayFailure(_seat(failure_data["seat"]), FailureKind(failure_data["kind"]), failure_data["detail"])
+    return ReplayResult(winner, final_vp, reason, truncated, digest, failure)
 
 
 def decode_replay(data: dict) -> Replay | LegacyReplay:
@@ -331,6 +383,9 @@ def player_view(replay: Replay, seat: int) -> dict:
         events.append(encoded)
     result = _encode_result(replay.result)
     result["final_vp"][1 - seat] = None
+    del result["final_state_digest"]
+    if result["failure"] is not None:
+        del result["failure"]["detail"]
     return {
         "kind": "player_view",
         "seat": seat,
@@ -357,17 +412,23 @@ def player_view(replay: Replay, seat: int) -> dict:
 
 
 @lru_cache(maxsize=1)
-def _engine_git_sha() -> str | None:
+def _engine_git_info() -> tuple[str | None, bool | None]:
+    root = Path(__file__).resolve().parents[2]
     try:
-        return subprocess.check_output(
+        sha = subprocess.check_output(
             ["git", "rev-parse", "HEAD"],
-            cwd=Path(__file__).resolve().parents[2],
+            cwd=root,
             stderr=subprocess.DEVNULL,
             encoding="ascii",
             timeout=2,
         ).strip()
     except (OSError, subprocess.SubprocessError):
-        return None
+        return None, None
+    try:
+        status = subprocess.check_output(["git", "status", "--porcelain"], cwd=root, stderr=subprocess.DEVNULL, timeout=2)
+    except (OSError, subprocess.SubprocessError):
+        return sha, None
+    return sha, bool(status.strip())
 
 
 def _logged_outcomes(entry: dict) -> list[dict]:
@@ -382,6 +443,12 @@ def _scores(state: GameState) -> tuple[int, int]:
     return total_vp(state, 0), total_vp(state, 1)
 
 
+def state_digest(state: GameState) -> str:
+    """SHA-256 of state.to_dict() encoded as sorted compact UTF-8 JSON."""
+    payload = json.dumps(state.to_dict(), sort_keys=True, separators=(",", ":"), allow_nan=False)
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
 def _verify_result(state: GameState, result: ReplayResult) -> None:
     if (
         (state.phase == Phase.GAME_OVER) != (result.stop_reason == StopReason.FINISHED)
@@ -389,29 +456,39 @@ def _verify_result(state: GameState, result: ReplayResult) -> None:
         or _scores(state) != result.final_vp
     ):
         raise ReplayFormatError("replay result differs from the final state")
+    if state_digest(state) != result.final_state_digest:
+        raise ReplayFormatError("final_state_digest differs from the reconstructed state")
 
 
 class ReplayRecorder:
     """Capture a private snapshot and the engine log entry from each successful move.
 
-    Call ``record`` once after each ``apply_action``, then ``finish`` with the
-    runner's stop reason. A rejected decision does not produce an event.
+    Pass the chance root seed explicitly. Call ``record`` once after each
+    ``apply_action``, then ``finish`` with the runner's stop reason. A rejected
+    decision does not produce an event.
     """
 
     def __init__(
         self,
         initial_state: GameState,
         *,
-        seed: int | None = None,
+        seed: int,
         agents: tuple[dict | None, dict | None] = (None, None),
         engine_git_sha: str | None = None,
-        observation_version: int | None = None,
+        observation_version: int | None = OBSERVATION_VERSION,
+        engine_git_dirty: bool | None = None,
     ) -> None:
+        _require_json(agents, "agents")
+        local_sha, local_dirty = _engine_git_info()
+        revision = local_sha if engine_git_sha is None else engine_git_sha
+        if engine_git_dirty is None and revision == local_sha:
+            engine_git_dirty = local_dirty
         header = ReplayHeader(
-            seed=initial_state.rng_seed if seed is None else seed,
+            seed=seed,
             initial_state=initial_state,
             agents=agents,
-            engine_git_sha=_engine_git_sha() if engine_git_sha is None else engine_git_sha,
+            engine_git_sha=revision,
+            engine_git_dirty=engine_git_dirty,
             observation_version=observation_version,
         )
         self._header = _decode_header(_encode_header(header))
@@ -420,9 +497,18 @@ class ReplayRecorder:
 
     def record(self, state: GameState, *, telemetry: dict | None = None) -> None:
         """Append the resolved event for the latest successful transition."""
+        initial = self._header.initial_state
+        if (
+            state.rng_seed != initial.rng_seed
+            or state.config != initial.config
+            or state.board.hexes != initial.board.hexes
+            or state.board.nodes != initial.board.nodes
+            or state.board.edges != initial.board.edges
+        ):
+            raise ReplayFormatError("record expects a state from the same game (board, config, and seed)")
         prior_log = self._state.action_log
         log = state.action_log
-        if len(log) != len(prior_log) + 1 or (prior_log and log[-2] != prior_log[-1]):
+        if len(log) != len(prior_log) + 1 or log[:-1] != prior_log:
             raise ReplayFormatError("record expects the next state after one successful action")
         entry = log[-1]
         ply = len(self._events) + 1
@@ -443,17 +529,21 @@ class ReplayRecorder:
         self._events.append(event)
         self._state = state
 
-    def finish(self, stop_reason: StopReason) -> Replay:
+    def finish(self, stop_reason: StopReason, *, failure: ReplayFailure | None = None) -> Replay:
         """Produce an archive with the runner's result and the final engine scores."""
         truncated = stop_reason in (StopReason.TURN_CAP, StopReason.ACTION_CAP)
-        result = ReplayResult(self._state.winner, _scores(self._state), stop_reason, truncated)
+        result = ReplayResult(self._state.winner, _scores(self._state), stop_reason, truncated, state_digest(self._state), failure)
         _decode_result(_encode_result(result))
         _verify_result(self._state, result)
         return Replay(self._header, tuple(self._events), result)
 
 
 def reconstruct(replay: Replay) -> Iterator[GameState]:
-    """Yield the initial state and each subsequent state from resolved outcomes."""
+    """Yield the initial state and each subsequent state from resolved outcomes.
+
+    Viewers can call ``list(reconstruct(replay))`` once and index the snapshots.
+    ``state_at`` replays from ply 0 for each call.
+    """
     if not isinstance(replay, Replay):
         raise ReplayFormatError("reconstruction requires an archival replay")
     state = _decode_header(_encode_header(replay.header)).initial_state
@@ -479,7 +569,10 @@ def reconstruct(replay: Replay) -> Iterator[GameState]:
 
 
 def state_at(replay: Replay, ply: int) -> GameState:
-    """Return the state after ``ply`` actions. Ply zero is the initial snapshot."""
+    """Replay from ply zero to the requested snapshot.
+
+    For multiple frames, consume ``reconstruct`` once and index the resulting list.
+    """
     if not isinstance(replay, Replay):
         raise ReplayFormatError("reconstruction requires an archival replay")
     if type(ply) is not int or not 0 <= ply <= len(replay.events):
@@ -502,7 +595,7 @@ def save_replay(result: Replay | LegacyReplay | dict, path: str | None = None) -
     else:
         target = Path(path)
     target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(json.dumps(payload, indent=2, allow_nan=False), encoding="utf-8")
+    target.write_text(json.dumps(payload, separators=(",", ":"), allow_nan=False), encoding="utf-8")
     return str(target)
 
 

@@ -3,6 +3,8 @@ from __future__ import annotations
 from catan_engine.scoring import visible_vp
 from catan_engine.state import GameState
 
+OBSERVATION_VERSION = 1
+
 
 def create_observation(state: GameState, player_id: int) -> dict:
     opponent_id = state.opponent_id(player_id)
