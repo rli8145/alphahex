@@ -27,8 +27,8 @@ Conventions for every task:
 | ✅ T0.4 | **Fix Longest Road traversal.** Stop at an opponent-blocked node on *every* arrival, including a return to the start node. Add an independent small-graph trail oracle | M | T0.1 | R5 | Seed-0 hex-0 loop + edge-27 spur with an opponent at node 18 scores 6, and the oracle agrees on branch, loop and split cases |
 | ✅ T0.5 | **Fix Longest Road award rules.** Clear the award when nobody qualifies. A longer qualifying challenger takes it, and a qualifying incumbent keeps it on a tie | S | T0.4 | R5 | Shrink-to-3 fixture clears the award. Tie and transfer fixtures pass |
 | T0.6 | **Keep winning moves and END_TURN in candidates.** Detect guaranteed immediate wins among deterministic legal actions and always keep them. Always score legal `END_TURN`. Reserve per-type coverage so no single type (trades, Year of Plenty) fills the cap | M | T0.3 | S4 | Target-4 fixture plays the winning road. Trade-only fixture keeps `END_TURN`. `legacy` comparison recorded |
-| T0.7 | **Fix `--eval-report`.** Remove the bad keyword and add a test using a tiny generated checkpoint | S | T0.1 | 4, B1 | `--eval-report` runs end to end in a test |
-| T0.8 | **Repo hygiene.** Delete the stale tracked `packages/bots/catan_bots/` (archived copies live in `checkpoints/`) | S | - | 1 | Nothing references the old path |
+| ✅ T0.7 | **Fix `--eval-report`.** Remove the bad keyword and add a test using a tiny generated checkpoint | S | T0.1 | 4, B1 | `--eval-report` runs end to end in a test |
+| ✅ T0.8 | **Repo hygiene.** Delete the stale tracked `packages/bots/catan_bots/` (archived copies live in `checkpoints/`) | S | - | 1 | Nothing references the old path |
 | ✅ T0.9 | **Preventive turn-owner terminal check.** Win checks use the turn owner, distinct from the chooser (e.g. a discarder) | S | T0.2 | R9 | Discard and own-turn VP-draw fixtures pass |
 
 ## Phase 1: Measurable play and first watching
