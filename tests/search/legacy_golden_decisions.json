@@ -1,6 +1,12 @@
 {
- "schema_version": 1,
- "source": "MCTSBot(use_value_network=False, weights=DEFAULT_WEIGHTS) @ 6c3145a",
+ "schema_version": 2,
+ "source": "LegacyMCTSBot() (catan_bots/legacy/legacy_mcts.py)",
+ "generated_at": {
+  "commit": "cb7c879c8560a1ea49e21c0d9df4a855967b7c20",
+  "dirty": false,
+  "rules_version": 2
+ },
+ "baseline": "decisions first recorded from MCTSBot(use_value_network=False) at 5b27b2e (mcts_bot.py identical to 6c3145a)",
  "stop_rule": {
   "max_decisions": 40,
   "max_turn": 20,
