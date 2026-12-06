@@ -43,10 +43,18 @@ Companion docs: [Architecture](docs/ARCHITECTURE.md) · [Rules](docs/RULES.md) �
 7. **The server trusts the client.** Clients can post any state (50 ore), choose
    their own dice roll, and predict the RNG.
 
+**Priority (decided 2026-12-05): build a strong, working bot first. Vercel deployment
+and production hardening are deferred.** Everything in Phases 0-5 runs locally: the
+API on `uvicorn`, the web client on Vite, and training on your PC.
+
 **Recommended order:** (Phase 0) quick fixes → (1) arena + spectator mode so you can
 *watch and measure* → (2) 10x engine speed → (3) correct search with hidden info →
-(4) board-aware network and a real training loop → (5) serve the NN → (6) delete
-the heuristic.
+(4) board-aware network and a real training loop → (5) play against it locally and
+delete the heuristic. Deployment is a separate, deferred track (section 10, "Deferred").
+
+"Serving budget" in this plan means the **local play budget**: the time per move the
+bot gets when you play or watch it, initially about 1.5 s. Gating and evaluation use
+this budget.
 
 ---
 
@@ -369,7 +377,7 @@ replays nobody can view, and the replays can't be faithfully reconstructed
   candidate moves and win-probability estimate after each move. That last part is how
   you judge "how good" by eye: you see *why* it played the move.
 - Local first: train → `uvicorn` locally → Watch "NN vs heuristic". Production
-  follows in Phase 5.
+  deployment is deferred.
 
 ### 7.2 Replay viewer (Phase 1, small to medium)
 
@@ -405,32 +413,42 @@ Impact: H/M/L on the end goal (a strong NN-only bot that you can watch and play)
 Difficulty: S (≤1 day), M (days), L (1-2+ weeks). Risk: chance of breaking behavior
 or wasted effort. Priority = impact first, then lower difficulty and risk.
 
+Ranked for the current priority: **bot strength first, deployment deferred.**
+
 | Rank | ID | Improvement | Impact | Difficulty | Risk | Phase |
 | --- | --- | --- | --- | --- | --- | --- |
 | 1 | E1 | Arena + agent registry + CRN + replays with dice (docs/EVALUATION.md) | H | M | L | 1 |
-| 2 | W1 | Spectator mode: per-seat bot choice, reveal hands, step controls, search-analysis panel | H | S-M | L | 1 |
+| 2 | W1 | Spectator mode (local): per-seat bot choice, reveal hands, step controls, search-analysis panel | H | S-M | L | 1 |
 | 3 | S4 | Always keep `END_TURN` (and never prune to trades-only). Dedupe YoP | H | S | L | 0 |
-| 4 | T0 | pytest suite + CI gate before deploy (rules, invariants, differential engine tests) | H | M | L | 0-2 |
+| 4 | T0 | pytest suite + CI that runs it (rules, invariants, differential engine tests) | H | M | L | 0-2 |
 | 5 | P1a-c | Incremental occupancy, `validate=False` in search, fast clone, no log in search | H | M | M | 2 |
 | 6 | S1/S2 | Perspective-correct backup. Chance nodes for dice. Re-sampled steals | H | M | M | 3 |
 | 7 | N1 | Board-aware encoder + legal-action masked policy + soft visit targets + BCE value | H | M-L | M | 4 |
-| 8 | T1 | Training loop rework: binary buffer, uniform window, SPRT gate at serving budget, Elo tracking, warm start from heuristic distillation | H | M | M | 4 |
+| 8 | T1 | Training loop rework: binary buffer, uniform window, SPRT gate at the local play budget, Elo tracking, warm start from heuristic distillation | H | M | M | 4 |
 | 9 | S3 | Observation-only features + dev-card determinization (policy in 5.1). Smaller than first estimated, since resources are countable | H | M | M | 3 |
 | 10 | N2 | NN leaf eval (drop rollouts and the 0.7/0.3 blend), NN-prior progressive widening, FPU | H | M | M | 4 |
-| 11 | D1 | Ship the model: versioned artifact, numpy inference, encoder hash, time-budgeted search, `/bots/version` | H | S-M | M | 5 |
-| 12 | P1e | Vectorized features with per-board static tables | M-H | M | L | 2 |
-| 13 | T2 | Sequential sub-decisions for road building (reuse `pending_road_building`) and discard. Web UI flows updated | M-H | M | M | 2-3 |
+| 11 | P1e | Vectorized features with per-board static tables | M-H | M | L | 2 |
+| 12 | T2 | Sequential sub-decisions for road building (reuse `pending_road_building`) and discard. Web UI flows updated | M-H | M | M | 2-3 |
+| 13 | R1 | **Decided: enforce the 19-card bank.** Standard shortage rule: if the bank can't pay every player owed a resource, nobody gets it, unless only one player is owed. YoP and maritime trades are limited to what the bank holds. Bank counts go in state, observation and the web Bank panel. **Must land before any Phase 4 training data is generated** | M | S | L | 2 |
 | 14 | B1 | Fix `--eval-report` crash | M | S | L | 0 |
-| 15 | A0 | Quick API hardening: ignore client `roll` payload, cap or disable `bot-match` in prod, drop `user_id` from public history | M | S | L | 0 |
-| 16 | P1g | Constructive board generator (0.78 s → ms) | M | S | L | 2 |
+| 15 | L1 | Local model loading: time-budgeted search, encoder-hash check (A9), a local-only bot selector (`/bots/version` reports which model is loaded) | M | S | L | 3-5 |
+| 16 | P1g | Constructive board generator (0.78 s → ms). Speeds self-play startup | M | S | L | 2 |
 | 17 | N3 | 12-fold symmetry augmentation | M | M | L | 4 |
-| 18 | A1 | Server-side game sessions with secret RNG | M | M | M | 5 |
-| 19 | S6 | Learned/searched discard (falls out of T2 + NN) | M | S | L | 4 |
-| 20 | R1 | **Decided: enforce the 19-card bank.** Standard shortage rule: if the bank can't pay every player owed a resource, nobody gets it, unless only one player is owed. YoP and maritime trades are limited to what the bank holds. Bank counts go in state, observation and the web Bank panel. **Must land before any Phase 4 training data is generated** | M | S | L | 2 |
-| 21 | A4/A7/A9 | Dedupe heuristic helpers. Delete stale `packages/bots/`. Encoder hash in checkpoints | L-M | S | L | 0-4 |
-| 22 | P1d | Incremental longest road | L-M | S-M | L | 2 |
-| 23 | P1j | Rust/numba engine core | H (throughput) | L | M | later, only if needed |
-| 24 | H1 | Remove heuristic evaluator, `train_mcts.py`, heuristic priors | M (simplicity) | S | M | 6 |
+| 18 | S6 | Learned/searched discard (falls out of T2 + NN) | M | S | L | 4 |
+| 19 | A4/A7 | Dedupe heuristic helpers. Delete stale `packages/bots/` | L-M | S | L | 0-4 |
+| 20 | P1d | Incremental longest road | L-M | S-M | L | 2 |
+| 21 | P1j | Rust/numba engine core | H (throughput) | L | M | later, only if needed |
+| 22 | H1 | Remove heuristic evaluator, `train_mcts.py`, heuristic priors | M (simplicity) | S | M | 5 |
+
+**Deferred (deployment track, not scheduled):**
+
+| ID | Improvement | Why deferred |
+| --- | --- | --- |
+| D1 | Ship the model to Vercel: versioned artifact in the bundle, numpy inference, cold-start loading | Not needed to build or play the bot locally |
+| A0 | API hardening: ignore client `roll` payload, cap `bot-match`, drop `user_id` from public history | Only matters for public play. (The `roll` fix is free once the RNG split (A6) lands in Phase 1) |
+| A1 | Server-side game sessions with secret RNG | Same |
+| A2 | Serverless time limits / always-on bot server | Hosting decision (11.3) deferred |
+| A8 | Read-only-FS-safe replay paths | Same |
 
 ---
 
@@ -440,11 +458,11 @@ Each phase ends with a measurable exit criterion. Nothing merges to `main` witho
 tests passing. All work happens on branches.
 
 ### Phase 0: Quick fixes and safety net (1-2 days)
-- B1 (`--eval-report`), S4 (keep END_TURN, unordered YoP), A0 (API hardening),
-  A7 (delete stale dir), A9 (store and compare encoder hash).
+- B1 (`--eval-report`), S4 (keep END_TURN, unordered YoP), A7 (delete stale dir),
+  A9 (store and compare encoder hash).
 - `tests/` with pytest: port `validation.py` checks, add random-game invariant tests
   (no negative resources or pieces, every legal action applies, game terminates).
-  Add a CI workflow that runs tests, and make deploy depend on it.
+  Add a CI workflow that runs tests on every push and PR.
 - **Exit:** CI green. The heuristic bot re-baselined (S4 changes its play).
 
 ### Phase 1: See and measure (about 1 week)
@@ -458,7 +476,7 @@ tests passing. All work happens on branches.
 - Differential tests: old engine vs new engine on 1,000 random games give identical
   legal-action sets and states (except where T2 and R1 intentionally change rules).
 - **Exit:** ≥10x faster `get_legal_actions` + `apply_action` + features on the profiling
-  workload. Production decision p95 < 1 s at the current budget.
+  workload. Heuristic bot decision p95 < 1 s locally at the current budget.
 
 ### Phase 3: Correct search (1-2 weeks)
 - S1 perspective, S2 chance nodes, S7 FPU, time-budgeted search.
@@ -484,21 +502,20 @@ tests passing. All work happens on branches.
   mirrored games** (SPRT accept), with no illegal actions or crashes. Value head
   Brier score beats a VP-difference logistic baseline on held-out games.
 
-### Phase 5: Ship the NN (about 1 week)
-- D1 artifact and numpy inference, A2 time budget, A1 server-side sessions, difficulty
-  picker, spectator mode in production.
-- **Exit:** production `/bots/version` reports `neural`. p95 decision ≤ 2 s, measured on Vercel.
+### Phase 5: Play it locally, then sunset the heuristics
+- L1: the local web app plays the NN by default, with a difficulty picker (sims or
+  time per move). Watch mode supports NN vs NN, NN vs heuristic, and NN vs older champions.
+- **Exit:** you've played and watched it and are happy with it, and the criteria below hold.
 
-### Phase 6: Sunset the heuristics
 Turn the heuristic off only when **all** of these hold:
-1. NN-MCTS ≥ +150 Elo over heuristic-MCTS at the production budget (≈70% score), confirmed on a fresh seed suite.
+1. NN-MCTS ≥ +150 Elo over heuristic-MCTS at the local play budget (≈70% score), confirmed on a fresh seed suite.
 2. The pure-NN leaf (no heuristic blend, no heuristic pruning, no heuristic rollouts) is at least as strong as any blend.
 3. Two consecutive accepted generations show no regression vs the champion.
 
 Then delete `EvaluationWeights`, the tactical scorers, `_heuristic_priors`,
 `train_mcts.py`, `mcts_weights.json` handling and the `heuristic` fallback in
-serving. Two options for the arena baseline:
-- **(a, recommended)** freeze a tiny copy of today's heuristic bot under `catan_eval/baselines/` as a fixed yardstick, never used in production.
+the bot factory. Two options for the arena baseline:
+- **(a, recommended)** freeze a tiny copy of today's heuristic bot under `catan_eval/baselines/` as a fixed yardstick, never used as the playing bot.
 - **(b)** delete it entirely and measure only against `random`, `greedy` and past NN champions.
 
 ---
@@ -515,7 +532,10 @@ resources (exact in 1v1). It can't see their unplayed dev cards, hidden VP or th
 order. Full policy in [5.1](#51-information-policy-decided). Recommended follow-on: show
 the human the bot's resource hand too, so both sides have the same information.
 
-### 11.3 Hosting: open, explained
+### 11.3 Hosting: deferred
+**Decision (2026-12-05):** not now. Getting a good bot working locally comes first.
+The explanation below is kept for when deployment comes back.
+
 **Today (Vercel serverless):** each bot move is a separate HTTP request. Vercel starts
 (or reuses) a short-lived Python instance, runs the search, returns, and may shut the
 instance down. Consequences:
@@ -538,13 +558,13 @@ between moves, and keep games in memory. Costs: money, plus keeping a server up
 **Middle ground:** keep the website on Vercel and point only the bot endpoint at the
 always-on server when it exists.
 
-**Recommendation:** stay on Vercel for Phase 5 with a ~1.5 s budget and numpy
+**Recommendation (when revisited):** stay on Vercel with a ~1.5 s budget and numpy
 inference, and measure strength at that budget with the arena. Add an always-on bot
 server only if a "hard" difficulty needs more thinking time than serverless allows.
 Local watching and training run on your PC regardless.
 
 ### 11.4 Heuristic after sunset: open
-(a) a frozen evaluation-only baseline (recommended), or (b) full deletion. See Phase 6.
+(a) a frozen evaluation-only baseline (recommended), or (b) full deletion. See Phase 5.
 
 ### 11.5 Compute: decided, GTX 1660 Super
 That's enough for this project. The planned network has ~0.3-0.5 M parameters. A
@@ -556,7 +576,7 @@ Plan for:
 - 11 CPU actor processes. GPU-batched leaf evaluation across many concurrent games per
   actor if NN inference becomes the actor bottleneck.
 - Use FP32 (FP16 gains on Turing without tensor cores are small and not worth the risk).
-- Don't use the GPU for serving. Production inference stays CPU/numpy.
+- Local play can use either GPU or CPU inference. A future Vercel deployment would need CPU/numpy.
 
 ---
 
