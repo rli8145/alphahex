@@ -26,25 +26,33 @@ and telemetry, which may contain private information. An opponent's draw has
 from __future__ import annotations
 
 import json
+import subprocess
+from collections.abc import Iterator
 from copy import deepcopy
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
 from enum import Enum
+from functools import lru_cache
+from itertools import islice
 from pathlib import Path
 from time import time
 
-from catan_engine.actions import Action, ActionType
+from catan_engine.actions import Action, ActionType, Phase
 from catan_engine.chance import (
     CHANCE_VERSION,
+    ChanceKind,
     ChanceOutcome,
     DrawOutcome,
     RollOutcome,
+    ScriptedChance,
     StealOutcome,
     outcome_from_dict,
     outcome_to_dict,
 )
 from catan_engine.observation import create_observation
 from catan_engine.resources import resource_dict_to_json
+from catan_engine.rules import apply_action
+from catan_engine.scoring import total_vp
 from catan_engine.state import RULES_VERSION, GameState
 
 REPLAY_VERSION = 1
@@ -117,6 +125,15 @@ def _public_header(header: ReplayHeader) -> dict:
     }
 
 
+def _encode_header(header: ReplayHeader) -> dict:
+    return {
+        **_public_header(header),
+        "seed": header.seed,
+        "agents": deepcopy(list(header.agents)),
+        "initial_state": deepcopy(header.initial_state.to_dict()),
+    }
+
+
 def _encode_event(event: ReplayEvent) -> dict:
     return {
         "ply": event.ply,
@@ -148,12 +165,7 @@ def encode_replay(replay: Replay | LegacyReplay) -> dict:
         events.append(encoded)
     return {
         "kind": "archive",
-        "header": {
-            **_public_header(header),
-            "seed": header.seed,
-            "agents": deepcopy(list(header.agents)),
-            "initial_state": deepcopy(header.initial_state.to_dict()),
-        },
+        "header": _encode_header(header),
         "events": events,
         "result": _encode_result(replay.result),
     }
@@ -204,7 +216,7 @@ def _decode_header(data: dict) -> ReplayHeader:
     for kind in ("roll", "steal", "draw"):
         _integer(counters[kind], f"{kind} counter", minimum=0)
     state = GameState.from_dict(deepcopy(snapshot))
-    if snapshot.keys() != state.to_dict().keys() or len(state.players) != 2:
+    if snapshot != state.to_dict() or len(state.players) != 2:
         raise ReplayFormatError("initial_state must contain a full two-player GameState snapshot")
     return ReplayHeader(
         seed=_integer(data["seed"], "seed"),
@@ -217,18 +229,30 @@ def _decode_header(data: dict) -> ReplayHeader:
 
 
 def _decode_event(data: dict, ply: int) -> ReplayEvent:
-    if _integer(data["ply"], "ply") != ply:
-        raise ReplayFormatError(f"expected event ply {ply}, got {data['ply']}")
-    actor = _seat(data["actor"])
     decision = _object(data["action"], "action")
-    if _seat(decision["player_id"]) != actor:
-        raise ReplayFormatError(f"event actor differs from action player at ply {ply}")
+    _seat(decision["player_id"])
     _object(decision["payload"], "action payload")
     action = Action.from_dict(deepcopy(decision))
+    if action.to_dict() != decision:
+        raise ReplayFormatError(f"noncanonical action at ply {ply}")
     outcomes = data["outcomes"]
     if not isinstance(outcomes, list):
         raise ReplayFormatError(f"outcomes must be an array at ply {ply}")
     resolved = tuple(outcome_from_dict(_object(item, "chance outcome")) for item in outcomes)
+    telemetry = data.get("telemetry")
+    if telemetry is not None:
+        _object(telemetry, "telemetry")
+    event = ReplayEvent(data["ply"], action, data["actor"], resolved, deepcopy(telemetry))
+    _validate_event(event, ply)
+    return event
+
+
+def _validate_event(event: ReplayEvent, ply: int) -> None:
+    if _integer(event.ply, "ply") != ply:
+        raise ReplayFormatError(f"expected event ply {ply}, got {event.ply}")
+    if _seat(event.actor) != _seat(event.action.player_id):
+        raise ReplayFormatError(f"event actor differs from action player at ply {ply}")
+    action = event.action
     expected = {
         ActionType.ROLL_DICE: RollOutcome,
         ActionType.STEAL_RESOURCE: StealOutcome,
@@ -236,12 +260,9 @@ def _decode_event(data: dict, ply: int) -> ReplayEvent:
     }.get(action.type)
     if action.type == ActionType.PLAY_KNIGHT and action.payload.get("target_player") is not None:
         expected = StealOutcome
+    resolved = event.outcomes
     if len(resolved) != (0 if expected is None else 1) or (resolved and not isinstance(resolved[0], expected)):
         raise ReplayFormatError(f"unexpected chance outcomes at ply {ply} for {action.type.name}")
-    telemetry = data.get("telemetry")
-    if telemetry is not None:
-        _object(telemetry, "telemetry")
-    return ReplayEvent(ply, action, actor, resolved, deepcopy(telemetry))
 
 
 def _decode_result(data: dict) -> ReplayResult:
@@ -291,6 +312,8 @@ def decode_replay(data: dict) -> Replay | LegacyReplay:
 
 def player_view(replay: Replay, seat: int) -> dict:
     """Project an archive for one seat under AlphaHex's public-resource policy."""
+    if not isinstance(replay, Replay):
+        raise ReplayFormatError("player views require an archival replay")
     _seat(seat)
     initial = replay.header.initial_state
     observation = create_observation(initial, seat)
@@ -318,6 +341,14 @@ def player_view(replay: Replay, seat: int) -> dict:
                 "config": initial.config.to_dict(),
                 "dev_cards_remaining": len(initial.dev_card_deck),
                 "turn_owner": initial.turn_owner(),
+                "chance_counters": asdict(initial.chance_counters),
+                "setup_step": initial.setup_step,
+                "pending_setup_node": initial.pending_setup_node,
+                "pending_discards": sorted(initial.pending_discards),
+                "pending_robber_player": initial.pending_robber_player,
+                "legal_steal_targets": list(initial.legal_steal_targets),
+                "pending_road_building": initial.pending_road_building,
+                "seven_roll_history": list(initial.seven_roll_history),
             },
         },
         "events": events,
@@ -325,10 +356,145 @@ def player_view(replay: Replay, seat: int) -> dict:
     }
 
 
+@lru_cache(maxsize=1)
+def _engine_git_sha() -> str | None:
+    try:
+        return subprocess.check_output(
+            ["git", "rev-parse", "HEAD"],
+            cwd=Path(__file__).resolve().parents[2],
+            stderr=subprocess.DEVNULL,
+            encoding="ascii",
+            timeout=2,
+        ).strip()
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+def _logged_outcomes(entry: dict) -> list[dict]:
+    return [event for event in (entry.get("chance"), entry.get("_private", {}).get("chance")) if event is not None]
+
+
+def _outcome_kind(outcome: ChanceOutcome) -> ChanceKind:
+    return ChanceKind(outcome_to_dict(outcome)["kind"])
+
+
+def _scores(state: GameState) -> tuple[int, int]:
+    return total_vp(state, 0), total_vp(state, 1)
+
+
+def _verify_result(state: GameState, result: ReplayResult) -> None:
+    if (
+        (state.phase == Phase.GAME_OVER) != (result.stop_reason == StopReason.FINISHED)
+        or state.winner != result.winner
+        or _scores(state) != result.final_vp
+    ):
+        raise ReplayFormatError("replay result differs from the final state")
+
+
+class ReplayRecorder:
+    """Capture a private snapshot and the engine log entry from each successful move.
+
+    Call ``record`` once after each ``apply_action``, then ``finish`` with the
+    runner's stop reason. A rejected decision does not produce an event.
+    """
+
+    def __init__(
+        self,
+        initial_state: GameState,
+        *,
+        seed: int | None = None,
+        agents: tuple[dict | None, dict | None] = (None, None),
+        engine_git_sha: str | None = None,
+        observation_version: int | None = None,
+    ) -> None:
+        header = ReplayHeader(
+            seed=initial_state.rng_seed if seed is None else seed,
+            initial_state=initial_state,
+            agents=agents,
+            engine_git_sha=_engine_git_sha() if engine_git_sha is None else engine_git_sha,
+            observation_version=observation_version,
+        )
+        self._header = _decode_header(_encode_header(header))
+        self._state = self._header.initial_state
+        self._events: list[ReplayEvent] = []
+
+    def record(self, state: GameState, *, telemetry: dict | None = None) -> None:
+        """Append the resolved event for the latest successful transition."""
+        prior_log = self._state.action_log
+        log = state.action_log
+        if len(log) != len(prior_log) + 1 or (prior_log and log[-2] != prior_log[-1]):
+            raise ReplayFormatError("record expects the next state after one successful action")
+        entry = log[-1]
+        ply = len(self._events) + 1
+        decision = Action.from_dict(entry)
+        event = _decode_event({
+            "ply": ply,
+            "actor": decision.player_id,
+            "action": decision.to_dict(),
+            "outcomes": _logged_outcomes(entry),
+            "telemetry": telemetry,
+        }, ply)
+        counters = replace(self._state.chance_counters)
+        for outcome in event.outcomes:
+            counter = _outcome_kind(outcome).value
+            setattr(counters, counter, getattr(counters, counter) + 1)
+        if counters != state.chance_counters:
+            raise ReplayFormatError(f"chance counters differ from the recorded outcomes at ply {ply}")
+        self._events.append(event)
+        self._state = state
+
+    def finish(self, stop_reason: StopReason) -> Replay:
+        """Produce an archive with the runner's result and the final engine scores."""
+        truncated = stop_reason in (StopReason.TURN_CAP, StopReason.ACTION_CAP)
+        result = ReplayResult(self._state.winner, _scores(self._state), stop_reason, truncated)
+        _decode_result(_encode_result(result))
+        _verify_result(self._state, result)
+        return Replay(self._header, tuple(self._events), result)
+
+
+def reconstruct(replay: Replay) -> Iterator[GameState]:
+    """Yield the initial state and each subsequent state from resolved outcomes."""
+    if not isinstance(replay, Replay):
+        raise ReplayFormatError("reconstruction requires an archival replay")
+    state = _decode_header(_encode_header(replay.header)).initial_state
+    result = _decode_result(_encode_result(replay.result))
+    if not replay.events:
+        _verify_result(state, result)
+    yield state.clone()
+    for ply, event in enumerate(replay.events, 1):
+        _validate_event(event, ply)
+        outcomes = {}
+        for outcome in event.outcomes:
+            kind = _outcome_kind(outcome)
+            outcomes[kind, getattr(state.chance_counters, kind.value)] = outcome
+        try:
+            state = apply_action(state, event.action, chance=ScriptedChance(outcomes))
+        except (LookupError, ValueError) as exc:
+            raise ReplayFormatError(f"invalid transition at ply {ply}: {exc}") from exc
+        if Action.from_dict(state.action_log[-1]).to_dict() != event.action.to_dict():
+            raise ReplayFormatError(f"noncanonical action at ply {ply}")
+        if ply == len(replay.events):
+            _verify_result(state, result)
+        yield state.clone()
+
+
+def state_at(replay: Replay, ply: int) -> GameState:
+    """Return the state after ``ply`` actions. Ply zero is the initial snapshot."""
+    if not isinstance(replay, Replay):
+        raise ReplayFormatError("reconstruction requires an archival replay")
+    if type(ply) is not int or not 0 <= ply <= len(replay.events):
+        raise IndexError(f"replay ply out of range: {ply!r}")
+    return next(islice(reconstruct(replay), ply, None))
+
+
 def save_replay(result: Replay | LegacyReplay | dict, path: str | None = None) -> str:
     """Save a typed archive or a legacy simulator result without changing old call sites."""
     payload = result if isinstance(result, dict) else encode_replay(result)
-    seed = result.header.seed if isinstance(result, Replay) else payload.get("seed", 0)
+    if payload.get("kind") == "archive":
+        decode_replay(payload)
+        seed = payload["header"]["seed"]
+    else:
+        seed = payload.get("seed", 0)
     replay_dir = DEFAULT_REPLAY_DIR
     if path is None:
         stamp = int(time() * 1000)
