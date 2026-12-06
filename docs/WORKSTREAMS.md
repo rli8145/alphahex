@@ -28,6 +28,8 @@ Both Claude and Codex are used. Every implementation branch gets a review from t
 - Claude implements → Codex (`gpt-6.2-sol`, high effort) reviews.
 - Codex implements → Claude (Opus, high effort) reviews.
 
+**Usage balancing (2026-12-06):** the owner has more Codex capacity than Claude. Codex takes most implementation (engine, eval, web, ml). Claude keeps the search lane and the orchestrator. Reviews of Codex work use Claude Sonnet (high effort) unless the change is a contract or high-risk, in which case Opus is used.
+
 Reviewers are read-only. They report findings (correctness, rule-compliance, test gaps,
 lane-ownership violations), and the implementing agent fixes them. If a fix is large,
 a re-review is a fresh review task.
@@ -39,7 +41,7 @@ Default provider per lane (the orchestrator may rebalance by load):
 | eval | Claude (Wave 0–1), then Codex | the other | infra-heavy. Alternate to keep both busy |
 | engine | Claude (Wave 1), then Codex for contract-heavy T1.2/T1.3/T2.1/T2.3 | the other | precise, spec-driven rule work suits Codex. Claude reviews rules against docs |
 | search | Claude | Codex | iterative design + experiments |
-| web | Claude | Codex | UI iteration |
+| web | Codex (from T1.7) | Claude | rebalanced for usage |
 | ml | Codex | Claude | schema/training-loop engineering. Claude reviews methodology |
 
 ## Waves
