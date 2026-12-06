@@ -1,5 +1,11 @@
 # Evaluation framework (proposal)
 
+> **Superseded in part:** [PLAN.md section 8](../PLAN.md#8-evaluation-framework) corrects
+> this protocol. It treats the seed pair as the statistical unit instead of
+> game-level Wilson intervals and independent-game SPRT, couples dice by roll ordinal,
+> scores caps as predeclared draws reported separately, and sizes benchmarks from
+> measured variance. Where they differ, follow PLAN.md.
+
 A repeatable way to answer "how strong is agent X?" across hundreds of
 games, for **random**, **heuristic MCTS** and **NN-MCTS** agents (and future
 variants). Nothing in this document is implemented yet. It's the spec for Phase 1
