@@ -96,7 +96,7 @@ def test_runner_replay_reconstructs_with_telemetry():
     assert replay.header.seed == seed
     assert replay.header.initial_state.to_dict() == initialize_game(seed=derive_seed(seed, "board")).to_dict()
     assert replay.events[0].telemetry["agent"] == {"source": "fixture"}
-    assert replay.events[0].telemetry["latency_s"] >= 0
+    assert replay.events[0].telemetry["latency_ms"] >= 0
     states = list(reconstruct(replay))
     chance = SeededChance(seed)
     for state, event in zip(states, replay.events):
@@ -109,4 +109,4 @@ def test_deadline_fallback_is_legal_and_reported_separately():
     game = runner.play_game(("random", "random"), seed=0, max_actions=1, deadline_s=0, record_replay=True)
     assert game.failure is None
     assert game.decisions[0].deadline_fallback
-    assert game.replay.events[0].telemetry["deadline_fallback"]
+    assert game.replay.events[0].telemetry["fallback"]

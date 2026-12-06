@@ -143,6 +143,8 @@ def play_game(
         try:
             if deadline is None:
                 action = bot.choose_action(observation, legal.copy(), rngs[seat])
+            elif monotonic() >= deadline:
+                action = legal[0]
             else:
                 action = bot.choose_action(observation, legal.copy(), rngs[seat], deadline=deadline)
         except Exception as exc:
@@ -151,11 +153,12 @@ def play_game(
             break
 
         ended = monotonic()
-        expired = deadline is not None and ended >= deadline
-        decisions.append(Decision(seat, phase, ended - started, deadline_fallback=expired))
         if not isinstance(action, Action) or action not in legal:
+            decisions.append(Decision(seat, phase, ended - started))
             failure = GameFailure("illegal_action", seat, phase, f"agent returned {action!r}")
             break
+        expired = deadline is not None and ended >= deadline
+        decisions.append(Decision(seat, phase, ended - started, deadline_fallback=expired))
         if expired:
             action = legal[0]
 
@@ -180,8 +183,8 @@ def play_game(
             recorder.record(successor, telemetry={
                 "version": RUNNER_TELEMETRY_VERSION,
                 "phase": phase.name,
-                "latency_s": decisions[-1].latency_s,
-                "deadline_fallback": expired,
+                "latency_ms": decisions[-1].latency_s * 1000.0,
+                "fallback": expired,
                 "agent": info,
             })
         if on_action is not None:
