@@ -4,6 +4,7 @@ import ActionPanel from "./components/ActionPanel.jsx";
 import ActionsPanel from "./components/ActionsPanel.jsx";
 import ActionLog from "./components/ActionLog.jsx";
 import PlayerPanel from "./components/PlayerPanel.jsx";
+import ReplayViewer from "./components/ReplayViewer.jsx";
 import BankPanel from "./components/BankPanel.jsx";
 import SummaryPanel from "./components/SummaryPanel.jsx";
 import LegendModal from "./components/LegendModal.jsx";
@@ -30,6 +31,7 @@ const PLACEMENT_PROMPT = {
 
 export default function App() {
   const [game, setGame] = useState(null); // { state, legal_actions, winner }
+  const [watching, setWatching] = useState(false);
   const [log, setLog] = useState([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
@@ -158,7 +160,7 @@ export default function App() {
       resetTargeting();
       try {
         const resp = await api.applyAction(game.state, action);
-        appendLog(action, game.state, resp.state);
+        appendLog(resp.state.action_log.at(-1) ?? action, game.state, resp.state);
         setGame({ state: resp.state, legal_actions: resp.legal_actions, winner: resp.winner });
         if (resp.winner == null && resp.state.current_player !== HUMAN_ID) {
           await driveBot(resp.state, resp.winner);
@@ -319,10 +321,21 @@ export default function App() {
     }
   }, [pending]);
 
+  const watchButton = import.meta.env.DEV && (
+    <button className="btn-secondary" onClick={() => setWatching(true)}>
+      Watch replays
+    </button>
+  );
+
+  if (watching) {
+    return <ReplayViewer onBack={() => setWatching(false)} />;
+  }
+
   if (!game) {
     return (
       <div className="app loading">
         <p>{error ? `Error: ${error}` : "Loading…"}</p>
+        {watchButton}
       </div>
     );
   }
@@ -360,13 +373,16 @@ export default function App() {
 
       <div className="hud">
         <aside className="left-col">
-          <div className="panel topbar">
+          <div className={import.meta.env.DEV ? "panel topbar game-topbar" : "panel topbar"}>
             <span className="turn-indicator">
               <strong>{PLAYER_NAMES[state.current_player]}</strong> to move
             </span>
-            <button className="btn-secondary" onClick={startNewGame} disabled={busy}>
-              New game
-            </button>
+            <div className="game-nav">
+              <button className="btn-secondary" onClick={startNewGame} disabled={busy}>
+                New game
+              </button>
+              {watchButton}
+            </div>
           </div>
           <PlayerPanel
             state={state}

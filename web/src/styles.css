@@ -51,6 +51,7 @@ h3 {
 
 .app.loading {
   display: flex;
+  flex-direction: column;
   align-items: center;
   justify-content: center;
   min-height: 100vh;
@@ -175,6 +176,15 @@ h3 {
   font-size: 13px;
 }
 
+.game-topbar {
+  align-items: flex-start;
+  flex-direction: column;
+}
+.game-nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
 .bot-model-note {
   margin: 0 0 10px;
   color: var(--ink-soft);
@@ -1619,6 +1629,152 @@ button:disabled {
 }
 .log-text {
   color: var(--ink);
+}
+
+/* ---- Replay viewer ---- */
+.replay-viewer {
+  min-height: 100vh;
+  padding: 16px clamp(12px, 2.5vw, 32px) 28px;
+  background: radial-gradient(ellipse at top, var(--sea-1), var(--sea-2) 75%);
+}
+.replay-header,
+.replay-layout {
+  max-width: 1450px;
+  margin: 0 auto;
+}
+.replay-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  padding-bottom: 14px;
+}
+.replay-header h1 {
+  flex: 1 1 180px;
+  margin: 0;
+  color: var(--panel);
+  font-size: clamp(20px, 2.5vw, 30px);
+  overflow-wrap: anywhere;
+}
+.replay-library {
+  max-width: 840px;
+  margin: 0 auto;
+}
+.replay-library ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.replay-library li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+  padding: 12px 0;
+}
+.replay-library li + li {
+  border-top: 1px solid var(--rule-soft);
+}
+.replay-library li > div {
+  flex: 1 1 240px;
+  overflow-wrap: anywhere;
+}
+.replay-library small {
+  display: block;
+  margin-top: 4px;
+  color: var(--ink-soft);
+}
+.replay-legacy {
+  font-size: 13px;
+  color: var(--ink-soft);
+}
+.replay-layout {
+  display: grid;
+  grid-template-columns: minmax(230px, 1fr) minmax(360px, 2.4fr) minmax(220px, 1fr);
+  grid-template-areas: "hands stage log";
+  align-items: start;
+  gap: clamp(10px, 1.5vw, 20px);
+}
+.replay-stage {
+  grid-area: stage;
+  min-width: 0;
+}
+.replay-stage .board-wrap {
+  margin-top: 14px;
+}
+.replay-stage .board {
+  width: 100%;
+  max-height: 68vh;
+}
+.replay-players {
+  grid-area: hands;
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+.replay-players .player-head h2 {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.replay-layout .log-panel {
+  grid-area: log;
+  max-height: 68vh;
+}
+.replay-position,
+.replay-transport {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.replay-position {
+  justify-content: space-between;
+}
+.replay-position label,
+.replay-speed {
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.replay-controls input {
+  width: 100%;
+  margin: 10px 0;
+  accent-color: var(--brass-deep);
+}
+.replay-controls p {
+  margin: 8px 0 0;
+}
+.replay-speed {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+}
+.replay-speed select {
+  border: 1px solid var(--rule);
+  border-radius: 6px;
+  padding: 6px;
+  background: var(--panel);
+  color: var(--ink);
+}
+.replay-viewer :focus-visible {
+  outline: 2px solid var(--brass-deep);
+  outline-offset: 2px;
+}
+
+@media (max-width: 940px) {
+  .replay-layout {
+    grid-template-columns: minmax(0, 2fr) minmax(220px, 1fr);
+    grid-template-areas: "stage hands" "stage log";
+  }
+  .replay-layout .log-panel {
+    max-height: 340px;
+  }
+}
+@media (max-width: 630px) {
+  .replay-layout {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas: "stage" "hands" "log";
+  }
 }
 
 .muted {

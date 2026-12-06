@@ -166,7 +166,7 @@ function resourceStealLine(beforeState, afterState, action) {
   const thiefAfter = afterState.players?.[thiefId]?.resources ?? {};
   const targetBefore = beforeState.players?.[targetId]?.resources ?? {};
   const targetAfter = afterState.players?.[targetId]?.resources ?? {};
-  let stolen = action.payload?.stolen_resource ?? null;
+  let stolen = action.chance?.resource ?? null;
   if (!stolen) {
     stolen = RESOURCE_ORDER.find((res) => {
       const thiefGain = (thiefAfter[res] ?? 0) - (thiefBefore[res] ?? 0);
@@ -183,7 +183,7 @@ function resourceStealLine(beforeState, afterState, action) {
 }
 
 // Short label for a single action (used on buttons).
-export function actionLabel(action) {
+export function actionLabel(action, names = PLAYER_NAMES) {
   const p = action.payload ?? {};
   switch (action.action_type) {
     case "ROLL_DICE":
@@ -193,10 +193,12 @@ export function actionLabel(action) {
     case "BUY_DEV_CARD":
       return "Buy development card";
     case "STEAL_RESOURCE":
-      return `Steal from ${PLAYER_NAMES[p.target_player] ?? `P${p.target_player}`}`;
+      return `Steal from ${names[p.target_player] ?? `P${p.target_player}`}`;
+    case "MOVE_ROBBER":
+      return `Move robber to hex ${p.hex_id}`;
     case "PLAY_KNIGHT":
       return p.target_player != null
-        ? `Knight -> hex ${p.robber_hex_id} (rob ${PLAYER_NAMES[p.target_player]})`
+        ? `Knight -> hex ${p.robber_hex_id} (rob ${names[p.target_player]})`
         : `Knight -> hex ${p.robber_hex_id}`;
     case "PLAY_MONOPOLY":
       return `Monopoly: ${RESOURCE_META[p.resource]?.label ?? p.resource}`;
