@@ -7,7 +7,7 @@ chooser is the discarder while the turn belongs to the roller.
 from __future__ import annotations
 
 from catan_engine.actions import Action, ActionType, Phase
-from catan_engine.chance import ChanceKind, DrawOutcome, RollOutcome, ScriptedChance
+from catan_engine.chance import ChanceKind, DrawOutcome, RollOutcome, ScriptedChance, SeededChance
 from catan_engine.dev_cards import DevCard
 from catan_engine.resources import Resource, normalize_resources
 from catan_engine.rules import apply_action, get_legal_actions
@@ -77,7 +77,7 @@ def test_out_of_turn_target_wins_when_own_turn_begins():
     move = next(a for a in get_legal_actions(state) if a.action_type == ActionType.MOVE_ROBBER)
     state = apply_action(state, move)
     if state.phase == Phase.STEAL:
-        state = apply_action(state, get_legal_actions(state)[0])
+        state = apply_action(state, get_legal_actions(state)[0], chance=SeededChance(state.rng_seed))
     assert state.winner is None
     state = apply_action(state, Action(ActionType.END_TURN, 0))
     assert state.winner == 1

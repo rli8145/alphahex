@@ -1,9 +1,9 @@
 from __future__ import annotations
 
 import random
-from dataclasses import asdict, dataclass, field, replace
+from dataclasses import asdict, dataclass, field
 
-from catan_engine.actions import Phase
+from catan_engine.actions import ActionType, Phase
 from catan_engine.board import Board, create_standard_board
 from catan_engine.chance import ChanceCounters
 from catan_engine.dev_cards import DevCard, dev_cards_to_json, normalize_dev_cards, shuffled_dev_card_deck
@@ -19,6 +19,29 @@ from catan_engine.resources import Resource, normalize_resources, resource_dict_
 # newer than this engine are rejected.
 RULES_VERSION = 3
 LEGACY_RULES_VERSION = 1
+
+
+def _load_chance_counters(data: object, rules_version: int, action_log: list[dict]) -> ChanceCounters:
+    if rules_version >= 3:
+        if not isinstance(data, dict) or data.keys() != {"roll", "steal", "draw"} or any(
+            type(value) is not int or value < 0 for value in data.values()
+        ):
+            raise ValueError("invalid chance_counters: expected non-negative integers for roll, steal, and draw")
+        return ChanceCounters(**data)
+
+    counters = ChanceCounters()
+    if rules_version == 2:
+        for entry in action_log:
+            action_type = entry.get("action_type", entry.get("type"))
+            if action_type == ActionType.ROLL_DICE:
+                counters.roll += 1
+            elif action_type == ActionType.STEAL_RESOURCE or (
+                action_type == ActionType.PLAY_KNIGHT and entry.get("payload", {}).get("target_player") is not None
+            ):
+                counters.steal += 1
+            elif action_type == ActionType.BUY_DEV_CARD:
+                counters.draw += 1
+    return counters
 
 
 @dataclass
@@ -200,7 +223,7 @@ class GameState:
             pending_setup_node=self.pending_setup_node,
             pending_road_building=self.pending_road_building,
             seven_roll_history=list(self.seven_roll_history),
-            chance_counters=replace(self.chance_counters),
+            chance_counters=ChanceCounters(self.chance_counters.roll, self.chance_counters.steal, self.chance_counters.draw),
         )
 
     def turn_owner(self) -> int:
@@ -273,6 +296,7 @@ class GameState:
         rules_version = int(data.get("rules_version", LEGACY_RULES_VERSION))
         if rules_version > RULES_VERSION:
             raise ValueError(f"state rules_version {rules_version} is newer than supported version {RULES_VERSION}")
+        action_log = list(data.get("action_log", []))
         state = cls(
             board=Board.from_dict(data["board"]),
             config=GameConfig.from_dict(data.get("config")),
@@ -289,12 +313,12 @@ class GameState:
             largest_army_owner=data.get("largest_army_owner"),
             winner=data.get("winner"),
             dev_card_deck=[DevCard[item] for item in data.get("dev_card_deck", [])],
-            action_log=list(data.get("action_log", [])),
+            action_log=action_log,
             rng_seed=int(data.get("rng_seed", 0)),
             pending_setup_node=data.get("pending_setup_node"),
             pending_road_building=int(data.get("pending_road_building", 0)),
             seven_roll_history=[int(item) for item in data.get("seven_roll_history", [])],
-            chance_counters=ChanceCounters(**data.get("chance_counters", {})) if rules_version >= 3 else ChanceCounters(),
+            chance_counters=_load_chance_counters(data.get("chance_counters"), rules_version, action_log),
         )
         if rules_version < 2:
             _migrate_rules(state)

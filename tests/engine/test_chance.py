@@ -10,6 +10,7 @@ from catan_engine.chance import (
     ChanceCounters,
     ChanceKind,
     ChanceSource,
+    ChanceSourceRequired,
     DrawOutcome,
     RollContext,
     RollOutcome,
@@ -26,7 +27,7 @@ from catan_engine.chance import (
 )
 from catan_engine.dev_cards import DevCard
 from catan_engine.resources import Resource
-from catan_engine.rules import apply_action, get_legal_actions, is_legal_action
+from catan_engine.rules import apply_action, get_legal_actions, is_legal_action, pending_chance, roll_context
 from catan_engine.state import RULES_VERSION, GameConfig, GameState, initialize_game
 
 
@@ -119,19 +120,26 @@ def test_seeded_samples_follow_exact_chance_laws(method, field, inputs, distribu
     assert chi_squared < bound
 
 
-def _record_game(chance: ChanceSource | None = None, *, agent_rng_burn: int = 0) -> list[GameState]:
-    # Hold decisions fixed while the agent consumes a variable number of draws.
-    decision_rng = random.Random(1)
-    agent_rng = random.Random(derive_seed(1, "agent/0"))
+def _choose_with_exploration(state, decision_rng, agent_rng, simulations):
+    legal = get_legal_actions(state)
+    for _ in range(simulations):
+        trial = agent_rng.choice(legal)
+        apply_action(state, trial, rng=agent_rng)
+    # Hold actual decisions fixed to compare equal input histories for chance.
+    return decision_rng.choice(legal)
+
+
+def _record_game(chance: ChanceSource, *, agent_rng: random.Random | None = None, simulations: int = 0) -> list[GameState]:
+    decision_rng = random.Random(3)
+    if agent_rng is None:
+        agent_rng = random.Random(derive_seed(3, "agent/0"))
     config = GameConfig(target_vp=5, starting_player=0, friendly_robber=False)
-    states = [initialize_game(config, seed=1)]
+    states = [initialize_game(config, seed=3)]
     for _ in range(500):
         state = states[-1]
         if state.phase == Phase.GAME_OVER:
             return states
-        for _ in range(agent_rng_burn):
-            agent_rng.random()
-        decision = decision_rng.choice(get_legal_actions(state))
+        decision = _choose_with_exploration(state, decision_rng, agent_rng, simulations)
         states.append(apply_action(state, decision, chance=chance))
     pytest.fail("seeded fixture did not finish within 500 actions")
 
@@ -141,13 +149,15 @@ def _resolved_event(entry: dict) -> dict | None:
 
 
 def test_agent_rng_consumption_does_not_change_environment_schedule():
-    source = SeededChance(1)
-    baseline = _record_game(source)[-1]
-    busy_agent = _record_game(source, agent_rng_burn=31)[-1]
-    default_source = _record_game()[-1]
-    assert busy_agent.action_log == baseline.action_log == default_source.action_log
+    idle_rng = random.Random(31)
+    busy_rng = random.Random(31)
+    baseline = _record_game(SeededChance(3), agent_rng=idle_rng)[-1]
+    busy_agent = _record_game(SeededChance(3), agent_rng=busy_rng, simulations=5)[-1]
+    assert idle_rng.getstate() != busy_rng.getstate()
+    assert busy_agent.action_log == baseline.action_log
     events = [event for entry in baseline.action_log if (event := _resolved_event(entry)) is not None]
     counts = Counter(event["kind"] for event in events)
+    assert counts.keys() == {"roll", "steal", "draw"}
     assert baseline.chance_counters == ChanceCounters(roll=counts["roll"], steal=counts["steal"], draw=counts["draw"])
     assert len({event["total"] for event in events if event["kind"] == "roll"}) > 1
 
@@ -160,19 +170,22 @@ def test_extra_trade_does_not_shift_roll_by_action_index():
     after_trade = apply_action(state, trade)
     end_turn = Action(ActionType.END_TURN, 0)
     roll = Action(ActionType.ROLL_DICE, 1)
-    baseline = apply_action(apply_action(state, end_turn), roll)
-    with_trade = apply_action(apply_action(after_trade, end_turn), roll)
+    source = SeededChance(5)
+    before_roll = apply_action(state, end_turn)
+    assert pending_chance(before_roll, roll) == (ChanceKind.ROLL, 0, roll_context(before_roll, 1))
+    baseline = apply_action(before_roll, roll, chance=source)
+    with_trade = apply_action(apply_action(after_trade, end_turn), roll, chance=source)
     assert len(with_trade.action_log) == len(baseline.action_log) + 1
     assert with_trade.chance_counters == baseline.chance_counters == ChanceCounters(roll=1)
     assert with_trade.dice_roll == baseline.dice_roll == SeededChance(5).roll(0, RollContext(1, False, ())).total
 
 
-def test_default_roll_resumes_from_a_serialized_ordinal():
+def test_explicit_chance_resumes_from_a_serialized_ordinal():
     state = initialize_game(GameConfig(starting_player=0), seed=5)
     state.phase = Phase.ROLL
     state.chance_counters = ChanceCounters(roll=8, steal=2, draw=1)
     restored = GameState.from_dict(json.loads(json.dumps(state.to_dict())))
-    after = apply_action(restored, Action(ActionType.ROLL_DICE, 0))
+    after = apply_action(restored, Action(ActionType.ROLL_DICE, 0), chance=SeededChance(5))
     assert restored.chance_counters == ChanceCounters(roll=8, steal=2, draw=1)
     assert after.chance_counters == ChanceCounters(roll=9, steal=2, draw=1)
     assert after.dice_roll == SeededChance(5).roll(8, RollContext(0, False, ())).total
@@ -185,8 +198,7 @@ def test_forged_roll_is_rejected_before_resolving_chance():
     assert not is_legal_action(state, forged)
     with pytest.raises(IllegalActionError):
         apply_action(state, forged, chance=ScriptedChance({}))
-    chance = ScriptedChance({(ChanceKind.ROLL, 0): RollOutcome(5)})
-    rolled = apply_action(state, Action(ActionType.ROLL_DICE, 0), chance=chance)
+    rolled = apply_action(state, Action(ActionType.ROLL_DICE, 0), outcome=RollOutcome(5))
     assert rolled.dice_roll == 5
     assert rolled.action_log[-1]["payload"] == {}
 
@@ -200,8 +212,10 @@ def test_seeded_purchase_depends_on_counts_and_records_a_private_draw():
     reordered.dev_card_deck.reverse()
     purchase = Action(ActionType.BUY_DEV_CARD, 0)
 
-    first = apply_action(state, purchase)
-    second = apply_action(reordered, purchase)
+    source = SeededChance(0)
+    assert pending_chance(state, purchase) == (ChanceKind.DRAW, 0, {DevCard.KNIGHT: 2, DevCard.MONOPOLY: 1})
+    first = apply_action(state, purchase, chance=source)
+    second = apply_action(reordered, purchase, chance=source)
     assert first.action_log == second.action_log
     entry = first.action_log[-1]
     assert entry["payload"] == {}
@@ -238,7 +252,7 @@ def test_legacy_random_keeps_its_consumption_and_draw_order():
 
 
 def test_scripted_chance_replays_recorded_game_at_every_transition():
-    states = _record_game()
+    states = _record_game(SeededChance(3))
     initial, final = states[0], states[-1]
     assert final.winner is not None
     entries = json.loads(json.dumps(final.action_log))
@@ -282,28 +296,55 @@ def test_scripted_chance_rejects_absent_cards_and_wrong_outcome_kind():
         source.steal(0, {})
 
 
-def test_seeded_rolls_follow_the_two_dice_distribution():
-    source = SeededChance(173)
-    ctx = RollContext(0, False, ())
-    sample_size = 7200
-    totals = Counter(source.roll(ordinal, ctx).total for ordinal in range(sample_size))
-    law = roll_distribution(ctx)
-    assert totals.keys() == law.keys()
-    for total, probability in law.items():
-        assert totals[total] == pytest.approx(float(sample_size * probability), rel=0.25)
+def test_missing_chance_fails_only_for_resolved_events():
+    states = _record_game(SeededChance(3))
+    seen = set()
+    for before, after in zip(states, states[1:]):
+        entry = after.action_log[-1]
+        action = Action.from_dict(entry)
+        event = pending_chance(before, action)
+        if _resolved_event(entry) is None:
+            assert event is None
+        elif action.type not in seen:
+            assert event is not None
+            original = before.to_dict()
+            with pytest.raises(ChanceSourceRequired):
+                apply_action(before, action)
+            assert before.to_dict() == original
+            seen.add(action.type)
+    assert seen == {ActionType.ROLL_DICE, ActionType.STEAL_RESOURCE, ActionType.PLAY_KNIGHT, ActionType.BUY_DEV_CARD}
 
 
-@pytest.mark.parametrize("version", [1, 2])
-def test_legacy_snapshot_defaults_to_zero_counters(version):
+def test_v2_snapshot_derives_chance_counters_from_action_log():
     state = initialize_game(GameConfig(starting_player=0))
     state.phase = Phase.ROLL
     decision = Action(ActionType.ROLL_DICE, 0)
     chance = ScriptedChance({(ChanceKind.ROLL, 0): RollOutcome(8)})
     data = apply_action(state, decision, chance=chance).to_dict()
-    data["rules_version"] = version
+    data["rules_version"] = 2
     del data["chance_counters"]
-    data["action_log"] = [Action(ActionType.ROLL_DICE, 0, {"roll": 8}).to_dict()]
+    data["action_log"] = [
+        Action(ActionType.ROLL_DICE, 0, {"roll": 8}).to_dict(),
+        Action(ActionType.STEAL_RESOURCE, 0, {"target_player": 1}).to_dict(),
+        Action(ActionType.PLAY_KNIGHT, 1, {"target_player": 0}).to_dict(),
+        Action(ActionType.PLAY_KNIGHT, 1, {"robber_hex_id": 4}).to_dict(),
+        Action(ActionType.BUY_DEV_CARD, 0).to_dict(),
+    ]
     restored = GameState.from_dict(data)
-    assert restored.chance_counters == ChanceCounters()
+    assert restored.chance_counters == ChanceCounters(roll=1, steal=2, draw=1)
     assert restored.dice_roll == 8
     assert restored.to_dict()["rules_version"] == RULES_VERSION == 3
+
+
+@pytest.mark.parametrize("counters", [None, {}, {"roll": 0, "steal": 0, "draw": 0, "extra": 0},
+    {"roll": -1, "steal": 0, "draw": 0}, {"roll": True, "steal": 0, "draw": 0},
+    {"roll": "1", "steal": 0, "draw": 0}, {"roll": 1.0, "steal": 0, "draw": 0},
+])
+def test_v3_snapshot_requires_exact_nonnegative_integer_counters(counters):
+    data = initialize_game().to_dict()
+    if counters is None:
+        del data["chance_counters"]
+    else:
+        data["chance_counters"] = counters
+    with pytest.raises(ValueError, match="chance_counters"):
+        GameState.from_dict(data)
