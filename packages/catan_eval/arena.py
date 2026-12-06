@@ -19,7 +19,7 @@ from catan_engine.state import GameConfig
 from catan_eval.agents import AgentIdentity, create_agent
 from catan_eval.runner import play_game
 
-ARENA_REPORT_VERSION = 1
+ARENA_REPORT_VERSION = 2
 SUITE_VERSION = 2
 SUITES = {
     "dev": tuple(range(10_000, 10_500)),
