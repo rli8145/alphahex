@@ -1,0 +1,93 @@
+# Rules implemented by the engine
+
+AlphaHex plays a **two-player (1v1) variant** of the base game. This page
+describes what `packages/catan_engine` enforces today and flags where it differs
+from the standard rules. The engine is the single source of truth, and the web
+client only renders `legal_actions` returned by the API.
+
+## Game setup
+
+| Item | Implementation | Standard rules |
+| --- | --- | --- |
+| Board | 19 hexes (4 lumber, 3 brick, 4 wool, 4 grain, 3 ore, 1 desert), 18 number tokens, randomized per seed | same |
+| Board constraints | no adjacent equal numbers, no adjacent 6/8, and a "balance" score (resource pip spread, same-resource clustering). Rejection-sampled up to 10,000 attempts | 6/8 adjacency is a common house rule |
+| Ports | 9 ports (4 generic 3:1, 5 resource 2:1), shuffled and rotated around the coast | same count |
+| Robber | starts on desert | same |
+| Dev deck | 14 knight, 5 VP, 2 road building, 2 year of plenty, 2 monopoly, shuffled | same |
+| Starting player | random from the seed | same |
+| Setup order | snake: A settle+road, B settle+road, B settle+road, A settle+road | same |
+| Starting resources | from the second settlement only | same |
+
+## Configuration (`GameConfig`)
+
+| Field | Default | Notes |
+| --- | --- | --- |
+| `target_vp` | **15** | The 1v1 variant raises the target from 10 to 15 |
+| `discard_limit` | **9** | Discard half when holding *more than 9* (standard: more than 7) |
+| `friendly_robber` | **True** | A player with at most 2 visible VP can't be robbed or blocked |
+| `balanced_dice` | False | Optional anti-streak nudge for repeated 7s |
+
+## Turn structure
+
+`ROLL -> (DISCARD -> MOVE_ROBBER -> STEAL on a 7) -> MAIN -> END_TURN`
+
+- **Production:** every non-desert hex matching the roll pays 1 per settlement
+  and 2 per city. The robber hex pays nothing, except to friendly-robber-protected
+  players.
+- **7:** each player with more than `discard_limit` cards discards half (rounded
+  down), lowest player id first. The roller then moves the robber to a different
+  hex and steals one random card from an eligible adjacent opponent.
+- **MAIN actions:** build road / settlement / city, buy dev card, play one dev
+  card, maritime trade (4:1, or a port's 3:1 / 2:1), end turn.
+
+## Costs and pieces
+
+Road = lumber + brick. Settlement = lumber + brick + wool + grain. City = 2 grain + 3 ore.
+Dev card = wool + grain + ore. Pieces: 15 roads, 5 settlements, 4 cities. Building a
+city returns the settlement piece.
+
+## Awards
+
+- **Longest road** (2 VP): at least 5 connected segments. Opponent buildings break
+  continuity. The award transfers only to a strictly longer road. A tie at first
+  claim awards nobody.
+- **Largest army** (2 VP): at least 3 played knights, with the same transfer rule.
+
+## Development cards
+
+- A card bought this turn can't be played this turn (`new_dev_cards` are promoted at `END_TURN`).
+- At most one dev card per turn. VP cards count toward the total immediately and are never "played".
+- **Knight:** move the robber and steal, encoded as one action with the hex and target.
+- **Road building:** place up to 2 free roads, encoded as one action with an edge pair.
+- **Year of plenty:** take any 2 resources.
+- **Monopoly:** take all of one resource from the opponent.
+
+## Winning
+
+A player wins as soon as their *total* VP (visible + hidden VP cards) reaches
+`target_vp` on an action they take. Simulators and trainers that hit their
+`max_turns` cap declare the VP leader the winner. `turn_number` counts
+*half-turns*: it increments on every `END_TURN`.
+
+## Deviations and gaps vs. standard rules
+
+| # | Behavior | Standard | Impact |
+| --- | --- | --- | --- |
+| R1 | **Bank supply is unlimited.** Production, trades and year of plenty never run out (random games reach 31 of one resource in hands; the web Bank panel displays `19 - held`, clamped at 0) | 19 of each resource. If the bank can't pay everyone, nobody gets that resource | Engine/web display mismatch, and strategy differs late game |
+| R2 | Dev cards can only be played in `MAIN`, i.e. after rolling | Knights may be played before rolling | Minor strategic loss (pre-roll knight off your own hex) |
+| R3 | No player-to-player trading | Domestic trade allowed | Intentional simplification for 1v1 |
+| R4 | `PLAY_YEAR_OF_PLENTY` lists ordered pairs: (A, B) and (B, A) are separate actions | One unordered choice | Duplicate branches in search and split policy mass |
+| R5 | Longest road: if the owner's road is cut and nobody has 5+ anymore, the owner keeps the card | The card is set aside when no one qualifies or there is a tie for longest | Rare edge case |
+| R6 | Friendly-robber protection also stops the thief from placing the robber on a hex touching *their own* buildings while they have at most 2 VP | Friendly robber normally protects only the victim | Variant quirk. Document it or change it |
+| R7 | Discard order is always lowest player id first, and the human (player 0) discards before the bot | Simultaneous | Cosmetic |
+| R8 | `pending_road_building` exists in state and in `_main_actions`, but nothing ever sets it (dead code) | n/a | Can be reused to make road building a two-step action (see PLAN.md) |
+
+## How to verify
+
+```bash
+python -m catan_engine.validation   # deterministic smoke checks: setup payout, robber,
+                                    # dev timing, ports, discard flow, longest road
+```
+
+PLAN.md proposes a proper `pytest` suite, including property-based random-game
+invariants and golden replays.

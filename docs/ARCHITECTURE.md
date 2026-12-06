@@ -1,0 +1,164 @@
+# Architecture
+
+How the pieces of AlphaHex fit together, as implemented on `main` at commit
+`6c3145a`. For the rule variant itself see [RULES.md](RULES.md); for the
+training loop see [TRAINING.md](TRAINING.md). For the audit findings and the
+improvement roadmap see [../PLAN.md](../PLAN.md).
+
+## Repository map
+
+```text
+packages/
+  catan_engine/      Pure-Python rules engine (no third-party deps)
+    actions.py         Phase / ActionType enums, Action dataclass, action_key()
+    board.py           Hex/Node/Edge/Port model, randomized board generator + validator
+    state.py           GameConfig, PlayerState, GameState (+ clone / to_dict / from_dict)
+    rules.py           get_legal_actions(), is_legal_action(), apply_action()  <- the core
+    robber.py          friendly-robber protection, steal targets
+    scoring.py         VP, longest road (DFS), largest army, award updates
+    dice.py            normal dice + optional "balanced" anti-streak dice
+    dev_cards.py       25-card deck, helpers
+    observation.py     per-player observation dict (used by the API, not by bots)
+    simulator.py       run_game / run_many_games CLI (agent vs agent)
+    replay.py          JSON replay files under data/replays/
+    validation.py      deterministic rule smoke checks (python -m catan_engine.validation)
+  catan_bots/        Agents and trainers
+    base.py            Bot ABC, create_bot("mcts")
+    mcts_bot.py        MCTSBot: PUCT search + heuristic evaluator + optional NN
+    value_network.py   95-feature encoder, 1-hidden-layer value/policy net, JSON (de)serialization
+    train_mcts_nn.py   self-play -> replay buffer -> SGD -> gated acceptance
+    train_mcts.py      evolutionary tuning of the heuristic EvaluationWeights
+  catan_api/         FastAPI backend (stateless; client round-trips full GameState)
+    routes_games.py    /games/new, /games/action, /games/bot-step, /games/bot-match, /games/history
+    routes_bots.py     /bots, /bots/version
+    routes_replays.py  /replays, /replays/{file}
+    auth.py, db.py     optional Supabase JWT auth + Postgres game history
+api/index.py         Vercel serverless entrypoint (strips the /api prefix)
+web/                 React 18 + Vite client (board rendering, human controls, bot driver loop)
+checkpoints/         archived (legacy, incompatible) NN snapshots + SHA-256 manifest
+data/training/       gitignored: selfplay.jsonl, checkpoint history, leaderboard, logs
+```
+
+## Runtime data flow (web game)
+
+```text
+Browser (App.jsx)                       FastAPI (stateless)                         Engine / Bot
+-----------------                       -------------------                         ------------
+POST /games/new {seed}   ------------>  initialize_game(seed)  ------------------>  board gen (~0.1-0.8 s)
+                         <------------  {state, observation, legal_actions}
+human clicks a legal action
+POST /games/action {state, action} -->  GameState.from_dict(state)    (trusts client!)
+                                        rng = Random(rng_seed + len(action_log))
+                                        apply_action(state, action, rng) -------->  is_legal_action() + mutate clone
+                         <------------  {state, legal_actions, observations, winner}
+while bot to move:
+POST /games/bot-step {state} ------->   _BOT.choose_action(obs + "_state": full state) -> MCTS search (0.1-30 s)
+                                        apply_action(...)
+                         <------------  {state, action, legal_actions, winner}
+```
+
+Key properties:
+
+- **The server keeps no game state.** The full `GameState` (both hands, both
+  dev-card hands, the ordered dev-card deck, the RNG seed and the whole action
+  log) is sent to the browser and posted back on every move. See the trust
+  issues in [API.md](API.md#trust-model).
+- **The bot is a module-level singleton** (`_BOT = create_bot("mcts")`) using
+  `MCTSBot()` defaults: 4 iterations, rollout depth 6, branch limit 6. It loads
+  the NN only if `packages/catan_bots/mcts_value_network.json` exists *and* is
+  marked `training.serving_ready`. That file is gitignored and listed in
+  `.vercelignore`, so production always runs the heuristic-only search. The
+  heuristic weights file `mcts_weights.json` is also excluded, so production uses
+  the hard-coded `EvaluationWeights()` defaults.
+
+## Engine design
+
+- `GameState` is a mutable dataclass. `apply_action` validates the action
+  (`is_legal_action` regenerates the full legal-action list), clones the state,
+  mutates the clone and appends the action to `action_log`.
+- The board topology (hexes/nodes/edges dicts) is shared by reference between
+  clones; only `robber_hex_id` is per-state.
+- Occupancy is derived, not stored: `occupied_nodes()` / `occupied_edges()`
+  rebuild dicts from the players' sets on every call. Legal-move generation
+  calls them inside per-node/per-edge loops (the main performance problem, see
+  PLAN.md section 6).
+- Every decision point is one `Action`. Compound choices are enumerated as
+  single actions: `DISCARD` enumerates every multiset of the required size (up to
+  ~1,000 actions), `PLAY_ROAD_BUILDING` enumerates every legal edge pair (up to
+  ~220), `PLAY_YEAR_OF_PLENTY` enumerates 25 ordered pairs, and `PLAY_KNIGHT`
+  folds the robber hex and the steal target into one action.
+- Randomness (dice, steals) comes from the `rng` argument. If `rng` is omitted,
+  `apply_action` falls back to `Random(state.rng_seed)`, so every roll from the
+  same state gives the same value.
+
+## Bot design (MCTSBot)
+
+```text
+choose_action(observation{"_state"}, legal_actions, rng)
+ |-- forced: 1 legal action / ROLL / STEAL -> first action;  DISCARD -> static "dump lumber first"
+ |-- budget = _effective_budget(phase)        setup/robber/near-win phases get 10-24 iterations
+ |-- root candidates = _candidate_actions()   prune to branch_limit:
+ |       setup/robber: sort by hand-written score
+ |       MAIN: walk priority types CITY > SETTLEMENT > KNIGHT > ... > ROAD > TRADE > END_TURN,
+ |             scoring each type's actions by applying them and evaluating (heuristic + NN)
+ |-- priors = NN policy (exact-action labels) or heuristic scores; Dirichlet noise in self-play
+ |-- for i in iterations:
+ |       select by PUCT (Q from ROOT player's perspective at every node)
+ |       expand highest-prior untried action (state snapshot stored in node)
+ |       rollout depth d: each step re-prunes candidates and greedily picks best-scored action
+ |       reward = 0.7 * NN value + 0.3 * sigmoid(heuristic delta / 25)   (heuristic only if no NN)
+ |-- return most-visited child (or sample by visits^(1/T) in self-play)
+```
+
+Evaluator components (`mcts_bot.py`): `_evaluate_state` (weighted VP,
+resources, production, ports, expansion spots, road length, knights, dev cards),
+`_action_tactical_value` (per-action-type hand-written bonuses), setup
+placement scores, and robber scores.
+
+## Neural network (value_network.py)
+
+- Input: 95 hand-engineered scalar features computed from the full state
+  (VP, resources by type for both players, production by resource, expansion
+  counts, longest-road threat, robber exposure, phase one-hot...). There are no
+  per-node, per-edge or per-hex inputs.
+- Body: `Linear(95, H) -> tanh` (H = 128 in the `offline` profile, 32 in `quick`).
+- Heads: value `Linear(H, 1) -> sigmoid` (MSE loss) and policy `Linear(H, 522)`
+  over fixed labels such as `BUILD_ROAD:edge:17` (cross-entropy on a single
+  argmax label, weight 0.15).
+- Serving can run without PyTorch through a pure-Python list path. numpy is a
+  declared dependency but nothing imports it.
+- Checkpoints are JSON (~650 KB at H = 128) with a `training` metadata block. The
+  `serving_ready` flag gates loading.
+
+## Training (train_mcts_nn.py), one cycle
+
+1. Self-play `games` games in a process pool. Both seats use the same NN, or
+   with 25% probability one seat uses a historical checkpoint. Sampling uses
+   temperature 1 for the first 60 half-turns plus Dirichlet noise at the root.
+2. Record (features, value target, argmax policy label) for SETUP / ROBBER /
+   MAIN decisions. Value target = final outcome blended with a VP-margin
+   pseudo-label, more margin-weighted the further a position is from the end.
+3. Append the games to `data/training/selfplay.jsonl` (compacted to 4,000
+   games). Sample 3,000 prioritized examples from it as replay.
+4. Train a copy of the incumbent for 4 epochs (AdamW, lr 0.015 with 0.995 decay
+   per cycle).
+5. Gate: up to 20 mirrored games vs the incumbent and 20 vs heuristic-only
+   MCTS, with early stopping. Accept if the candidate wins more than it loses
+   in both. Accepted checkpoints are marked `serving_ready` and copied to the
+   history pool (last 12 kept).
+
+## Known structural weaknesses (summary)
+
+Details, evidence and fixes are in [../PLAN.md](../PLAN.md):
+
+1. No current-architecture NN has ever been trained to completion, so "NN-MCTS"
+   has never been played or measured.
+2. The search sees hidden information (opponent hand, dev cards, deck order).
+   The value net is trained on it too.
+3. The search treats opponent nodes as cooperative (no min/max or perspective
+   flip), and a stochastic outcome becomes fixed once a tree node is expanded.
+4. The policy head predicts board-position labels from inputs that contain no
+   board positions.
+5. The engine recomputes occupancy maps millions of times per game. Decisions
+   take 1-30 s at 4-12 iterations.
+6. The server trusts client-supplied state, including a client-chosen dice roll.

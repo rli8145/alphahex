@@ -1,0 +1,124 @@
+# Training guide
+
+How to train the NN-guided MCTS agent and the heuristic weights, which files
+are produced, and what to watch. The audit of this pipeline, with known defects
+and the proposed redesign, is in [../PLAN.md](../PLAN.md#4-training-pipeline-audit).
+
+> **Status (2026-12-05):** no checkpoint compatible with the current 95-feature
+> encoder exists. The last current-version run (`exact_policy_tactical_v2`)
+> stopped during the first cycle's evaluation, after 12 self-play games. All
+> archived checkpoints in `checkpoints/` use the legacy 87-feature encoder and
+> can't load. Until a checkpoint passes the gates, every MCTSBot (web, simulator,
+> baseline) runs heuristic-only.
+
+## Setup
+
+```bash
+python -m pip install -e ".[training]"     # base deps + PyTorch (CUDA used if available)
+```
+
+or use Docker (`docker compose build train`), which bind-mounts `data/` and
+`packages/catan_bots/` so checkpoints persist on the host.
+
+## Commands
+
+```bash
+# one self-play -> train -> gate cycle with the offline profile
+python -m catan_bots.train_mcts_nn --profile offline --seed 0
+
+# keep cycling until Ctrl-C (learning rate decays 0.995x per cycle)
+python -m catan_bots.train_mcts_nn --profile offline --continuous --seed 0
+
+# smoke test: random-init net, 1 tiny game
+python -m catan_bots.train_mcts_nn --profile quick --smoke --seed 0
+
+# evaluate a checkpoint file against the live one
+python -m catan_bots.train_mcts_nn --evaluate-candidate path/to/ckpt.json --eval-games 40
+```
+
+> `--eval-report` currently crashes with a `TypeError`: `main()` passes
+> `mirrored=True` to `build_eval_report()`, which doesn't accept that argument.
+> It's tracked in PLAN.md as a P0 fix.
+
+Useful flags: `--workers N` (default cpu-1), `--games`, `--iterations`,
+`--rollout-depth`, `--branch-limit`, `--eval-games`, `--buffer-samples`,
+`--dataset-max-games` (default 4000), `--fresh`, `--lr-decay`, `--no-dataset`,
+`--output` (default `packages/catan_bots/mcts_value_network.json`).
+
+## Profiles
+
+| Setting | `quick` | `offline` |
+| --- | --- | --- |
+| self-play games / cycle | 1 | 12 |
+| hidden units | 32 | 128 |
+| epochs / lr / l2 | 1 / 0.02 / 1e-4 | 4 / 0.015 / 1e-4 |
+| MCTS iterations / rollout depth / branch limit | 1 / 1 / 3 | 12 / 5 / 8 |
+| max half-turns | 120 | 260 |
+| gate games (each gate) | 0 | 20 (mirrored, early stop) |
+| replay samples | 0 | 3,000 |
+| historical opponent rate / pool | 0 / 0 | 25% / 6 |
+
+The **web bot uses different settings** (`MCTSBot()` defaults: 4 / 6 / 6).
+Checkpoints are gated at 12 / 5 / 8 and served at 4 / 6 / 6.
+
+## Artifacts
+
+| Path | What |
+| --- | --- |
+| `packages/catan_bots/mcts_value_network.json` | live checkpoint (gitignored, **excluded from the Vercel bundle**) |
+| `data/training/selfplay.jsonl` | one JSON line per game: features, value target, argmax policy label, full visit distribution (stored but unused by training) |
+| `data/training/checkpoints/` | accepted checkpoints (last 12) used as the historical-opponent pool |
+| `data/training/leaderboard.json` | last 20 cycle results |
+| `data/training/logs/train.out.log` | JSON-lines progress log (continuous mode) |
+| `data/training/logs/train_metrics.csv` | one row per cycle |
+
+## Checkpoint lifecycle
+
+```text
+bootstrap (random init)
+   |  cycle: self-play with incumbent -> train candidate
+   v
+candidate --gate 1: beats incumbent (wins > losses over <= 20 mirrored games)
+          --gate 2: beats heuristic-only MCTS (same rule)
+   |                                   |
+ accepted                            rejected
+   |                                   |
+ save candidate, serving_ready=true    re-save incumbent (keeps its serving_ready)
+ add to history pool
+```
+
+The web server polls the live file's mtime on every bot move. It hot-reloads
+only when `training.serving_ready` is true and `input_size` matches the current
+encoder.
+
+## Measured throughput (this machine, 12 logical CPUs, 11 workers)
+
+- First `offline` cycle of the last run: **12 self-play games in 1,236 s**
+  (about 20 min, about 35 games/hour), 4,950 training positions.
+- Of those games, 3/12 hit the 260 half-turn cap, and the average game was
+  about 223 half-turns.
+- SGD on 7,950 examples took about 2 s. **Training compute is negligible.
+  Self-play search is the bottleneck.**
+
+## Heuristic weight tuning (train_mcts.py)
+
+`python -m catan_bots.train_mcts --generations 20 --candidates 4 --games-per-candidate 6`
+mutates `EvaluationWeights` and keeps the best candidate if it beats the
+incumbent over `games-per-candidate` games. The archived result
+(`checkpoints/heuristic/mcts_weights.json`) was accepted after **2 games**, and
+its weights (own_vp 0.84 vs default 18) are probably noise. It isn't deployed:
+production uses the defaults.
+
+## What to watch while training
+
+Once the redesigned pipeline in PLAN.md is in place, these are the signals
+that matter (in priority order):
+
+1. **Arena score vs fixed baselines** (random, heuristic MCTS, last accepted).
+   Report it as Elo with a confidence interval, not raw wins.
+2. Value-head calibration: Brier score / log loss on held-out *games*, not
+   positions.
+3. Policy top-1 agreement with search on held-out games, and policy entropy.
+4. Self-play game length and the fraction of games hitting the turn cap.
+   Stronger play should finish faster.
+5. Self-play throughput (games/hour) and NN evaluations per second.
