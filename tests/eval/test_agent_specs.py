@@ -1,6 +1,10 @@
+import random
+from dataclasses import FrozenInstanceError
+
 import pytest
 
-from catan_eval import AGENT_REGISTRY_VERSION, AgentSpec, parse_spec
+from catan_engine.actions import Action, ActionType
+from catan_eval import AGENT_REGISTRY_VERSION, Agent, AgentSpec, create_agent, parse_spec
 
 
 @pytest.mark.parametrize(
@@ -40,3 +44,20 @@ def test_parse_spec_rejects_malformed_input(spec):
 def test_parse_spec_rejects_duplicate_options():
     with pytest.raises(ValueError, match="duplicate agent option: it"):
         parse_spec("heuristic:it=4,IT=8")
+
+
+def test_agent_spec_is_immutable():
+    parsed = parse_spec("heuristic:it=4")
+    with pytest.raises(FrozenInstanceError):
+        parsed.name = "random"
+    with pytest.raises(TypeError):
+        parsed.options["it"] = "8"
+
+
+def test_agent_protocol_hooks_and_bare_action():
+    agent: Agent = create_agent(" Random ")
+    action = Action(ActionType.ROLL_DICE, 0)
+    agent.reset(seat=0)
+    assert agent.requested_spec == " Random "
+    assert agent.choose_action({}, [action], random.Random(0), deadline=None) is action
+    assert agent.last_decision_info() is None

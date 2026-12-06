@@ -6,12 +6,13 @@ import hashlib
 import json
 import random
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from copy import deepcopy
 from dataclasses import dataclass
+from types import MappingProxyType
 from typing import Any, Protocol, TypedDict
 
-from catan_bots import MCTSBot, create_bot, load_value_network
+from catan_bots import EvaluationWeights, MCTSBot, ValueNetwork, create_bot, load_value_network
 from catan_bots.mcts_bot import DEFAULT_WEIGHTS, _evaluate_state
 from catan_engine.actions import Action, Phase
 from catan_engine.rules import apply_action
@@ -41,25 +42,48 @@ class Agent(Protocol):
     def name(self) -> str: ...
 
     @property
+    def requested_spec(self) -> str:
+        """The exact factory input, separate from the canonical identity."""
+        ...
+
+    @property
     def config(self) -> dict[str, Any]: ...
 
     def describe(self) -> AgentIdentity: ...
 
-    def choose_action(self, observation: dict, legal_actions: list[Action], rng: random.Random) -> Action:
+    def choose_action(
+        self,
+        observation: dict,
+        legal_actions: list[Action],
+        rng: random.Random,
+        *,
+        deadline: float | None = None,
+    ) -> Action:
         """Choose from a nonempty legal list using the supplied RNG without mutating game state.
 
+        The optional deadline is an absolute monotonic time in seconds.
         Until T2.3/T2.5, state-based agents may use the simulator's private
         observation["_state"] field. Callers own the observation and actions.
         """
         ...
 
+    def last_decision_info(self) -> dict | None:
+        """Return optional JSON-serializable information about the last decision."""
+        return None
 
-@dataclass
+    def reset(self, seat: int) -> None:
+        """Optionally clear per-game state before play in the given seat."""
+
+
+@dataclass(frozen=True)
 class AgentSpec:
     """Parsed name and string options. str(spec) produces a canonical spec."""
 
     name: str
-    options: dict[str, str]
+    options: Mapping[str, str]
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "options", MappingProxyType(dict(self.options)))
 
     def __str__(self) -> str:
         if not self.options:
@@ -94,8 +118,15 @@ def parse_spec(spec: str) -> AgentSpec:
     return AgentSpec(name, options)
 
 
-def create_agent(spec: str) -> Agent:
+def create_agent(
+    spec: str,
+    *,
+    weights: EvaluationWeights | None = None,
+    value_network: ValueNetwork | None = None,
+) -> Agent:
     """Build an agent from a spec, pinning its config and model at creation."""
+    if weights is not None or value_network is not None:
+        raise NotImplementedError("agent overrides are not available yet")
     parsed = parse_spec(spec)
     name = parsed.name
     if name == "nn":
@@ -108,31 +139,32 @@ def create_agent(spec: str) -> Agent:
             if not value.isascii() or not value.isdecimal() or int(value) < 1:
                 raise ValueError(f"heuristic option {key} must be a positive integer")
             settings[_HEURISTIC_OPTIONS[key]] = int(value)
-        return _search_agent(parsed, MCTSBot(use_value_network=False, **settings))
+        return _search_agent(parsed, MCTSBot(use_value_network=False, **settings), spec)
     if name not in {"random", "greedy", "legacy", "mcts", "optimal"}:
         raise ValueError(f"unknown agent: {name}")
     if parsed.options:
         raise ValueError(f"agent {name} does not accept options")
     if name == "random":
-        return _RegisteredAgent(name, str(parsed), {}, _choose_random)
+        return _RegisteredAgent(name, spec, str(parsed), {}, _choose_random)
     if name == "greedy":
-        return _RegisteredAgent(name, str(parsed), {"weights": DEFAULT_WEIGHTS.to_dict()}, _choose_greedy)
+        return _RegisteredAgent(name, spec, str(parsed), {"weights": DEFAULT_WEIGHTS.to_dict()}, _choose_greedy)
     if name == "legacy":
         try:
             bot = create_bot("legacy")
         except ValueError as exc:
             raise ValueError("legacy agent is unavailable; it requires the frozen T0.3 bot") from exc
-        return _search_agent(parsed, bot)
+        return _search_agent(parsed, bot, spec)
 
     # Match the default MCTSBot's checkpoint selection at construction time.
     # Passing the snapshot explicitly disables checkpoint refresh during play.
     network = load_value_network(require_serving_ready=True)
-    return _search_agent(parsed, MCTSBot(value_network=network, use_value_network=False))
+    return _search_agent(parsed, MCTSBot(value_network=network, use_value_network=False), spec)
 
 
 @dataclass(frozen=True)
 class _RegisteredAgent:
     name: str
+    requested_spec: str
     _spec: str
     _config: dict[str, Any]
     _choose: Callable[[dict, list[Action], random.Random], Action]
@@ -151,8 +183,21 @@ class _RegisteredAgent:
             "model_digest": self._model_digest,
         }
 
-    def choose_action(self, observation: dict, legal_actions: list[Action], rng: random.Random) -> Action:
+    def choose_action(
+        self,
+        observation: dict,
+        legal_actions: list[Action],
+        rng: random.Random,
+        *,
+        deadline: float | None = None,
+    ) -> Action:
         return self._choose(observation, legal_actions, rng)
+
+    def last_decision_info(self) -> dict | None:
+        return None
+
+    def reset(self, seat: int) -> None:
+        """These adapters have no per-game state to clear yet."""
 
 
 def _choose_random(observation: dict, legal_actions: list[Action], rng: random.Random) -> Action:
@@ -176,7 +221,7 @@ def _choose_greedy(observation: dict, legal_actions: list[Action], rng: random.R
     return max(legal_actions, key=score)
 
 
-def _search_agent(spec: AgentSpec, bot: Any) -> Agent:
+def _search_agent(spec: AgentSpec, bot: Any, requested_spec: str) -> Agent:
     """Adapt the shared settings of the current and frozen MCTS bots."""
     settings = {
         "iterations": bot.iterations,
@@ -195,4 +240,4 @@ def _search_agent(spec: AgentSpec, bot: Any) -> Agent:
         model = json.dumps(bot.value_network.to_dict(), sort_keys=True, separators=(",", ":"))
         digest = hashlib.sha256(model.encode("utf-8")).hexdigest()
     name = "mcts" if spec.name == "optimal" else spec.name
-    return _RegisteredAgent(name, str(spec), settings, bot.choose_action, digest)
+    return _RegisteredAgent(name, requested_spec, str(spec), settings, bot.choose_action, digest)
