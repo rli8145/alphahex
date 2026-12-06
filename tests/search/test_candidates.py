@@ -426,3 +426,38 @@ def test_robber_root_covers_candidates_in_order() -> None:
     budget = _effective_budget(state, 0, legal, iterations=4, rollout_depth=6, branch_limit=6)
     visited = sum(1 for r in records.values() if r["visits"] > 0)
     assert visited == min(budget.iterations, budget.branch_limit)
+
+
+# --- Reproducibility across processes -------------------------------------------------------
+
+_DECISION_SCRIPT = """
+import random, sys
+sys.path[:0] = [{packages!r}, {tests!r}]
+from search_fixtures import trade_heavy_state
+from catan_bots.mcts_bot import DEFAULT_WEIGHTS, MCTSBot, _search_rng
+from catan_engine.actions import action_key
+from catan_engine.rules import get_legal_actions
+state = trade_heavy_state()
+bot = MCTSBot(use_value_network=False, weights=DEFAULT_WEIGHTS)
+action = bot.choose_action({{"player_id": 0, "_state": state}}, get_legal_actions(state), random.Random(7))
+print(_search_rng(random.Random(7)).random())
+print(action_key(action))
+print(sorted((repr(k), round(v["q"], 12), v["visits"]) for k, v in bot.last_root_evaluations.items()))
+"""
+
+
+def test_fixed_seed_decision_is_identical_across_processes() -> None:
+    import os
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    here = Path(__file__).resolve().parent
+    script = _DECISION_SCRIPT.format(packages=str(here.parents[1] / "packages"), tests=str(here))
+    outputs = []
+    for hash_seed in ("1", "2"):
+        env = {**os.environ, "PYTHONHASHSEED": hash_seed}
+        completed = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, env=env, check=True)
+        outputs.append(completed.stdout)
+    assert outputs[0] == outputs[1]
+    assert outputs[0].strip()
