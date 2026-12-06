@@ -5,6 +5,7 @@ from catan_eval.agents import (
     Agent,
     AgentIdentity,
     AgentSpec,
+    SearchOptions,
     create_agent,
     parse_spec,
 )
@@ -14,6 +15,7 @@ __all__ = [
     "Agent",
     "AgentIdentity",
     "AgentSpec",
+    "SearchOptions",
     "create_agent",
     "parse_spec",
 ]

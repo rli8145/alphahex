@@ -7,17 +7,16 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from catan_api.auth import current_user
 from catan_api.db import fetch_recent_games, record_finished_game
 from catan_api.schemas import BotMatchRequest, BotStepRequest, GameActionRequest, NewGameRequest
-from catan_bots import create_bot
 from catan_engine.actions import Action, IllegalActionError, Phase
 from catan_engine.observation import create_observation
 from catan_engine.rules import apply_action, get_legal_actions
 from catan_engine.simulator import run_many_games
 from catan_engine.state import GameState, UnsupportedStateVersion, initialize_game
+from catan_eval import create_agent
 
 router = APIRouter()
 
-# A single reusable bot instance; MCTSBot is stateless across calls.
-_BOT = create_bot("mcts")
+_BOT = create_agent("mcts", reload=True)
 
 
 @router.post("/games/new")
@@ -63,7 +62,11 @@ def bot_step(request: BotStepRequest, user_id: str | None = Depends(current_user
 
 @router.post("/games/bot-match")
 def bot_match(request: BotMatchRequest) -> dict:
-    return run_many_games(create_bot(request.bot_a), create_bot(request.bot_b), request.games, seed=request.seed)
+    try:
+        bot_a, bot_b = create_agent(request.bot_a), create_agent(request.bot_b)
+    except (ValueError, NotImplementedError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return run_many_games(bot_a, bot_b, request.games, seed=request.seed)
 
 
 @router.get("/games/history")

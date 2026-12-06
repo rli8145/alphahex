@@ -8,9 +8,10 @@ import random
 import re
 from collections.abc import Callable, Mapping
 from copy import deepcopy
-from dataclasses import dataclass
-from functools import partial
-from time import monotonic
+from dataclasses import asdict, dataclass
+from functools import cached_property, partial
+from inspect import signature
+from time import perf_counter
 from types import MappingProxyType
 from typing import Any, Protocol, TypedDict
 
@@ -65,7 +66,7 @@ class Agent(Protocol):
     ) -> Action:
         """Choose from a nonempty legal list using the supplied RNG without mutating game state.
 
-        The optional deadline is an absolute monotonic time in seconds.
+        The optional deadline is an absolute time.perf_counter() value in seconds.
         Until T2.3/T2.5, state-based agents may use the simulator's private
         observation["_state"] field. Callers own the observation and actions.
         """
@@ -94,6 +95,16 @@ class AgentSpec:
             return self.name
         options = ",".join(f"{key}={value}" for key, value in sorted(self.options.items()))
         return f"{self.name}:{options}"
+
+
+@dataclass(frozen=True)
+class SearchOptions:
+    """Match-pinned root exploration settings for trainer self-play."""
+
+    root_temperature: float = 0.0
+    temperature_turns: int | None = None
+    root_dirichlet_alpha: float = 0.3
+    root_dirichlet_epsilon: float = 0.0
 
 
 def parse_spec(spec: str) -> AgentSpec:
@@ -129,12 +140,17 @@ def create_agent(
     *,
     weights: EvaluationWeights | None = None,
     value_network: ValueNetwork | None = None,
+    search_options: SearchOptions | None = None,
+    pin_value_network: bool = True,
+    reload: bool = False,
 ) -> Agent:
     """Build an agent from a spec, pinning its config and model at creation.
 
     Greedy accepts custom heuristic weights. Heuristic and MCTS search accept
     custom weights and an explicit value network. Without a network override,
     heuristic uses weights only and MCTS loads the serving checkpoint, if any.
+    Trainers can borrow an in-memory network held constant for a whole match
+    with pin_value_network=False. Only local serving opts into reload.
     """
     parsed = parse_spec(spec)
     name = parsed.name
@@ -142,6 +158,11 @@ def create_agent(
         raise ValueError(f"unknown agent: {name}; valid names: {', '.join(_AGENT_NAMES)}")
     if name == "nn":
         raise NotImplementedError("nn agent specs are reserved for the T4.x neural tasks")
+    if reload and (name not in {"mcts", "optimal"} or value_network is not None):
+        raise ValueError("reload requires mcts or optimal without a network override")
+    if search_options is not None and name not in {"heuristic", "mcts", "optimal"}:
+        raise ValueError(f"{name} does not accept search options")
+    exploration = asdict(search_options) if search_options is not None else {}
     if name == "heuristic":
         settings = {}
         for key, value in parsed.options.items():
@@ -150,8 +171,8 @@ def create_agent(
             if not value.isascii() or not value.isdecimal() or int(value) < 1:
                 raise ValueError(f"heuristic option {key} must be a positive integer")
             settings[_HEURISTIC_OPTIONS[key]] = int(value)
-        network = _snapshot_network(value_network)
-        bot = MCTSBot(use_value_network=False, weights=weights, value_network=network, **settings)
+        network = _snapshot_network(value_network) if pin_value_network else value_network
+        bot = MCTSBot(use_value_network=False, weights=weights, value_network=network, **settings, **exploration)
         return _search_agent("heuristic", spec, bot)
     if parsed.options:
         raise ValueError(f"agent {name} does not accept options")
@@ -183,35 +204,56 @@ def create_agent(
 
     # Match the default MCTSBot's checkpoint selection at construction time.
     # Passing the snapshot explicitly disables checkpoint refresh during play.
-    network = (
-        _snapshot_network(value_network)
-        if value_network is not None
-        else load_value_network(require_serving_ready=True)
-    )
-    return _search_agent("mcts", spec, MCTSBot(weights=weights, value_network=network, use_value_network=False))
+    network = value_network
+    if network is not None and pin_value_network:
+        network = _snapshot_network(network)
+    elif network is None and not reload:
+        network = load_value_network(require_serving_ready=True)
+    bot = MCTSBot(weights=weights, value_network=network, use_value_network=reload, **exploration)
+    return _search_agent("mcts", spec, bot, reload=reload)
 
 
-@dataclass(frozen=True)
+@dataclass
 class _RegisteredAgent:
     name: str
     requested_spec: str
     _spec: str
     _config: dict[str, Any]
-    _choose: Callable[[dict, list[Action], random.Random], Action]
+    _choose: Callable[..., Action]
     _model_digest: str | None = None
     _search_bot: Any = None
+    _forwards_deadline: bool = False
+    _reload: bool = False
+    _have_decision: bool = False
+
+    def _network_identity(self) -> tuple[str | None, str | None]:
+        network = self._search_bot.value_network
+        data = network.to_dict() if network is not None else None
+        return _digest(data) if data is not None else None, _model_digest(self._config["weights"], data)
+
+    @cached_property
+    def _pinned_network_identity(self) -> tuple[str | None, str | None]:
+        return self._network_identity()
 
     @property
     def config(self) -> dict[str, Any]:
-        return deepcopy(self._config)
+        config = deepcopy(self._config)
+        if self._search_bot is not None:
+            digest, _ = self._network_identity() if self._reload else self._pinned_network_identity
+            config["value_network_digest"] = digest
+            config["use_value_network"] = digest is not None
+        return config
 
     def describe(self) -> AgentIdentity:
+        model_digest = self._model_digest
+        if self._search_bot is not None:
+            _, model_digest = self._network_identity() if self._reload else self._pinned_network_identity
         return {
             "registry_version": AGENT_REGISTRY_VERSION,
             "name": self.name,
             "spec": self._spec,
             "config": self.config,
-            "model_digest": self._model_digest,
+            "model_digest": model_digest,
         }
 
     def choose_action(
@@ -222,20 +264,31 @@ class _RegisteredAgent:
         *,
         deadline: float | None = None,
     ) -> Action:
-        if deadline is not None and monotonic() >= deadline:
+        self._have_decision = False
+        if deadline is not None and perf_counter() >= deadline:
             self._clear_policy()
             return legal_actions[0]
-        return self._choose(observation, legal_actions, rng)
+        if deadline is not None and self._forwards_deadline:
+            action = self._choose(observation, legal_actions, rng, deadline=deadline)
+        else:
+            action = self._choose(observation, legal_actions, rng)
+        self._have_decision = True
+        return action
 
     def last_decision_info(self) -> dict | None:
-        if self._search_bot is None or self._search_bot.last_policy_distribution is None:
+        if self._search_bot is None or not self._have_decision:
             return None
-        return {"policy_distribution": dict(self._search_bot.last_policy_distribution)}
+        read_info = getattr(self._search_bot, "last_decision_info", None)
+        info = dict(read_info() or {}) if read_info is not None else {}
+        if self._search_bot.last_policy_distribution is not None:
+            info["policy_distribution"] = dict(self._search_bot.last_policy_distribution)
+        return info or None
 
     def reset(self, seat: int) -> None:
         self._clear_policy()
 
     def _clear_policy(self) -> None:
+        self._have_decision = False
         if self._search_bot is not None:
             self._search_bot.last_policy_target = None
             self._search_bot.last_policy_distribution = None
@@ -287,9 +340,8 @@ def _model_digest(weights: dict, network: dict | None) -> str:
     return _digest({"weights": weights, "value_network": network})
 
 
-def _search_agent(name: str, requested_spec: str, bot: Any) -> Agent:
+def _search_agent(name: str, requested_spec: str, bot: Any, *, reload: bool = False) -> Agent:
     """Adapt the shared settings of the current and frozen MCTS bots."""
-    network = bot.value_network.to_dict() if bot.value_network is not None else None
     settings = {
         "iterations": bot.iterations,
         "rollout_depth": bot.rollout_depth,
@@ -300,8 +352,7 @@ def _search_agent(name: str, requested_spec: str, bot: Any) -> Agent:
         "root_dirichlet_alpha": bot.root_dirichlet_alpha,
         "root_dirichlet_epsilon": bot.root_dirichlet_epsilon,
         "weights": bot.weights.to_dict(),
-        "use_value_network": network is not None,
-        "value_network_digest": _digest(network) if network is not None else None,
+        "reload": reload,
     }
     options = (
         {key: str(settings[field]) for key, field in _HEURISTIC_OPTIONS.items()}
@@ -309,7 +360,13 @@ def _search_agent(name: str, requested_spec: str, bot: Any) -> Agent:
         else {}
     )
     spec = str(AgentSpec(name, options))
-    digest = _model_digest(settings["weights"], network)
     return _RegisteredAgent(
-        name, requested_spec, spec, settings, bot.choose_action, _model_digest=digest, _search_bot=bot
+        name,
+        requested_spec,
+        spec,
+        settings,
+        bot.choose_action,
+        _search_bot=bot,
+        _forwards_deadline="deadline" in signature(bot.choose_action).parameters,
+        _reload=reload,
     )

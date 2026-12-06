@@ -13,7 +13,6 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from catan_bots.mcts_bot import MCTSBot
 from catan_bots.value_network import (
     DEFAULT_VALUE_NETWORK_PATH,
     FEATURE_NAMES,
@@ -26,10 +25,10 @@ from catan_bots.value_network import (
     save_value_network,
     torch_device_name,
 )
-from catan_engine.actions import IllegalActionError, Phase
-from catan_engine.rules import apply_action, get_legal_actions, is_legal_action
-from catan_engine.scoring import total_vp
-from catan_engine.state import RULES_VERSION, initialize_game
+from catan_engine.actions import Action, Phase
+from catan_engine.state import RULES_VERSION, GameState, initialize_game
+from catan_eval import SearchOptions, create_agent
+from catan_eval.runner import play_game
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 TRAINING_DIR = REPO_ROOT / "data" / "training"
@@ -528,83 +527,36 @@ def collect_game_examples(
     history_opponent_rate: float = 0.0,
 ) -> GameExamples:
     rng = random.Random(seed)
-    state = initialize_game(seed=seed)
     networks: list[ValueNetwork] = [network, network]
     if opponent_pool and rng.random() < history_opponent_rate:
         history_player = rng.randrange(2)
         networks[history_player] = rng.choice(opponent_pool)
+    spec = _search_spec(iterations, rollout_depth, branch_limit)
+    options = SearchOptions(
+        root_temperature=SELFPLAY_ROOT_TEMPERATURE,
+        temperature_turns=SELFPLAY_TEMPERATURE_TURNS,
+        root_dirichlet_alpha=SELFPLAY_DIRICHLET_ALPHA,
+        root_dirichlet_epsilon=SELFPLAY_DIRICHLET_EPSILON,
+    )
     bots = [
-        MCTSBot(
-            iterations=iterations,
-            rollout_depth=rollout_depth,
-            branch_limit=branch_limit,
-            value_network=networks[0],
-            root_temperature=SELFPLAY_ROOT_TEMPERATURE,
-            temperature_turns=SELFPLAY_TEMPERATURE_TURNS,
-            root_dirichlet_alpha=SELFPLAY_DIRICHLET_ALPHA,
-            root_dirichlet_epsilon=SELFPLAY_DIRICHLET_EPSILON,
-        ),
-        MCTSBot(
-            iterations=iterations,
-            rollout_depth=rollout_depth,
-            branch_limit=branch_limit,
-            value_network=networks[1],
-            root_temperature=SELFPLAY_ROOT_TEMPERATURE,
-            temperature_turns=SELFPLAY_TEMPERATURE_TURNS,
-            root_dirichlet_alpha=SELFPLAY_DIRICHLET_ALPHA,
-            root_dirichlet_epsilon=SELFPLAY_DIRICHLET_EPSILON,
-        ),
+        create_agent(spec, value_network=seat_network, search_options=options, pin_value_network=False)
+        for seat_network in networks
     ]
     positions: list[RecordedPosition] = []
-    illegal_actions = 0
-    crashes = 0
-    max_actions = max_turns * 200
-    action_count = 0
 
-    while state.phase != Phase.GAME_OVER and state.turn_number <= max_turns and action_count <= max_actions:
-        legal_actions = get_legal_actions(state)
-        if not legal_actions:
-            break
-        player_id = state.current_player
-        record_features = (
-            extract_state_features(state, player_id)
-            if state.phase in TRAINABLE_PHASES and networks[player_id] is network
-            else None
-        )
-        try:
-            observation = {"player_id": player_id, "phase": state.phase.name, "_state": state}
-            bot = bots[player_id]
-            action = bot.choose_action(observation, legal_actions, rng)
-            policy_target = bot.last_policy_target or action_policy_label(action)
-            policy_distribution = bot.last_policy_distribution
-            if not is_legal_action(state, action):
-                illegal_actions += 1
-                action = rng.choice(legal_actions)
-                policy_target = action_policy_label(action)
-                policy_distribution = None
-            if record_features is not None:
-                positions.append(RecordedPosition(record_features, player_id, policy_target, policy_distribution))
-            state = apply_action(state, action, rng)
-        except Exception as exc:
-            crashes += 1
-            fallback = rng.choice(legal_actions)
-            if record_features is not None:
-                positions.append(RecordedPosition(record_features, player_id, action_policy_label(fallback), None))
-            try:
-                state = apply_action(state, fallback, rng)
-            except IllegalActionError:
-                raise RuntimeError("fallback legal action failed") from exc
-        action_count += 1
+    def record(state: GameState, action: Action, info: dict | None) -> None:
+        seat = state.current_player
+        if state.phase in TRAINABLE_PHASES and networks[seat] is network:
+            features = extract_state_features(state, seat)
+            distribution = info.get("policy_distribution") if info is not None else None
+            target = max(distribution, key=distribution.get) if distribution else action_policy_label(action)
+            positions.append(RecordedPosition(features, seat, target, distribution))
 
-    final_score = [total_vp(state, 0), total_vp(state, 1)]
-    winner = state.winner
-    if state.phase != Phase.GAME_OVER:
-        if final_score[0] > final_score[1]:
-            winner = 0
-        elif final_score[1] > final_score[0]:
-            winner = 1
-        else:
-            winner = None
+    game = play_game(bots, seed=seed, max_turns=max_turns, on_action=record, describe_agents=False)
+    if game.failure is not None:
+        positions.clear()
+    final_score = list(game.final_score)
+    winner = game.winner
 
     total_positions = len(positions)
     examples: list[TrainingExample] = [
@@ -626,9 +578,9 @@ def collect_game_examples(
         policy_distributions=policy_distributions,
         winner=winner,
         final_score=final_score,
-        turn_count=state.turn_number,
-        illegal_actions=illegal_actions,
-        crashes=crashes,
+        turn_count=game.state.turn_number,
+        illegal_actions=game.errors("illegal_action"),
+        crashes=int(game.failure is not None and game.failure.kind != "illegal_action"),
     )
 
 
@@ -894,55 +846,21 @@ def _play_evaluation_game(
     branch_limit: int,
     max_turns: int,
 ) -> dict[str, Any]:
-    rng = random.Random(seed)
-    state = initialize_game(seed=seed)
-    bots = []
-    for player_id in range(2):
-        network = candidate if player_id == candidate_player else current
-        bots.append(
-            MCTSBot(
-                iterations=iterations,
-                rollout_depth=rollout_depth,
-                branch_limit=branch_limit,
-                value_network=network,
-                use_value_network=network is not None,
-            )
-        )
-    illegal_actions = 0
-    crashes = 0
-    max_actions = max_turns * 200
-    action_count = 0
-    while state.phase != Phase.GAME_OVER and state.turn_number <= max_turns and action_count <= max_actions:
-        legal_actions = get_legal_actions(state)
-        if not legal_actions:
-            break
-        player_id = state.current_player
-        try:
-            action = bots[player_id].choose_action({"player_id": player_id, "_state": state}, legal_actions, rng)
-            if not is_legal_action(state, action):
-                illegal_actions += 1
-                action = rng.choice(legal_actions)
-            state = apply_action(state, action, rng)
-        except Exception:
-            crashes += 1
-            state = apply_action(state, rng.choice(legal_actions), rng)
-        action_count += 1
-    final_score = [total_vp(state, 0), total_vp(state, 1)]
-    winner = state.winner
-    if state.phase != Phase.GAME_OVER:
-        if final_score[0] > final_score[1]:
-            winner = 0
-        elif final_score[1] > final_score[0]:
-            winner = 1
-        else:
-            winner = None
+    spec = _search_spec(iterations, rollout_depth, branch_limit)
+    networks = (candidate, current) if candidate_player == 0 else (current, candidate)
+    bots = [create_agent(spec, value_network=network, pin_value_network=False) for network in networks]
+    game = play_game(bots, seed=seed, max_turns=max_turns, describe_agents=False)
     return {
-        "winner": winner,
-        "final_score": final_score,
-        "turn_count": state.turn_number,
-        "illegal_actions": illegal_actions,
-        "crashes": crashes,
+        "winner": game.winner,
+        "final_score": list(game.final_score),
+        "turn_count": game.state.turn_number,
+        "illegal_actions": game.errors("illegal_action"),
+        "crashes": int(game.failure is not None and game.failure.kind != "illegal_action"),
     }
+
+
+def _search_spec(iterations: int, rollout_depth: int, branch_limit: int) -> str:
+    return f"heuristic:it={max(1, iterations)},d={max(1, rollout_depth)},b={max(1, branch_limit)}"
 
 
 def _target_for_position(
