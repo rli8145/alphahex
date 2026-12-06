@@ -833,6 +833,8 @@ def _phase_action_score(state: GameState, player_id: int, action: Action) -> flo
         return _setup_road_score(state, player_id, int(action.payload["edge_id"]))
     if state.phase == Phase.MOVE_ROBBER and action.action_type == ActionType.MOVE_ROBBER:
         return _robber_score(state, player_id, int(action.payload["hex_id"]))
+    if state.phase == Phase.DISCARD and action.action_type == ActionType.DISCARD:
+        return -float(_discard_cost(action))
     return 0.0
 
 
@@ -920,8 +922,13 @@ def _candidate_actions(
             reverse=True,
         )[:branch_limit]
 
+    if state.phase == Phase.DISCARD:
+        # Rank by the same cheap rule the bot uses to discard (no successor previews), so
+        # the kept discards include the one the discarder would actually choose. The sort
+        # is stable, so the first candidate is exactly _least_valuable_discard's pick.
+        return sorted(legal_actions, key=_discard_cost)[:branch_limit]
     if state.phase != Phase.MAIN:
-        # DISCARD / ROLL / STEAL keep the old cheap path: no successor previews.
+        # ROLL / STEAL keep the old cheap path: no successor previews.
         return legal_actions[:branch_limit]
     return [
         item.action
@@ -1786,9 +1793,13 @@ def _expected_steal_value(state: GameState, player_id: int, target_player: int) 
     return 1.0 + expected_resource + min(hand_size, 8) * 0.05
 
 
+_DISCARD_RESOURCE_COST = {"LUMBER": 0, "BRICK": 1, "WOOL": 2, "GRAIN": 3, "ORE": 4}
+
+
+def _discard_cost(action: Action) -> int:
+    """How much a discard gives up under the cheap discard rule (lower is better)."""
+    return sum(_DISCARD_RESOURCE_COST[resource] * count for resource, count in action.payload["resources"].items())
+
+
 def _least_valuable_discard(legal_actions: list[Action]) -> Action:
-    values = {"LUMBER": 0, "BRICK": 1, "WOOL": 2, "GRAIN": 3, "ORE": 4}
-    return min(
-        legal_actions,
-        key=lambda action: sum(values[resource] * count for resource, count in action.payload["resources"].items()),
-    )
+    return min(legal_actions, key=_discard_cost)

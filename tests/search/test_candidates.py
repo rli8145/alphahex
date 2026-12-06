@@ -305,7 +305,8 @@ def test_discard_candidates_build_no_successors(applied_actions) -> None:
     legal = get_legal_actions(state)
     assert len(legal) > 100
     candidates = _candidate_actions(state, 0, legal, 6, DEFAULT_WEIGHTS, None, random.Random(0))
-    assert candidates == legal[:6]
+    # Ranked by the cheap discard rule, still without building any successor.
+    assert candidates == sorted(legal, key=mcts_bot._discard_cost)[:6]
     assert applied_actions == []
 
 

@@ -108,8 +108,17 @@ def test_search_tree_has_the_opponent_take_the_contested_spot() -> None:
             if not any(_settle(a, CONTESTED_NODE) for a in get_legal_actions(node_state)):
                 continue
             opponent_nodes += 1
-            best = max(node.children, key=lambda child: child.visits)
-            assert _settle(best.action, CONTESTED_NODE), best.action
+            # The opponent ranks the block first, so it is the first reply expanded...
+            assert _settle(node.children[0].action, CONTESTED_NODE), node.children[0].action
+            # ...and the search sees it as better for the opponent (lower root-relative Q)
+            # than every road or dev-card reply.
+            block_q = node.children[0].q()
+            others = [
+                child.q()
+                for child in node.children
+                if child.action.action_type in {ActionType.BUILD_ROAD, ActionType.BUY_DEV_CARD}
+            ]
+            assert others and block_q < min(others), (block_q, others)
     assert opponent_nodes > 0
 
 
@@ -189,3 +198,24 @@ def test_snake_setup_candidates_are_ranked_for_each_chooser() -> None:
             assert _setup_settlement_score(node.state, node.chooser, int(action.payload["node_id"])) >= cutoff - 1e-9
         checked[node.chooser] += 1
     assert checked[1] > 0, "tree should reach player 1's consecutive second settlement"
+
+
+def test_out_of_turn_discard_node_keeps_the_discarders_choice() -> None:
+    from catan_bots.mcts_bot import _least_valuable_discard
+
+    # Player 1 rolls a 7 while player 0 holds 15 cards: player 0 discards out of turn.
+    state = contested_spot_state(to_move=1)
+    state.phase = Phase.ROLL
+    _give(state, 0, lumber=3, brick=3, wool=3, grain=3, ore=3)
+    state = apply_action(state, Action(ActionType.ROLL_DICE, 1), outcome=RollOutcome(7))
+    assert state.phase == Phase.DISCARD and state.turn_owner() == 1
+    legal = get_legal_actions(state)
+    assert len(legal) > 100 and all(a.player_id == 0 for a in legal)
+    choice = _least_valuable_discard(legal)
+    assert choice not in legal[:6], "engine order alone would drop the discarder's choice"
+    # Expansion inside player 1's search (root = 1): the discard node ranks for player 0.
+    candidates = _candidates_with_priors(state, 1, legal, 6, DEFAULT_WEIGHTS, None, random.Random(0))
+    assert candidates[0][0] == choice
+    assert len(candidates) == 6 and all(a.player_id == 0 for a, _prior in candidates)
+    priors = [prior for _action, prior in candidates]
+    assert priors[0] == max(priors) and priors[0] > priors[-1]
