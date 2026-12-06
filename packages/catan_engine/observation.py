@@ -15,14 +15,17 @@ dice expose only the last three seven rollers, which are enough for its law.
 from __future__ import annotations
 
 from collections import Counter
+from copy import deepcopy
+from random import Random
 from types import UnionType
 from typing import TypedDict, cast, get_args, get_origin, get_type_hints, is_typeddict
 
 from catan_engine.actions import ActionType, Phase
-from catan_engine.dev_cards import DevCard, default_dev_card_deck, dev_cards_to_json, empty_dev_card_dict
-from catan_engine.resources import resource_dict_to_json
+from catan_engine.board import Board
+from catan_engine.dev_cards import DevCard, default_dev_card_deck, dev_cards_to_json, normalize_dev_cards
+from catan_engine.resources import resource_dict_from_json, resource_dict_to_json
 from catan_engine.scoring import total_vp, visible_vp
-from catan_engine.state import RULES_VERSION, GameState
+from catan_engine.state import RULES_VERSION, GameConfig, GameState, PlayerState
 
 OBSERVATION_VERSION = 3
 
@@ -186,7 +189,7 @@ _PUBLIC_DEV_PLAYS = {
 
 
 def _played_dev_cards(state: GameState) -> list[dict[DevCard, int]]:
-    played = [empty_dev_card_dict() for _ in state.players]
+    played = [normalize_dev_cards(player.played_dev_cards_before_log) for player in state.players]
     for counts, player in zip(played, state.players, strict=True):
         counts[DevCard.KNIGHT] = player.played_knights
     for entry in state.action_log:
@@ -194,6 +197,16 @@ def _played_dev_cards(state: GameState) -> list[dict[DevCard, int]]:
         if card is not None:
             played[entry["player_id"]][card] += 1
     return played
+
+
+def _unseen_dev_cards(
+    own_old: dict[DevCard, int], own_new: dict[DevCard, int], played: list[dict[DevCard, int]],
+) -> dict[DevCard, int]:
+    return {
+        card: _STARTING_DEV_COUNTS[card] - own_old[card] - own_new[card]
+        - sum(public_plays[card] for public_plays in played)
+        for card in DevCard
+    }
 
 
 def create_observation(state: GameState, player_id: int) -> Observation:
@@ -225,11 +238,7 @@ def create_observation(state: GameState, player_id: int) -> Observation:
             "dev_card_count": old_count + new_count,
             "visible_vp": visible_vp(state, seat),
         })
-    unseen = {
-        card: _STARTING_DEV_COUNTS[card] - player.dev_cards[card] - player.new_dev_cards[card]
-        - sum(public_plays[card] for public_plays in played)
-        for card in DevCard
-    }
+    unseen = _unseen_dev_cards(player.dev_cards, player.new_dev_cards, played)
     own_public, opponent_public = public_players[player_id], public_players[opponent_id]
     return {
         "observation_version": OBSERVATION_VERSION,
@@ -274,3 +283,129 @@ def create_observation(state: GameState, player_id: int) -> Observation:
         "largest_army_owner": state.largest_army_owner,
         "winner": state.winner,
     }
+
+
+_JSON_TYPES = {"object": dict, "array": list, "integer": int, "string": str, "boolean": bool}
+
+
+def _validate_wire_value(value: object, schema: dict, path: str) -> None:
+    # The only unions in the wire types are a value or null.
+    if "anyOf" in schema:
+        if value is None:
+            return
+        schema = next(option for option in schema["anyOf"] if option["type"] != "null")
+    kind = schema["type"]
+    if type(value) is not _JSON_TYPES[kind]:
+        raise ValueError(f"{path} must be a JSON {kind}")
+    if "const" in schema and value != schema["const"]:
+        raise ValueError(f"unsupported {path}: {value!r}")
+    if "enum" in schema and value not in schema["enum"]:
+        raise ValueError(f"invalid {path}: {value!r}")
+    if isinstance(value, dict):
+        if "properties" in schema:
+            properties = schema["properties"]
+            if value.keys() != properties.keys():
+                raise ValueError(f"{path} has missing or unexpected fields")
+            for name, item in value.items():
+                _validate_wire_value(item, properties[name], f"{path}.{name}")
+        else:
+            for name, item in value.items():
+                if type(name) is not str:
+                    raise ValueError(f"{path} must have string keys")
+                _validate_wire_value(item, schema["additionalProperties"], f"{path}.{name}")
+    elif isinstance(value, list):
+        for index, item in enumerate(value):
+            _validate_wire_value(item, schema["items"], f"{path}[{index}]")
+
+
+def _validate_seats(observation: Observation) -> None:
+    if type(observation["player_id"]) is not int or observation["player_id"] not in (0, 1):
+        raise ValueError("observation.player_id must be a valid seat")
+    if [player["player_id"] for player in observation["public_players"]] != [0, 1]:
+        raise ValueError("observation.public_players must list seats 0 and 1 in order")
+
+
+def observation_from_dict(data: dict) -> Observation:
+    """Read a detached observation using the current schema and rules version."""
+    _validate_wire_value(data, OBSERVATION_SCHEMA, "observation")
+    observation = cast(Observation, deepcopy(data))
+    _validate_seats(observation)
+    return observation
+
+
+def observation_to_dict(observation: Observation) -> dict:
+    """Return an independently owned JSON object containing only schema fields."""
+    return cast(dict, observation_from_dict(cast(dict, observation)))
+
+
+def determinize(observation: Observation, rng: Random) -> GameState:
+    """Sample one consistent hidden world from a current seat observation.
+
+    Shuffle the known unseen multiset once, then assign opponent old cards,
+    opponent new cards, and the remaining deck in order. The supplied RNG owns
+    all sampling. The result starts a fresh simulated chance schedule and log.
+    """
+    if observation["observation_version"] != OBSERVATION_VERSION or observation["rules_version"] != RULES_VERSION:
+        raise ValueError("determinization requires the current observation and rules versions")
+    _validate_seats(observation)
+    seat = observation["player_id"]
+    opponent = observation["public_players"][1 - seat]
+    old_count = opponent["old_dev_card_count"]
+    new_count = opponent["new_dev_card_count"]
+    own_old = normalize_dev_cards(observation["own_dev_cards"])
+    own_new = normalize_dev_cards(observation["own_new_dev_cards"])
+    played = [normalize_dev_cards(player["played_dev_cards"]) for player in observation["public_players"]]
+    unseen = _unseen_dev_cards(own_old, own_new, played)
+    deck_count = observation["dev_cards_remaining"]
+    if (
+        any(count < 0 for count in (*own_old.values(), *own_new.values(), *unseen.values()))
+        or any(count < 0 for counts in played for count in counts.values())
+        or min(old_count, new_count, deck_count) < 0
+        or sum(unseen.values()) != old_count + new_count + deck_count
+        or dev_cards_to_json(unseen) != observation["unseen_dev_card_pool"]
+    ):
+        raise ValueError("observation has inconsistent development-card counts")
+
+    pool = [card for card in DevCard for _ in range(unseen[card])]
+    rng.shuffle(pool)
+    opponent_old = dict(Counter(pool[:old_count]))
+    opponent_new = dict(Counter(pool[old_count:old_count + new_count]))
+    players = [
+        PlayerState(
+            resources=resource_dict_from_json(public["resources"]),
+            dev_cards=own_old if player_id == seat else opponent_old,
+            new_dev_cards=own_new if player_id == seat else opponent_new,
+            played_dev_card_this_turn=public["played_dev_card_this_turn"],
+            settlements=set(public["settlements"]),
+            cities=set(public["cities"]),
+            roads=set(public["roads"]),
+            played_knights=public["played_knights"],
+            roads_remaining=public["roads_remaining"],
+            settlements_remaining=public["settlements_remaining"],
+            cities_remaining=public["cities_remaining"],
+            played_dev_cards_before_log=played[player_id],
+        )
+        for player_id, public in enumerate(observation["public_players"])
+    ]
+    return GameState(
+        board=Board.from_dict(observation["board"]),
+        config=GameConfig.from_dict(observation["config"]),
+        players=players,
+        current_player=observation["current_player"],
+        phase=Phase[observation["phase"]],
+        turn_number=observation["turn_number"],
+        setup_step=observation["setup_step"],
+        dice_roll=observation["dice_roll"],
+        pending_discards={requirement["seat"] for requirement in observation["pending_discards"]},
+        pending_robber_player=observation["pending_robber_player"],
+        legal_steal_targets=list(observation["legal_steal_targets"]),
+        longest_road_owner=observation["longest_road_owner"],
+        largest_army_owner=observation["largest_army_owner"],
+        winner=observation["winner"],
+        dev_card_deck=pool[old_count + new_count:],
+        action_log=[],
+        rng_seed=0,
+        pending_setup_node=observation["pending_setup_node"],
+        pending_road_building=observation["pending_road_building"],
+        seven_roll_history=list(observation["seven_roll_history"]),
+    )

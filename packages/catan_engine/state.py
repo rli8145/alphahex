@@ -101,6 +101,9 @@ class PlayerState:
     roads_remaining: int = 15
     settlements_remaining: int = 5
     cities_remaining: int = 4
+    # Observed public plays from before a synthetic world's local action log.
+    # Knights already have a lifetime counter in played_knights.
+    played_dev_cards_before_log: dict[DevCard, int] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         self.resources = normalize_resources(self.resources)
@@ -109,6 +112,13 @@ class PlayerState:
         self.settlements = set(self.settlements)
         self.cities = set(self.cities)
         self.roads = set(self.roads)
+        if self.played_dev_cards_before_log:
+            played = normalize_dev_cards(self.played_dev_cards_before_log)
+            if any(count < 0 for count in played.values()):
+                raise ValueError("public dev-card play counts must be nonnegative")
+            self.played_dev_cards_before_log = {
+                card: count for card, count in played.items() if count and card != DevCard.KNIGHT
+            }
 
     def has_resources(self, cost: dict[Resource, int]) -> bool:
         return all(self.resources.get(resource, 0) >= amount for resource, amount in cost.items())
@@ -139,6 +149,7 @@ class PlayerState:
             roads_remaining=self.roads_remaining,
             settlements_remaining=self.settlements_remaining,
             cities_remaining=self.cities_remaining,
+            played_dev_cards_before_log=dict(self.played_dev_cards_before_log),
         )
 
     def add_dev_card(self, card: DevCard, *, new: bool) -> None:
@@ -154,7 +165,7 @@ class PlayerState:
         return self.dev_cards[DevCard.VICTORY_POINT] + self.new_dev_cards[DevCard.VICTORY_POINT]
 
     def to_dict(self) -> dict:
-        return {
+        data = {
             "resources": resource_dict_to_json(self.resources),
             "dev_cards": dev_cards_to_json(self.dev_cards),
             "new_dev_cards": dev_cards_to_json(self.new_dev_cards),
@@ -167,6 +178,9 @@ class PlayerState:
             "settlements_remaining": self.settlements_remaining,
             "cities_remaining": self.cities_remaining,
         }
+        if self.played_dev_cards_before_log:
+            data["played_dev_cards_before_log"] = dev_cards_to_json(self.played_dev_cards_before_log)
+        return data
 
     @classmethod
     def from_dict(cls, data: dict) -> PlayerState:
@@ -182,6 +196,7 @@ class PlayerState:
             roads_remaining=int(data.get("roads_remaining", 15)),
             settlements_remaining=int(data.get("settlements_remaining", 5)),
             cities_remaining=int(data.get("cities_remaining", 4)),
+            played_dev_cards_before_log=data.get("played_dev_cards_before_log", {}),
         )
 
 
