@@ -2,14 +2,12 @@ from __future__ import annotations
 
 import argparse
 import json
-import random
 from typing import Any
 
-from catan_engine.actions import IllegalActionError, Phase
 from catan_engine.replay import save_replay
-from catan_engine.rules import apply_action, get_legal_actions, is_legal_action
 from catan_engine.scoring import total_vp
-from catan_engine.state import GameConfig, initialize_game
+from catan_engine.state import GameConfig
+from catan_eval.runner import play_game
 
 
 def run_game(
@@ -20,60 +18,27 @@ def run_game(
     max_turns: int = 1000,
     save_replay_file: bool = True,
 ) -> dict:
-    rng = random.Random(seed)
-    state = initialize_game(config=config, seed=seed)
-    bots = [bot_a, bot_b]
-    for seat, bot in enumerate(bots):
-        reset = getattr(bot, "reset", None)
-        if reset is not None:
-            reset(seat)
-    illegal_action_count = 0
-    crash_count = 0
-    max_actions = max_turns * 200
-    action_count = 0
-
-    while state.phase != Phase.GAME_OVER and state.turn_number <= max_turns and action_count <= max_actions:
-        legal_actions = get_legal_actions(state)
-        if not legal_actions:
-            break
-        player_id = state.current_player
-        try:
-            observation = {"player_id": player_id, "phase": state.phase.name, "_state": state}
-            action = bots[player_id].choose_action(observation, legal_actions, rng)
-            if not is_legal_action(state, action):
-                illegal_action_count += 1
-                action = rng.choice(legal_actions)
-            state = apply_action(state, action, rng)
-        except Exception as exc:
-            crash_count += 1
-            fallback = rng.choice(legal_actions)
-            try:
-                state = apply_action(state, fallback, rng)
-            except IllegalActionError:
-                raise RuntimeError("fallback legal action failed") from exc
-        action_count += 1
-
-    final_vp = [total_vp(state, 0), total_vp(state, 1)]
-    if state.phase != Phase.GAME_OVER:
-        if final_vp[0] > final_vp[1]:
-            state.winner = 0
-        elif final_vp[1] > final_vp[0]:
-            state.winner = 1
-        else:
-            state.winner = None
-        state.phase = Phase.GAME_OVER
-
+    game = play_game(
+        (bot_a, bot_b), seed=seed, config=config, max_turns=max_turns,
+        starting_player=config.starting_player if config is not None else None,
+    )
+    state = game.state
     result = {
         "seed": seed,
         "config": state.config.to_dict(),
-        "winner": state.winner,
-        "final_score": final_vp,
+        "winner": game.winner,
+        "final_score": list(game.final_score),
         "turn_count": state.turn_number,
         "action_log": state.action_log,
         "final_state_summary": _final_state_summary(state),
-        "illegal_action_count": illegal_action_count,
-        "crash_count": crash_count,
+        "stop_reason": game.stop_reason.value,
+        "truncated": game.truncated,
+        "illegal_action_count": game.errors("illegal_action"),
+        "crash_count": game.errors("agent_crash") + game.errors("transition_error"),
+        "empty_legal_set_count": game.errors("empty_legal_set"),
     }
+    # The existing API serves these simulator summaries. Full private replay
+    # archives are opt-in through the runner and use the arena's own directory.
     result["replay_path"] = save_replay(result) if save_replay_file else None
     return result
 
@@ -84,30 +49,39 @@ def run_many_games(bot_a, bot_b, n: int, seed: int = 0, save_replays: bool = Tru
     total_vp = [0, 0]
     illegal_action_count = 0
     crash_count = 0
+    failed_games = 0
+    truncated_games = 0
     replay_paths: list[str] = []
     results: list[dict[str, Any]] = []
 
     for index in range(n):
         result = run_game(bot_a, bot_b, seed=seed + index, save_replay_file=save_replays)
         winner = result["winner"]
-        if winner in (0, 1):
+        truncated_games += result["truncated"]
+        if result["stop_reason"] == "error":
+            failed_games += 1
+        elif winner in (0, 1):
             wins[winner] += 1
         else:
             wins["draw"] += 1
-        total_turns += result["turn_count"]
-        total_vp[0] += result["final_score"][0]
-        total_vp[1] += result["final_score"][1]
+        if result["stop_reason"] != "error":
+            total_turns += result["turn_count"]
+            total_vp[0] += result["final_score"][0]
+            total_vp[1] += result["final_score"][1]
         illegal_action_count += result["illegal_action_count"]
         crash_count += result["crash_count"]
         if result["replay_path"] is not None:
             replay_paths.append(result["replay_path"])
         results.append(result)
 
+    valid_games = n - failed_games
     return {
         "games_played": n,
+        "failed_games": failed_games,
+        "truncated_games": truncated_games,
         "wins_by_player": {"0": wins[0], "1": wins[1], "draw": wins["draw"]},
-        "average_turns": total_turns / n if n else 0.0,
-        "average_final_vp": [total_vp[0] / n if n else 0.0, total_vp[1] / n if n else 0.0],
+        "average_turns": total_turns / valid_games if valid_games else 0.0,
+        "average_final_vp": [vp / valid_games if valid_games else 0.0 for vp in total_vp],
         "illegal_action_count": illegal_action_count,
         "crash_count": crash_count,
         "replay_path": replay_paths[-1] if replay_paths else None,

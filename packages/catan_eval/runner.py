@@ -1,0 +1,237 @@
+"""Strict two-seat matches with independent environment and agent randomness."""
+
+from __future__ import annotations
+
+import math
+import random
+from collections.abc import Callable, Sequence
+from copy import deepcopy
+from dataclasses import dataclass, replace
+from time import perf_counter
+from typing import Literal
+
+from catan_engine.actions import Action, IllegalActionError, Phase
+from catan_engine.chance import SeededChance, derive_seed
+from catan_engine.observation import create_observation
+from catan_engine.replay import FailureKind, Replay, ReplayFailure, ReplayRecorder, StopReason
+from catan_engine.rules import apply_action, get_legal_actions
+from catan_engine.scoring import total_vp
+from catan_engine.state import GameConfig, GameState, initialize_game
+from catan_eval.agents import Agent, AgentIdentity, create_agent
+
+# The engine observation is currently unversioned, pending T2.3.
+OBSERVATION_VERSION: int | None = None
+RUNNER_TELEMETRY_VERSION = 1
+
+
+@dataclass(frozen=True)
+class Decision:
+    seat: int
+    phase: Phase
+    latency_s: float
+    deadline_fallback: bool = False
+
+
+@dataclass(frozen=True)
+class GameFailure:
+    kind: Literal["agent_crash", "illegal_action", "empty_legal_set", "transition_error"]
+    seat: int
+    phase: Phase
+    message: str
+
+
+@dataclass(frozen=True)
+class GameResult:
+    seed: int
+    state: GameState
+    stop_reason: StopReason
+    final_score: tuple[int, int]
+    agents: tuple[AgentIdentity | None, AgentIdentity | None]
+    decisions: tuple[Decision, ...] = ()
+    failure: GameFailure | None = None
+    replay: Replay | None = None
+
+    @property
+    def winner(self) -> int | None:
+        return self.state.winner if self.stop_reason == StopReason.FINISHED else None
+
+    @property
+    def truncated(self) -> bool:
+        return self.stop_reason in (StopReason.TURN_CAP, StopReason.ACTION_CAP)
+
+    def errors(self, kind: str) -> int:
+        return int(self.failure is not None and self.failure.kind == kind)
+
+
+ActionObserver = Callable[[GameState, Action, dict | None], None]
+
+
+def play_game(
+    seats: Sequence[str | Agent],
+    *,
+    seed: int,
+    config: GameConfig | None = None,
+    starting_player: int | None = None,
+    max_turns: int = 1000,
+    max_actions: int | None = None,
+    record_replay: bool = False,
+    deadline_s: float | None = None,
+    on_action: ActionObserver | None = None,
+    describe_agents: bool = True,
+) -> GameResult:
+    """Play a match. deadline_s is a per-decision budget in seconds.
+
+    Stop at the first failure and preserve the last valid engine state. A
+    cap is a draw. on_action receives the read-only pre-move state, accepted
+    action and optional agent telemetry after each successful transition.
+
+    initialize_game currently takes one seed for the board, shuffled deck and
+    default starting seat. All three use the derived board seed unless the
+    caller explicitly supplies starting_player. The board seed is a 256-bit
+    integer. JavaScript consumers should preserve its decimal representation
+    losslessly rather than round-tripping it through Number. SeededChance takes
+    the root seed and derives independent streams by event kind and ordinal.
+    Trainers may omit identity generation when they do not record a replay.
+    """
+    if len(seats) != 2:
+        raise ValueError("exactly two seats are required")
+    if max_turns < 0 or (max_actions is not None and max_actions < 0):
+        raise ValueError("game caps must be nonnegative")
+    if deadline_s is not None and (not math.isfinite(deadline_s) or deadline_s < 0):
+        raise ValueError("deadline_s must be finite and nonnegative")
+    action_cap = max_actions if max_actions is not None else max_turns * 200
+    board_seed = derive_seed(seed, "board")
+    state = initialize_game(seed=board_seed)
+    if starting_player is None:
+        starting_player = state.config.starting_player
+    if starting_player not in (0, 1):
+        raise ValueError("starting_player must be 0 or 1")
+    state.config = replace(config or state.config, starting_player=starting_player)
+    state.current_player = starting_player
+    bots = tuple(create_agent(seat) if isinstance(seat, str) else seat for seat in seats)
+    chance = SeededChance(seed)
+    rngs = [random.Random(derive_seed(seed, f"agent/{seat}")) for seat in range(2)]
+    identities: list[AgentIdentity | None] = [None, None]
+    decisions: list[Decision] = []
+    failure = None
+
+    for seat, bot in enumerate(bots):
+        try:
+            if (describe_agents or record_replay) and (describe := getattr(bot, "describe", None)) is not None:
+                identities[seat] = describe()
+            if (reset := getattr(bot, "reset", None)) is not None:
+                reset(seat)
+        except Exception as exc:
+            failure = GameFailure("agent_crash", seat, state.phase, f"{type(exc).__name__}: {exc}")
+            break
+
+    agent_identities = (identities[0], identities[1])
+    recorder = (
+        ReplayRecorder(state, seed=seed, agents=agent_identities, observation_version=OBSERVATION_VERSION)
+        if record_replay else None
+    )
+    action_count = 0
+    while failure is None:
+        if state.phase == Phase.GAME_OVER:
+            stop_reason = StopReason.FINISHED
+            break
+        if state.turn_number > max_turns:
+            stop_reason = StopReason.TURN_CAP
+            break
+        if action_count >= action_cap:
+            stop_reason = StopReason.ACTION_CAP
+            break
+
+        # The compatibility state is private to this decision. Verify it after
+        # the agent returns so even nested mutation leaves the engine untouched.
+        agent_state = deepcopy(state)
+        started = perf_counter()
+        seat, phase = state.current_player, state.phase
+        legal = get_legal_actions(state)
+        if not legal:
+            failure = GameFailure("empty_legal_set", seat, phase, "nonterminal state has no legal actions")
+            break
+        observation = create_observation(state, seat)
+        observation["_state"] = agent_state
+        bot = bots[seat]
+        deadline = started + deadline_s if deadline_s is not None else None
+        asked = deadline is None or perf_counter() < deadline
+        try:
+            if not asked:
+                action = legal[0]
+            elif deadline is None:
+                action = bot.choose_action(observation, legal.copy(), rngs[seat])
+            else:
+                action = bot.choose_action(observation, legal.copy(), rngs[seat], deadline=deadline)
+        except Exception as exc:
+            decisions.append(Decision(seat, phase, perf_counter() - started))
+            failure = GameFailure("agent_crash", seat, phase, f"{type(exc).__name__}: {exc}")
+            break
+
+        ended = perf_counter()
+        if agent_state != state:
+            decisions.append(Decision(seat, phase, ended - started))
+            failure = GameFailure("agent_crash", seat, phase, "agent mutated its observation state")
+            break
+        if not isinstance(action, Action) or action not in legal:
+            decisions.append(Decision(seat, phase, ended - started))
+            failure = GameFailure("illegal_action", seat, phase, f"agent returned {action!r}")
+            break
+        expired = deadline is not None and ended >= deadline
+        decisions.append(Decision(seat, phase, ended - started, deadline_fallback=expired))
+        if expired:
+            action = legal[0]
+
+        info = None
+        if asked and (recorder is not None or (on_action is not None and not expired)):
+            try:
+                if (read_info := getattr(bot, "last_decision_info", None)) is not None:
+                    info = read_info()
+            except Exception as exc:
+                failure = GameFailure("agent_crash", seat, phase, f"{type(exc).__name__}: {exc}")
+                break
+
+        try:
+            successor = apply_action(state, action, chance=chance)
+        except IllegalActionError as exc:
+            failure = GameFailure("illegal_action", seat, phase, str(exc))
+            break
+        except Exception as exc:
+            failure = GameFailure("transition_error", seat, phase, f"{type(exc).__name__}: {exc}")
+            break
+        if recorder is not None:
+            recorder.record(successor, telemetry={
+                "version": RUNNER_TELEMETRY_VERSION,
+                "phase": phase.name,
+                "latency_ms": decisions[-1].latency_s * 1000.0,
+                "fallback": expired,
+                "agent": info,
+            })
+        if on_action is not None:
+            on_action(state, action, None if expired else info)
+        state = successor
+        action_count += 1
+
+    replay_failure = None
+    if failure is not None:
+        stop_reason = StopReason.ERROR
+        replay_failure = _replay_failure(failure)
+    return GameResult(
+        seed, state, stop_reason, (total_vp(state, 0), total_vp(state, 1)), agent_identities,
+        tuple(decisions), failure,
+        recorder.finish(stop_reason, failure=replay_failure) if recorder is not None else None,
+    )
+
+
+_REPLAY_FAILURE_KINDS = {
+    "agent_crash": FailureKind.CRASH,
+    "illegal_action": FailureKind.ILLEGAL_MOVE,
+    "empty_legal_set": FailureKind.EMPTY_LEGAL,
+    "transition_error": FailureKind.CRASH,
+}
+
+
+def _replay_failure(failure: GameFailure) -> ReplayFailure:
+    """Map a runner failure onto the replay contract's failure record."""
+    kind = _REPLAY_FAILURE_KINDS.get(failure.kind, FailureKind.CRASH)
+    return ReplayFailure(failure.seat, kind, f"{failure.kind}: {failure.message}")

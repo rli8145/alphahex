@@ -315,13 +315,15 @@ def test_missing_chance_fails_only_for_resolved_events():
     assert seen == {ActionType.ROLL_DICE, ActionType.STEAL_RESOURCE, ActionType.PLAY_KNIGHT, ActionType.BUY_DEV_CARD}
 
 
-def test_v2_snapshot_derives_chance_counters_from_action_log():
+def test_finished_v2_snapshot_derives_chance_counters_from_action_log():
     state = initialize_game(GameConfig(starting_player=0))
     state.phase = Phase.ROLL
     decision = Action(ActionType.ROLL_DICE, 0)
     chance = ScriptedChance({(ChanceKind.ROLL, 0): RollOutcome(8)})
     data = apply_action(state, decision, chance=chance).to_dict()
     data["rules_version"] = 2
+    data["phase"] = Phase.GAME_OVER.name
+    data["winner"] = 0
     del data["chance_counters"]
     data["action_log"] = [
         Action(ActionType.ROLL_DICE, 0, {"roll": 8}).to_dict(),
@@ -333,7 +335,7 @@ def test_v2_snapshot_derives_chance_counters_from_action_log():
     restored = GameState.from_dict(data)
     assert restored.chance_counters == ChanceCounters(roll=1, steal=2, draw=1)
     assert restored.dice_roll == 8
-    assert restored.to_dict()["rules_version"] == RULES_VERSION == 3
+    assert restored.to_dict()["rules_version"] == RULES_VERSION
 
 
 @pytest.mark.parametrize("counters", [None, {}, {"roll": 0, "steal": 0, "draw": 0, "extra": 0},

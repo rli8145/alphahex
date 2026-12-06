@@ -6,7 +6,7 @@ import pytest
 from catan_engine import replay as replay_module
 from catan_engine.actions import ActionType, Phase
 from catan_engine.chance import DrawOutcome, RollOutcome, SeededChance, StealOutcome, derive_seed
-from catan_engine.replay import Replay, ReplayRecorder, StopReason, decode_replay, load_replay, reconstruct, save_replay
+from catan_engine.replay import Replay, ReplayRecorder, StopReason, decode_replay, load_replay, player_view, reconstruct, save_replay
 from catan_engine.rules import apply_action, get_legal_actions
 from catan_engine.scoring import total_vp
 from catan_engine.state import GameConfig, initialize_game
@@ -64,6 +64,25 @@ def test_reconstruct_complete_seeded_game(seed, tmp_path, monkeypatch):
     assert archive.result.stop_reason == StopReason.FINISHED
     assert archive.result.winner == final.winner
     assert final.winner in (0, 1) and total_vp(final, final.winner) >= config.target_vp
+
+    draws = [
+        (event.ply, event.actor, outcome.card.name)
+        for event in archive.events for outcome in event.outcomes if isinstance(outcome, DrawOutcome)
+    ]
+    for seat in (0, 1):
+        view = player_view(archive, seat)
+        initial_view = view["header"]["initial_state"]
+        assert {"dev_card_deck", "rng_seed"}.isdisjoint(initial_view)
+        assert {"dev_cards", "new_dev_cards"}.isdisjoint(initial_view["public_players"][1 - seat])
+        for ply, actor, card_name in draws:
+            expected = {"kind": "draw", "card": card_name} if actor == seat else {"kind": "draw"}
+            assert view["events"][ply - 1]["outcomes"] == [expected]
+
+    def forbidden_seeded_chance(*args, **kwargs):
+        pytest.fail("reconstruction must use recorded outcomes")
+
+    for method in ("__init__", "roll", "steal", "draw"):
+        monkeypatch.setattr(SeededChance, method, forbidden_seeded_chance)
     # Reconstruction receives only the persisted archive and never calls the agents.
     for ply, (rebuilt, original) in enumerate(zip(reconstruct(archive), states, strict=True)):
         assert rebuilt.to_dict() == original.to_dict(), f"seed {seed} diverged at ply {ply}"

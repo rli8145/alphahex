@@ -7,16 +7,24 @@ from catan_engine.actions import ActionType, Phase
 from catan_engine.board import Board, create_standard_board
 from catan_engine.chance import ChanceCounters
 from catan_engine.dev_cards import DevCard, dev_cards_to_json, normalize_dev_cards, shuffled_dev_card_deck
-from catan_engine.resources import Resource, normalize_resources, resource_dict_from_json, resource_dict_to_json
+from catan_engine.resources import (
+    ALL_RESOURCES,
+    BANK_CARDS_PER_RESOURCE,
+    Resource,
+    normalize_resources,
+    resource_dict_from_json,
+    resource_dict_to_json,
+)
 
 # Version of the rules and chance schedule used by a persisted state.
 #   1: pre-T0.4/T0.5/T0.9. Longest Road could pass through a blocker after a loop and was
 #      never cleared below five; wins were checked for the chooser, not the turn owner.
 #   2: corrected Longest Road traversal and award rules, turn-owner win checks.
 #   3: independently seeded chance events with per-kind ordinals and resolved outcomes.
+#   4: 19-card bank, aggregate shortages, and stock limits on trades and development cards.
 # Serialized states without the key are treated as version 1. Their completed results
-# can be read for summaries. Active games predating version 2 and newer versions are rejected.
-RULES_VERSION = 3
+# can be read for summaries. Active games require the current rules version.
+RULES_VERSION = 4
 LEGACY_RULES_VERSION = 1
 
 
@@ -54,6 +62,7 @@ class GameConfig:
     friendly_robber: bool = True
     balanced_dice: bool = False
     starting_player: int = 0
+    year_of_plenty_single_on_shortage: bool = False
 
     def to_dict(self) -> dict:
         return {
@@ -62,6 +71,7 @@ class GameConfig:
             "friendly_robber": self.friendly_robber,
             "balanced_dice": self.balanced_dice,
             "starting_player": self.starting_player,
+            "year_of_plenty_single_on_shortage": self.year_of_plenty_single_on_shortage,
         }
 
     @classmethod
@@ -74,6 +84,7 @@ class GameConfig:
             friendly_robber=bool(data.get("friendly_robber", True)),
             balanced_dice=bool(data.get("balanced_dice", False)),
             starting_player=int(data.get("starting_player", 0)),
+            year_of_plenty_single_on_shortage=bool(data.get("year_of_plenty_single_on_shortage", False)),
         )
 
 
@@ -253,6 +264,13 @@ class GameState:
     def hand_size(self, player_id: int) -> int:
         return self.players[player_id].total_resources()
 
+    def bank_counts(self) -> dict[Resource, int]:
+        """Derive bank stock from both hands. Historical summaries may exceed supply."""
+        return {
+            resource: BANK_CARDS_PER_RESOURCE - sum(player.resources[resource] for player in self.players)
+            for resource in ALL_RESOURCES
+        }
+
     def occupied_nodes(self) -> dict[int, int]:
         occupied: dict[int, int] = {}
         for player_id, player in enumerate(self.players):
@@ -301,10 +319,11 @@ class GameState:
             raise UnsupportedStateVersion(
                 f"state rules_version {rules_version} is newer than supported version {RULES_VERSION}"
             )
-        if rules_version < 2 and data.get("phase") != Phase.GAME_OVER.name:
-            raise UnsupportedStateVersion("saved game predates rules v2; start a new game")
+        if rules_version < RULES_VERSION and data.get("phase") != Phase.GAME_OVER.name:
+            minimum = 2 if rules_version < 2 else RULES_VERSION
+            raise UnsupportedStateVersion(f"saved game predates rules v{minimum}; start a new game")
         action_log = list(data.get("action_log", []))
-        return cls(
+        state = cls(
             board=Board.from_dict(data["board"]),
             config=GameConfig.from_dict(data.get("config")),
             players=[PlayerState.from_dict(player) for player in data["players"]],
@@ -327,6 +346,12 @@ class GameState:
             seven_roll_history=[int(item) for item in data.get("seven_roll_history", [])],
             chance_counters=_load_chance_counters(data.get("chance_counters"), rules_version, action_log),
         )
+        if state.phase != Phase.GAME_OVER and (
+            any(count < 0 for player in state.players for count in player.resources.values())
+            or any(count < 0 for count in state.bank_counts().values())
+        ):
+            raise ValueError("active game resource holdings violate the 19-card bank")
+        return state
 
 
 def initialize_game(config: GameConfig | None = None, seed: int = 0) -> GameState:

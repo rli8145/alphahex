@@ -21,6 +21,7 @@ class HexType(str, Enum):
 
 
 ALL_RESOURCES: tuple[Resource, ...] = tuple(Resource)
+BANK_CARDS_PER_RESOURCE = 19
 RESOURCE_TO_HEX = {
     Resource.LUMBER: HexType.LUMBER,
     Resource.BRICK: HexType.BRICK,
