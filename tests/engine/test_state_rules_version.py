@@ -10,6 +10,7 @@ from __future__ import annotations
 import pytest
 
 from catan_engine.actions import Action, ActionType, Phase
+from catan_engine.chance import ChanceKind, DrawOutcome, ScriptedChance
 from catan_engine.dev_cards import DevCard
 from catan_engine.resources import Resource, normalize_resources
 from catan_engine.rules import apply_action
@@ -54,7 +55,8 @@ def test_legacy_load_clears_stale_award_and_purchase_does_not_win():
     loaded = GameState.from_dict(_legacy_dict(_stale_award_state()))
     assert loaded.longest_road_owner is None
     assert total_vp(loaded, 0) == TARGET - 3
-    after = apply_action(loaded, Action(ActionType.BUY_DEV_CARD, 0))
+    chance = ScriptedChance({(ChanceKind.DRAW, 0): DrawOutcome(DevCard.VICTORY_POINT)})
+    after = apply_action(loaded, Action(ActionType.BUY_DEV_CARD, 0), chance=chance)
     assert after.players[0].new_dev_cards[DevCard.VICTORY_POINT] == 1
     assert after.winner is None  # before the fix the stale 2 VP made this purchase win
     assert after.phase == Phase.MAIN

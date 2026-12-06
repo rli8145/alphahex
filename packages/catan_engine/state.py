@@ -1,21 +1,23 @@
 from __future__ import annotations
 
 import random
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 
 from catan_engine.actions import Phase
 from catan_engine.board import Board, create_standard_board
+from catan_engine.chance import ChanceCounters
 from catan_engine.dev_cards import DevCard, dev_cards_to_json, normalize_dev_cards, shuffled_dev_card_deck
 from catan_engine.resources import Resource, normalize_resources, resource_dict_from_json, resource_dict_to_json
 
-# Version of the rules that derived the persisted award and terminal fields.
+# Version of the rules and chance schedule used by a persisted state.
 #   1: pre-T0.4/T0.5/T0.9. Longest Road could pass through a blocker after a loop and was
 #      never cleared below five; wins were checked for the chooser, not the turn owner.
 #   2: corrected Longest Road traversal and award rules, turn-owner win checks.
+#   3: independently seeded chance events with per-kind ordinals and resolved outcomes.
 # Serialized states without the key are treated as version 1. Loading an active version-1
 # state re-derives those fields under the current rules (see `_migrate_rules`). Versions
 # newer than this engine are rejected.
-RULES_VERSION = 2
+RULES_VERSION = 3
 LEGACY_RULES_VERSION = 1
 
 
@@ -168,6 +170,7 @@ class GameState:
     pending_setup_node: int | None = None
     pending_road_building: int = 0
     seven_roll_history: list[int] = field(default_factory=list)
+    chance_counters: ChanceCounters = field(default_factory=ChanceCounters)
 
     def clone(self) -> GameState:
         board = Board(
@@ -197,6 +200,7 @@ class GameState:
             pending_setup_node=self.pending_setup_node,
             pending_road_building=self.pending_road_building,
             seven_roll_history=list(self.seven_roll_history),
+            chance_counters=replace(self.chance_counters),
         )
 
     def turn_owner(self) -> int:
@@ -238,6 +242,7 @@ class GameState:
         return occupied
 
     def to_dict(self) -> dict:
+        """Serialize the full private state, including the deck and archival action log."""
         return {
             "rules_version": RULES_VERSION,
             "board": self.board.to_dict(),
@@ -260,6 +265,7 @@ class GameState:
             "pending_setup_node": self.pending_setup_node,
             "pending_road_building": self.pending_road_building,
             "seven_roll_history": list(self.seven_roll_history),
+            "chance_counters": asdict(self.chance_counters),
         }
 
     @classmethod
@@ -288,8 +294,9 @@ class GameState:
             pending_setup_node=data.get("pending_setup_node"),
             pending_road_building=int(data.get("pending_road_building", 0)),
             seven_roll_history=[int(item) for item in data.get("seven_roll_history", [])],
+            chance_counters=ChanceCounters(**data.get("chance_counters", {})) if rules_version >= 3 else ChanceCounters(),
         )
-        if rules_version < RULES_VERSION:
+        if rules_version < 2:
             _migrate_rules(state)
         return state
 

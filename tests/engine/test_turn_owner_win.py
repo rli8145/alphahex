@@ -7,6 +7,7 @@ chooser is the discarder while the turn belongs to the roller.
 from __future__ import annotations
 
 from catan_engine.actions import Action, ActionType, Phase
+from catan_engine.chance import ChanceKind, DrawOutcome, RollOutcome, ScriptedChance
 from catan_engine.dev_cards import DevCard
 from catan_engine.resources import Resource, normalize_resources
 from catan_engine.rules import apply_action, get_legal_actions
@@ -32,7 +33,8 @@ def _discard_state() -> GameState:
     state.players[1].settlements = {10, 20}
     state.players[1].dev_cards[DevCard.VICTORY_POINT] = TARGET - 2
     state.players[1].resources = normalize_resources({Resource.LUMBER: 10})
-    state = apply_action(state, Action(ActionType.ROLL_DICE, 0, {"roll": 7}))
+    chance = ScriptedChance({(ChanceKind.ROLL, 0): RollOutcome(7)})
+    state = apply_action(state, Action(ActionType.ROLL_DICE, 0), chance=chance)
     assert state.phase == Phase.DISCARD
     assert state.current_player == 1
     assert state.pending_robber_player == 0
@@ -161,7 +163,8 @@ def test_own_turn_vp_card_purchase_wins_immediately():
     assert total_vp(state, 0) == TARGET - 1
     state.dev_card_deck = [DevCard.VICTORY_POINT] + state.dev_card_deck
     state.players[0].resources = normalize_resources({Resource.WOOL: 1, Resource.GRAIN: 1, Resource.ORE: 1})
-    after = apply_action(state, Action(ActionType.BUY_DEV_CARD, 0))
+    chance = ScriptedChance({(ChanceKind.DRAW, 0): DrawOutcome(DevCard.VICTORY_POINT)})
+    after = apply_action(state, Action(ActionType.BUY_DEV_CARD, 0), chance=chance)
     assert after.players[0].new_dev_cards[DevCard.VICTORY_POINT] == 1
     assert after.winner == 0
     assert after.phase == Phase.GAME_OVER
@@ -174,7 +177,8 @@ def test_own_turn_non_vp_purchase_does_not_win():
     state.players[0].cities = {20}
     state.dev_card_deck = [DevCard.KNIGHT] + state.dev_card_deck
     state.players[0].resources = normalize_resources({Resource.WOOL: 1, Resource.GRAIN: 1, Resource.ORE: 1})
-    after = apply_action(state, Action(ActionType.BUY_DEV_CARD, 0))
+    chance = ScriptedChance({(ChanceKind.DRAW, 0): DrawOutcome(DevCard.KNIGHT)})
+    after = apply_action(state, Action(ActionType.BUY_DEV_CARD, 0), chance=chance)
     assert after.winner is None
     assert after.phase == Phase.MAIN
 
