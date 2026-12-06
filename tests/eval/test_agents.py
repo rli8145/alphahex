@@ -159,9 +159,9 @@ def test_greedy_knight_trial_does_not_see_actual_steal(monkeypatch):
 
     def record_steal(root, action, trial_rng):
         successor = apply_action(root, action, trial_rng)
-        stolen = successor.action_log[-1]["payload"].get("stolen_resource")
-        if stolen is not None:
-            trial_steals[action.payload["robber_hex_id"]] = stolen
+        outcome = successor.action_log[-1].get("chance", {})
+        if outcome.get("kind") == "steal" and outcome["resource"] is not None:
+            trial_steals[action.payload["robber_hex_id"]] = outcome["resource"]
         return successor
 
     monkeypatch.setattr(agents, "apply_action", record_steal)
@@ -171,7 +171,7 @@ def test_greedy_knight_trial_does_not_see_actual_steal(monkeypatch):
     assert rng.getstate() == original_rng_state
     assert state.to_dict() == original_state
     actual = apply_action(state, action, rng)
-    assert trial_steals[action.payload["robber_hex_id"]] != actual.action_log[-1]["payload"]["stolen_resource"]
+    assert trial_steals[action.payload["robber_hex_id"]] != actual.action_log[-1]["chance"]["resource"]
 
 
 def test_greedy_self_play_builds_early_and_scores():
