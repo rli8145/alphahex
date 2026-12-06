@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import logging
 import math
 import random
@@ -466,8 +467,14 @@ def _final_root_choice(children: list[_Node]) -> _Node:
 
 
 def _search_rng(rng: random.Random) -> random.Random:
-    """An independent search stream derived from ``rng``'s state, leaving ``rng`` untouched."""
-    return random.Random(hash(rng.getstate()))
+    """An independent search stream derived from ``rng``'s state, leaving ``rng`` untouched.
+
+    The seed is a SHA-256 digest of the state's repr: ``hash()`` of the state is not
+    stable across processes (it contains ``None``, whose hash varies per process on some
+    CPython versions), and decisions must reproduce across processes.
+    """
+    digest = hashlib.sha256(b"catan-search-rng:" + repr(rng.getstate()).encode("ascii")).digest()
+    return random.Random(int.from_bytes(digest[:16], "big"))
 
 
 def _determinize_dev_deck(state: GameState, rng: random.Random) -> None:
