@@ -400,13 +400,21 @@ def test_root_records_are_keyed_by_action() -> None:
 
 
 def test_setup_root_is_not_eagerly_evaluated() -> None:
+    # Setup keeps the original lazy, list-order search: no initial values, and the first
+    # iterations visit the top setup-score candidates in order. (The exact node depends on
+    # the search's own random stream, so it is not pinned to legacy's choice.)
     from catan_engine.state import initialize_game
 
     state = initialize_game(seed=0)
+    legal = get_legal_actions(state)
     bot = _bot()
     action = _choose(bot, state)
-    assert action.payload["node_id"] == 32  # same first settlement as legacy on seed 0
-    assert all(r["initial_value"] is None for r in bot.last_root_evaluations.values())
+    records = bot.last_root_evaluations
+    assert all(r["initial_value"] is None for r in records.values())
+    budget = _effective_budget(state, state.current_player, legal, iterations=4, rollout_depth=6, branch_limit=6)
+    assert sum(1 for r in records.values() if r["visits"] > 0) == min(budget.iterations, budget.branch_limit)
+    ranked = sorted(legal, key=lambda a: mcts_bot._setup_settlement_score(state, state.current_player, a.payload["node_id"]), reverse=True)
+    assert action in ranked[: budget.branch_limit]
 
 
 def test_robber_root_covers_candidates_in_order() -> None:
