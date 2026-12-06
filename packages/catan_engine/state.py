@@ -1,22 +1,50 @@
 from __future__ import annotations
 
 import random
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 
-from catan_engine.actions import Phase
+from catan_engine.actions import ActionType, Phase
 from catan_engine.board import Board, create_standard_board
+from catan_engine.chance import ChanceCounters
 from catan_engine.dev_cards import DevCard, dev_cards_to_json, normalize_dev_cards, shuffled_dev_card_deck
 from catan_engine.resources import Resource, normalize_resources, resource_dict_from_json, resource_dict_to_json
 
-# Version of the rules that derived the persisted award and terminal fields.
+# Version of the rules and chance schedule used by a persisted state.
 #   1: pre-T0.4/T0.5/T0.9. Longest Road could pass through a blocker after a loop and was
 #      never cleared below five; wins were checked for the chooser, not the turn owner.
 #   2: corrected Longest Road traversal and award rules, turn-owner win checks.
-# Serialized states without the key are treated as version 1. Loading an active version-1
-# state re-derives those fields under the current rules (see `_migrate_rules`). Versions
-# newer than this engine are rejected.
-RULES_VERSION = 2
+#   3: independently seeded chance events with per-kind ordinals and resolved outcomes.
+# Serialized states without the key are treated as version 1. Their completed results
+# can be read for summaries. Active games predating version 2 and newer versions are rejected.
+RULES_VERSION = 3
 LEGACY_RULES_VERSION = 1
+
+
+class UnsupportedStateVersion(ValueError):
+    """The saved state's rules version is unsupported for loading."""
+
+
+def _load_chance_counters(data: object, rules_version: int, action_log: list[dict]) -> ChanceCounters:
+    if rules_version >= 3:
+        if not isinstance(data, dict) or data.keys() != {"roll", "steal", "draw"} or any(
+            type(value) is not int or value < 0 for value in data.values()
+        ):
+            raise ValueError("invalid chance_counters: expected non-negative integers for roll, steal, and draw")
+        return ChanceCounters(**data)
+
+    counters = ChanceCounters()
+    if rules_version == 2:
+        for entry in action_log:
+            action_type = entry.get("action_type", entry.get("type"))
+            if action_type == ActionType.ROLL_DICE:
+                counters.roll += 1
+            elif action_type == ActionType.STEAL_RESOURCE or (
+                action_type == ActionType.PLAY_KNIGHT and entry.get("payload", {}).get("target_player") is not None
+            ):
+                counters.steal += 1
+            elif action_type == ActionType.BUY_DEV_CARD:
+                counters.draw += 1
+    return counters
 
 
 @dataclass
@@ -168,6 +196,7 @@ class GameState:
     pending_setup_node: int | None = None
     pending_road_building: int = 0
     seven_roll_history: list[int] = field(default_factory=list)
+    chance_counters: ChanceCounters = field(default_factory=ChanceCounters)
 
     def clone(self) -> GameState:
         board = Board(
@@ -197,6 +226,7 @@ class GameState:
             pending_setup_node=self.pending_setup_node,
             pending_road_building=self.pending_road_building,
             seven_roll_history=list(self.seven_roll_history),
+            chance_counters=ChanceCounters(self.chance_counters.roll, self.chance_counters.steal, self.chance_counters.draw),
         )
 
     def turn_owner(self) -> int:
@@ -238,6 +268,7 @@ class GameState:
         return occupied
 
     def to_dict(self) -> dict:
+        """Serialize the full private state, including the deck and archival action log."""
         return {
             "rules_version": RULES_VERSION,
             "board": self.board.to_dict(),
@@ -260,14 +291,20 @@ class GameState:
             "pending_setup_node": self.pending_setup_node,
             "pending_road_building": self.pending_road_building,
             "seven_roll_history": list(self.seven_roll_history),
+            "chance_counters": asdict(self.chance_counters),
         }
 
     @classmethod
     def from_dict(cls, data: dict) -> GameState:
         rules_version = int(data.get("rules_version", LEGACY_RULES_VERSION))
         if rules_version > RULES_VERSION:
-            raise ValueError(f"state rules_version {rules_version} is newer than supported version {RULES_VERSION}")
-        state = cls(
+            raise UnsupportedStateVersion(
+                f"state rules_version {rules_version} is newer than supported version {RULES_VERSION}"
+            )
+        if rules_version < 2 and data.get("phase") != Phase.GAME_OVER.name:
+            raise UnsupportedStateVersion("saved game predates rules v2; start a new game")
+        action_log = list(data.get("action_log", []))
+        return cls(
             board=Board.from_dict(data["board"]),
             config=GameConfig.from_dict(data.get("config")),
             players=[PlayerState.from_dict(player) for player in data["players"]],
@@ -283,33 +320,13 @@ class GameState:
             largest_army_owner=data.get("largest_army_owner"),
             winner=data.get("winner"),
             dev_card_deck=[DevCard[item] for item in data.get("dev_card_deck", [])],
-            action_log=list(data.get("action_log", [])),
+            action_log=action_log,
             rng_seed=int(data.get("rng_seed", 0)),
             pending_setup_node=data.get("pending_setup_node"),
             pending_road_building=int(data.get("pending_road_building", 0)),
             seven_roll_history=[int(item) for item in data.get("seven_roll_history", [])],
+            chance_counters=_load_chance_counters(data.get("chance_counters"), rules_version, action_log),
         )
-        if rules_version < RULES_VERSION:
-            _migrate_rules(state)
-        return state
-
-
-def _migrate_rules(state: GameState) -> None:
-    """Re-derive rule-dependent fields of an older active state under the current rules.
-
-    Terminal states keep their recorded result. For active states, Longest Road is
-    recomputed with the corrected traversal and award rules, then the turn owner is
-    checked for a win as the current rules would have done.
-    """
-    if state.phase == Phase.GAME_OVER:
-        return
-    from catan_engine.scoring import total_vp, update_longest_road
-
-    update_longest_road(state)
-    owner = state.turn_owner()
-    if total_vp(state, owner) >= state.config.target_vp:
-        state.phase = Phase.GAME_OVER
-        state.winner = owner
 
 
 def initialize_game(config: GameConfig | None = None, seed: int = 0) -> GameState:

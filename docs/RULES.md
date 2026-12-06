@@ -72,11 +72,14 @@ turn owner (`GameState.turn_owner()`), not the chooser: during `DISCARD` the dis
 chooses but the turn belongs to the player who rolled the 7. In `GAME_OVER` the turn
 owner is the winner.
 
-Serialized states carry `rules_version` (`catan_engine.state.RULES_VERSION`, currently 2).
-A state without it is treated as version 1. Loading an active version-1 state re-derives
-Longest Road under the corrected rules. Newer versions are rejected. Simulators and trainers that hit their
-`max_turns` cap declare the VP leader the winner. `turn_number` counts
-*half-turns*: it increments on every `END_TURN`.
+Serialized states carry `rules_version` (`catan_engine.state.RULES_VERSION`, currently 3).
+A state without it is treated as version 1. Active version-1 saves require starting a new
+game. Completed version-1 saves can be loaded for summaries. Version-2 saves derive chance
+counters from their action log. Version-3 saves must store all three counters. Saves newer
+than the supported version are rejected.
+
+Simulators and trainers that hit their `max_turns` cap declare the VP leader the winner.
+`turn_number` counts *half-turns* and increments on every `END_TURN`.
 
 ## Deviations and gaps vs. standard rules
 

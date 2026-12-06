@@ -7,6 +7,7 @@ from collections.abc import Callable
 
 from catan_engine.actions import Action, ActionType, IllegalActionError, Phase
 from catan_engine.board import Board, hex_resource
+from catan_engine.chance import ChanceKind, DrawOutcome, RollOutcome, ScriptedChance
 from catan_engine.dev_cards import DevCard
 from catan_engine.resources import ALL_RESOURCES, Resource, normalize_resources
 from catan_engine.rules import apply_action, get_legal_actions, is_legal_action
@@ -101,7 +102,7 @@ def _check_robber_and_friendly_robber() -> None:
     friendly_roll.pending_robber_player = None
     friendly_roll.board.robber_hex_id = hex_id
     before = friendly_roll.players[1].resources[resource]
-    friendly_roll = apply_action(friendly_roll, Action(ActionType.ROLL_DICE, 0, {"roll": roll_value}), random.Random(1))
+    friendly_roll = _roll_with_total(friendly_roll, roll_value)
     _expect(
         friendly_roll.players[1].resources[resource] == before + 1,
         "friendly robber should not block protected player production",
@@ -114,7 +115,7 @@ def _check_robber_and_friendly_robber() -> None:
     blocked_roll.pending_robber_player = None
     blocked_roll.board.robber_hex_id = hex_id
     before = blocked_roll.players[1].resources[resource]
-    blocked_roll = apply_action(blocked_roll, Action(ActionType.ROLL_DICE, 0, {"roll": roll_value}), random.Random(1))
+    blocked_roll = _roll_with_total(blocked_roll, roll_value)
     _expect(
         blocked_roll.players[1].resources[resource] == before,
         "normal robber should block production on its hex",
@@ -141,7 +142,7 @@ def _check_dev_card_timing() -> None:
     state.dev_card_deck = [DevCard.KNIGHT]
     state.players[0].resources = normalize_resources({Resource.WOOL: 1, Resource.GRAIN: 1, Resource.ORE: 1})
 
-    state = apply_action(state, _legal_action(state, ActionType.BUY_DEV_CARD))
+    state = apply_action(state, _legal_action(state, ActionType.BUY_DEV_CARD), outcome=DrawOutcome(DevCard.KNIGHT))
     _expect(state.players[0].new_dev_cards[DevCard.KNIGHT] == 1, "bought dev card was not marked new")
     _expect(state.players[0].dev_cards[DevCard.KNIGHT] == 0, "bought dev card became playable immediately")
     _expect(not _has_legal_action(state, ActionType.PLAY_KNIGHT), "newly bought knight was playable this turn")
@@ -213,7 +214,7 @@ def _check_discard_flow() -> None:
     state.players[0].resources = normalize_resources({Resource.LUMBER: 10})
     state.players[1].resources = normalize_resources({Resource.BRICK: 11})
 
-    state = apply_action(state, Action(ActionType.ROLL_DICE, 0, {"roll": 7}), random.Random(3))
+    state = _roll_with_total(state, 7)
     _expect(state.phase == Phase.DISCARD, "rolling seven with oversized hands should enter DISCARD")
     _expect(state.pending_discards == {0, 1}, "rolling seven queued the wrong players for discard")
     _expect(state.current_player == 0, "discard flow should start with the lowest pending player id")
@@ -230,6 +231,11 @@ def _check_discard_flow() -> None:
 
     state = apply_action(state, _legal_action(state, ActionType.MOVE_ROBBER))
     _expect(state.phase == Phase.MAIN, "robber move without steal targets should enter MAIN")
+
+
+def _roll_with_total(state: GameState, total: int) -> GameState:
+    chance = ScriptedChance({(ChanceKind.ROLL, state.chance_counters.roll): RollOutcome(total)})
+    return apply_action(state, Action(ActionType.ROLL_DICE, state.current_player), chance=chance)
 
 
 def _check_longest_road() -> None:

@@ -1,9 +1,24 @@
 from __future__ import annotations
 
 import random
+from collections import Counter
+from collections.abc import Mapping
+from typing import Literal
 
 from catan_engine.actions import Action, ActionType, IllegalActionError, Phase, action_key
 from catan_engine.board import hex_resource
+from catan_engine.chance import (
+    ChanceKind,
+    ChanceOutcome,
+    ChanceSource,
+    ChanceSourceRequired,
+    DrawOutcome,
+    RollContext,
+    RollOutcome,
+    ScriptedChance,
+    StealOutcome,
+    outcome_to_dict,
+)
 from catan_engine.dev_cards import DevCard
 from catan_engine.dice import roll_dice
 from catan_engine.resources import ALL_RESOURCES, HexType, Resource, normalize_resources
@@ -63,8 +78,6 @@ def is_legal_action(state: GameState, action: Action) -> bool:
     legal_keys = {action_key(legal_action) for legal_action in legal_actions}
     if action_key(action) in legal_keys:
         return True
-    if action.action_type == ActionType.ROLL_DICE:
-        return any(item.action_type == ActionType.ROLL_DICE and item.player_id == action.player_id for item in legal_actions)
     if action.action_type == ActionType.STEAL_RESOURCE:
         return any(
             item.action_type == ActionType.STEAL_RESOURCE
@@ -75,28 +88,81 @@ def is_legal_action(state: GameState, action: Action) -> bool:
     return False
 
 
-def apply_action(state: GameState, action: Action, rng: random.Random | None = None) -> GameState:
-    rng = rng or random.Random(state.rng_seed)
+PendingChance = (
+    tuple[Literal[ChanceKind.ROLL], int, RollContext]
+    | tuple[Literal[ChanceKind.STEAL], int, Mapping[Resource, int]]
+    | tuple[Literal[ChanceKind.DRAW], int, Mapping[DevCard, int]]
+)
+
+
+def roll_context(state: GameState, player_id: int) -> RollContext:
+    """Return the public dice-law inputs for a given roller."""
+    return RollContext(player_id, state.config.balanced_dice, tuple(state.seven_roll_history))
+
+
+def pending_chance(state: GameState, action: Action) -> PendingChance | None:
+    """Describe a legal decision's next chance event for the supplied game world.
+
+    The returned draw pool reflects that world's private deck. Search should
+    supply its sampled world when the remaining deck is hidden.
+    """
+    counters = state.chance_counters
+    if action.type == ActionType.ROLL_DICE:
+        return ChanceKind.ROLL, counters.roll, roll_context(state, action.player_id)
+    if action.type == ActionType.BUY_DEV_CARD:
+        return ChanceKind.DRAW, counters.draw, Counter(state.dev_card_deck)
+    if action.type in (ActionType.STEAL_RESOURCE, ActionType.PLAY_KNIGHT):
+        target = action.payload.get("target_player")
+        if target is not None:
+            return ChanceKind.STEAL, counters.steal, dict(state.players[int(target)].resources)
+    return None
+
+
+def apply_action(
+    state: GameState,
+    action: Action,
+    rng: random.Random | None = None,
+    *,
+    chance: ChanceSource | None = None,
+    outcome: ChanceOutcome | None = None,
+) -> GameState:
+    """Apply a legal decision to a clone and record any resolved chance outcome.
+
+    Chance events require ``chance``, a legacy ``rng``, or one validated
+    ``outcome``. Deterministic actions may omit all three. ``rng`` retains the
+    legacy draw order and RNG consumption for existing callers.
+    """
+    if sum(source is not None for source in (rng, chance, outcome)) > 1:
+        raise ValueError("pass only one of chance, rng, or outcome")
     if not is_legal_action(state, action):
         raise IllegalActionError(f"illegal action: {action}")
+    if rng is not None:
+        top_card = state.dev_card_deck[0] if state.dev_card_deck else None
+        chance = _LegacyRandomChance(rng, top_card)
+    if outcome is not None:
+        pending = pending_chance(state, action)
+        if pending is None:
+            raise ValueError("this action has no chance outcome")
+        kind, ordinal, _ = pending
+        chance = ScriptedChance({(kind, ordinal): outcome})
     # Win checks belong to the player whose turn the action happens in, not the chooser:
     # a discarder acting during the roller's turn can't win on that action.
     turn_owner = state.turn_owner()
     new_state = state.clone()
-    action = Action(action.action_type, action.player_id, dict(action.payload))
+    resolved: ChanceOutcome | None = None
 
     if action.action_type == ActionType.PLACE_SETTLEMENT:
         _apply_place_settlement(new_state, action)
     elif action.action_type == ActionType.PLACE_ROAD:
         _apply_place_setup_road(new_state, action)
     elif action.action_type == ActionType.ROLL_DICE:
-        _apply_roll_dice(new_state, action, rng)
+        resolved = _apply_roll_dice(new_state, action, chance)
     elif action.action_type == ActionType.DISCARD:
         _apply_discard(new_state, action)
     elif action.action_type == ActionType.MOVE_ROBBER:
         _apply_move_robber(new_state, action)
     elif action.action_type == ActionType.STEAL_RESOURCE:
-        _apply_steal(new_state, action, rng)
+        resolved = _apply_steal(new_state, action, chance)
     elif action.action_type == ActionType.BUILD_ROAD:
         _apply_build_road(new_state, action, free=new_state.pending_road_building > 0)
     elif action.action_type == ActionType.BUILD_SETTLEMENT:
@@ -104,9 +170,9 @@ def apply_action(state: GameState, action: Action, rng: random.Random | None = N
     elif action.action_type == ActionType.BUILD_CITY:
         _apply_build_city(new_state, action)
     elif action.action_type == ActionType.BUY_DEV_CARD:
-        _apply_buy_dev_card(new_state, action)
+        resolved = _apply_buy_dev_card(new_state, action, chance)
     elif action.action_type == ActionType.PLAY_KNIGHT:
-        _apply_play_knight(new_state, action, rng)
+        resolved = _apply_play_knight(new_state, action, chance)
     elif action.action_type == ActionType.PLAY_ROAD_BUILDING:
         _apply_play_road_building(new_state, action)
     elif action.action_type == ActionType.PLAY_YEAR_OF_PLENTY:
@@ -120,7 +186,15 @@ def apply_action(state: GameState, action: Action, rng: random.Random | None = N
     else:
         raise ValueError(f"unhandled action {action.action_type}")
 
-    new_state.action_log.append(action.to_dict())
+    entry = action.to_dict()
+    if action.action_type == ActionType.STEAL_RESOURCE:
+        # The legacy legality check accepts extra payload keys. Log only the decision.
+        entry["payload"] = {"target_player": int(action.payload["target_player"])}
+    if isinstance(resolved, DrawOutcome):
+        entry["_private"] = {"chance": outcome_to_dict(resolved)}
+    elif resolved is not None:
+        entry["chance"] = outcome_to_dict(resolved)
+    new_state.action_log.append(entry)
     if new_state.phase != Phase.GAME_OVER:
         _maybe_win(new_state, turn_owner)
     if action.action_type == ActionType.END_TURN and new_state.phase != Phase.GAME_OVER:
@@ -347,8 +421,16 @@ def _setup_order(starting_player: int) -> list[tuple[int, Phase]]:
     return list(zip(players, SETUP_PHASES, strict=True))
 
 
-def _apply_roll_dice(state: GameState, action: Action, rng: random.Random) -> None:
-    value = int(action.payload.get("roll", roll_dice(action.player_id, rng, balanced=state.config.balanced_dice, seven_history=state.seven_roll_history)))
+def _require_chance(chance: ChanceSource | None) -> ChanceSource:
+    if chance is None:
+        raise ChanceSourceRequired("chance resolution requires an explicit chance, rng, or outcome")
+    return chance
+
+
+def _apply_roll_dice(state: GameState, action: Action, chance: ChanceSource | None) -> RollOutcome:
+    outcome = _require_chance(chance).roll(state.chance_counters.roll, roll_context(state, action.player_id))
+    value = outcome.total
+    state.chance_counters.roll += 1
     state.dice_roll = value
     if value == 7:
         state.seven_roll_history.append(action.player_id)
@@ -360,10 +442,11 @@ def _apply_roll_dice(state: GameState, action: Action, rng: random.Random) -> No
         else:
             state.current_player = action.player_id
             state.phase = Phase.MOVE_ROBBER
-        return
-    _distribute_resources(state, value)
-    state.phase = Phase.MAIN
-    state.current_player = action.player_id
+    else:
+        _distribute_resources(state, value)
+        state.phase = Phase.MAIN
+        state.current_player = action.player_id
+    return outcome
 
 
 def _apply_discard(state: GameState, action: Action) -> None:
@@ -386,12 +469,11 @@ def _apply_move_robber(state: GameState, action: Action) -> None:
     state.phase = Phase.STEAL if state.legal_steal_targets else Phase.MAIN
 
 
-def _apply_steal(state: GameState, action: Action, rng: random.Random) -> None:
-    stolen = _steal_random_resource(state, action.player_id, int(action.payload["target_player"]), rng)
-    if stolen is not None:
-        action.payload["stolen_resource"] = stolen.name
+def _apply_steal(state: GameState, action: Action, chance: ChanceSource | None) -> StealOutcome:
+    outcome = _steal_resource(state, action.player_id, int(action.payload["target_player"]), chance)
     state.legal_steal_targets = []
     state.phase = Phase.MAIN
+    return outcome
 
 
 def _apply_build_road(state: GameState, action: Action, *, free: bool) -> None:
@@ -421,25 +503,28 @@ def _apply_build_city(state: GameState, action: Action) -> None:
     player.cities_remaining -= 1
 
 
-def _apply_buy_dev_card(state: GameState, action: Action) -> None:
+def _apply_buy_dev_card(state: GameState, action: Action, chance: ChanceSource | None) -> DrawOutcome:
     player = state.players[action.player_id]
+    pool = Counter(state.dev_card_deck)
+    outcome = _require_chance(chance).draw(state.chance_counters.draw, pool)
+    outcome.validate(pool)
     player.subtract_resources(DEV_CARD_COST)
-    player.add_dev_card(state.dev_card_deck.pop(0), new=True)
+    state.dev_card_deck.remove(outcome.card)
+    player.add_dev_card(outcome.card, new=True)
+    state.chance_counters.draw += 1
+    return outcome
 
 
-def _apply_play_knight(state: GameState, action: Action, rng: random.Random) -> None:
+def _apply_play_knight(state: GameState, action: Action, chance: ChanceSource | None) -> StealOutcome | None:
     player = state.players[action.player_id]
     player.remove_dev_card(DevCard.KNIGHT)
     player.played_dev_card_this_turn = True
     player.played_knights += 1
     state.board.robber_hex_id = int(action.payload["robber_hex_id"])
     update_awards(state)
-    target = action.payload.get("target_player")
-    if target is not None:
-        stolen = _steal_random_resource(state, action.player_id, int(target), rng)
-        if stolen is not None:
-            action.payload["stolen_resource"] = stolen.name
     state.phase = Phase.MAIN
+    target = action.payload.get("target_player")
+    return None if target is None else _steal_resource(state, action.player_id, int(target), chance)
 
 
 def _apply_play_road_building(state: GameState, action: Action) -> None:
@@ -546,15 +631,36 @@ def _discard_combinations(player: PlayerState, amount: int) -> list[dict[Resourc
     return combos
 
 
-def _steal_random_resource(state: GameState, thief_id: int, target_id: int, rng: random.Random) -> Resource | None:
+def _steal_resource(state: GameState, thief_id: int, target_id: int, chance: ChanceSource | None) -> StealOutcome:
     target = state.players[target_id]
-    pool = [resource for resource in ALL_RESOURCES for _ in range(target.resources[resource])]
-    if not pool:
-        return None
-    resource = rng.choice(pool)
-    target.resources[resource] -= 1
-    state.players[thief_id].resources[resource] += 1
-    return resource
+    outcome = _require_chance(chance).steal(state.chance_counters.steal, target.resources)
+    outcome.validate(target.resources)
+    resource = outcome.resource
+    if resource is not None:
+        target.resources[resource] -= 1
+        state.players[thief_id].resources[resource] += 1
+    state.chance_counters.steal += 1
+    return outcome
+
+
+class _LegacyRandomChance:
+    """Adapt old callers without changing their shared RNG or top-card draws."""
+
+    def __init__(self, rng: random.Random, top_card: DevCard | None) -> None:
+        self._rng = rng
+        self._top_card = top_card
+
+    def roll(self, ordinal: int, ctx: RollContext) -> RollOutcome:
+        return RollOutcome(roll_dice(ctx.player_id, self._rng, balanced=ctx.balanced, seven_history=ctx.seven_history))
+
+    def steal(self, ordinal: int, hand: Mapping[Resource, int]) -> StealOutcome:
+        cards = [resource for resource in ALL_RESOURCES for _ in range(hand.get(resource, 0))]
+        return StealOutcome(self._rng.choice(cards) if cards else None)
+
+    def draw(self, ordinal: int, pool: Mapping[DevCard, int]) -> DrawOutcome:
+        if self._top_card is None:
+            raise ValueError("cannot draw from an empty deck")
+        return DrawOutcome(self._top_card)
 
 
 def _maybe_win(state: GameState, player_id: int) -> None:

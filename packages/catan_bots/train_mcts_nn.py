@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+import logging
 import math
 import os
 import random
@@ -28,7 +29,7 @@ from catan_bots.value_network import (
 from catan_engine.actions import IllegalActionError, Phase
 from catan_engine.rules import apply_action, get_legal_actions, is_legal_action
 from catan_engine.scoring import total_vp
-from catan_engine.state import initialize_game
+from catan_engine.state import RULES_VERSION, initialize_game
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 TRAINING_DIR = REPO_ROOT / "data" / "training"
@@ -37,7 +38,7 @@ DEFAULT_LEADERBOARD_PATH = TRAINING_DIR / "leaderboard.json"
 DEFAULT_HISTORY_DIR = TRAINING_DIR / "checkpoints"
 DEFAULT_LOG_PATH = TRAINING_DIR / "logs" / "train.out.log"
 DEFAULT_METRICS_CSV_PATH = TRAINING_DIR / "logs" / "train_metrics.csv"
-BOARD_RULE_VERSION = "random_start_balanced_board_random_ports_friendly_robber_exact_policy_tactical_v2"
+BOARD_RULE_VERSION = f"random_start_balanced_board_random_ports_friendly_robber_exact_policy_tactical_v2_rules{RULES_VERSION}"
 _LOG_FILE_PATH: Path | None = None
 
 TRAINABLE_PHASES = {Phase.SETUP_SETTLEMENT, Phase.SETUP_ROAD, Phase.MOVE_ROBBER, Phase.MAIN}
@@ -156,8 +157,11 @@ def train(
     progress: bool = False,
 ) -> dict[str, Any]:
     rng = random.Random(seed)
-    incumbent = load_value_network(output) if resume else None
-    incumbent_serving_ready = checkpoint_serving_ready(output) if resume else False
+    compatible_incumbent = resume and _checkpoint_matches_board_rules(output)
+    if resume and not compatible_incumbent and output.is_file():
+        logging.getLogger(__name__).warning("Ignoring incumbent checkpoint %s with incompatible board rules", output)
+    incumbent = load_value_network(output) if compatible_incumbent else None
+    incumbent_serving_ready = incumbent is not None and checkpoint_serving_ready(output)
     base_network = incumbent or ValueNetwork.create(len(FEATURE_NAMES), hidden_size, rng)
     history_networks = _load_history_networks(history_dir, limit=history_opponents)
 
@@ -1054,8 +1058,7 @@ def _load_replay_examples(path: Path, rng: random.Random, limit: int) -> list[Tr
                 if not line.strip():
                     continue
                 payload = json.loads(line)
-                board_rule_version = payload.get("board_rule_version")
-                if board_rule_version is not None and board_rule_version != BOARD_RULE_VERSION:
+                if payload.get("board_rule_version") != BOARD_RULE_VERSION:
                     continue
                 raw_examples = payload.get("examples", [])
                 if not isinstance(raw_examples, list):
