@@ -1,4 +1,5 @@
 import json
+from collections import Counter
 from fractions import Fraction
 
 import pytest
@@ -40,6 +41,8 @@ def test_chance_outcomes_round_trip_through_json():
     {"kind": "steal"},
     {"kind": "steal", "resource": "stone"},
     {"kind": "draw", "card": None},
+    ["roll", 7],
+    None,
 ])
 def test_decode_rejects_malformed_outcomes(data):
     with pytest.raises(ValueError):
@@ -87,6 +90,25 @@ def test_partial_script_is_keyed_by_kind_and_ordinal():
 
 
 def test_seed_derivation_is_stable_and_separates_labels():
-    assert derive_seed(42, "dice", "3") == 0xA250B91C3E3D5A45BF52A9B31FF1741EF23DCF4E058F73202FF1517DA73872AB
+    assert derive_seed(42, "dice", "3") == 0x943E822CBDBE429767E502CB6123F8AAF6DDEB963E33232215B64A98534AE6CF
+    source = SeededChance(42)
+    ctx = RollContext(0, False, ())
+    assert [source.roll(i, ctx).total for i in range(8)] == [6, 9, 7, 7, 11, 8, 6, 9]
     labels = ("board", "agent/0", "agent/1", "dice", "steal", "draw")
     assert len({derive_seed(42, label) for label in labels}) == len(labels)
+
+
+@pytest.mark.parametrize(("method", "field", "inputs", "distribution", "bound"), [
+    ("roll", "total", RollContext(0, False, ()), roll_distribution, 32),
+    ("roll", "total", RollContext(0, True, (0, 1, 0)), roll_distribution, 32),
+    ("steal", "resource", {Resource.BRICK: 4, Resource.ORE: 3, Resource.WOOL: 2}, steal_distribution, 18),
+    ("draw", "card", {DevCard.KNIGHT: 14, DevCard.MONOPOLY: 2, DevCard.VICTORY_POINT: 5}, draw_distribution, 18),
+])
+def test_seeded_samples_follow_exact_chance_laws(method, field, inputs, distribution, bound):
+    resolve = getattr(SeededChance(173), method)
+    law = distribution(inputs)
+    n = 7200
+    samples = Counter(getattr(resolve(ordinal, inputs), field) for ordinal in range(n))
+    assert samples.keys() == law.keys()
+    chi_squared = sum((samples[outcome] - n * mass) ** 2 / (n * mass) for outcome, mass in law.items())
+    assert chi_squared < bound

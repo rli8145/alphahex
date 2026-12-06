@@ -11,18 +11,19 @@ from __future__ import annotations
 
 import hashlib
 import json
-import random
 from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import Enum
 from fractions import Fraction
+from functools import lru_cache
+from math import ceil
 from types import MappingProxyType
 from typing import Protocol, TypeVar, runtime_checkable
 
 from catan_engine.dev_cards import DevCard
 from catan_engine.resources import ALL_RESOURCES, Resource
 
-CHANCE_VERSION = 1
+CHANCE_VERSION = 2
 
 
 class ChanceKind(str, Enum):
@@ -105,6 +106,8 @@ def outcome_to_dict(outcome: ChanceOutcome) -> dict:
 
 def outcome_from_dict(data: Mapping[str, object]) -> ChanceOutcome:
     """Decode a resolved outcome with an exact key set and valid value types."""
+    if not isinstance(data, Mapping):
+        raise ValueError("chance outcome must be a mapping")
     kind = data.get("kind")
     if kind == ChanceKind.ROLL and data.keys() == {"kind", "total"}:
         total = data["total"]
@@ -127,8 +130,9 @@ def outcome_from_dict(data: Mapping[str, object]) -> ChanceOutcome:
 def derive_seed(root_seed: int, *labels: str) -> int:
     """SHA-256 of compact ASCII JSON ``[CHANCE_VERSION, root_seed, *labels]``.
 
-    The digest is interpreted as an unsigned big-endian integer. Runners use
-    ``board`` for the initial state and ``agent/{seat}`` for each agent RNG.
+    The digest is interpreted as an unsigned big-endian integer. ``board`` and
+    ``agent/{seat}`` are reserved for the T1.5 runner to derive the initial-state
+    and agent seeds. Existing callers initialize the board with their own seed.
     Environment events use ``dice``, ``steal``, or ``draw`` followed by the
     decimal ordinal as a second label. Pass the root seed to ``SeededChance``.
     """
@@ -196,32 +200,53 @@ class ChanceSource(Protocol):
     def draw(self, ordinal: int, pool: Mapping[DevCard, int]) -> DrawOutcome: ...
 
 
+class ChanceSourceRequired(TypeError):
+    """A legal decision reaches a chance event without an explicit resolver."""
+
+
+_VARIATE_BITS = 53
+_VARIATE_COUNT = 1 << _VARIATE_BITS
+
+
+@lru_cache(maxsize=1024)
+def _integer_cdf(law: tuple[tuple[_Value, Fraction], ...]) -> tuple[tuple[int, _Value], ...]:
+    cumulative = Fraction(0)
+    thresholds = []
+    for outcome, probability in law:
+        cumulative += probability
+        thresholds.append((ceil(cumulative * _VARIATE_COUNT), outcome))
+    return tuple(thresholds)
+
+
+_ROLL_THRESHOLDS = (_integer_cdf(tuple(_NORMAL_ROLLS.items())), _integer_cdf(tuple(_BALANCED_ROLLS.items())))
+
+
 class SeededChance:
     """Sample each law by inverse CDF with one uniform variate per event key.
 
-    The generator is ``random.Random(derive_seed(seed, label, str(ordinal)))``.
-    Repeating the same call returns the same result, regardless of earlier calls.
+    Use the most significant 53 bits of ``derive_seed(seed, label, str(ordinal))``.
+    Each threshold is the ceiling of the exact cumulative probability times
+    ``2**53``. The first threshold greater than the variate selects the outcome.
+    Repeating the same call returns the same result regardless of earlier calls.
     """
 
     def __init__(self, seed: int) -> None:
         self.seed = seed
 
     def roll(self, ordinal: int, ctx: RollContext) -> RollOutcome:
-        return RollOutcome(self._sample("dice", ordinal, roll_distribution(ctx)))
+        return RollOutcome(self._sample("dice", ordinal, _ROLL_THRESHOLDS[_nudges_seven(ctx)]))
 
     def steal(self, ordinal: int, hand: Mapping[Resource, int]) -> StealOutcome:
         law = steal_distribution(hand)
-        return StealOutcome(self._sample("steal", ordinal, law) if law else None)
+        return StealOutcome(self._sample("steal", ordinal, _integer_cdf(tuple(law.items()))) if law else None)
 
     def draw(self, ordinal: int, pool: Mapping[DevCard, int]) -> DrawOutcome:
-        return DrawOutcome(self._sample("draw", ordinal, draw_distribution(pool)))
+        return DrawOutcome(self._sample("draw", ordinal, _integer_cdf(tuple(draw_distribution(pool).items()))))
 
-    def _sample(self, label: str, ordinal: int, law: Mapping[_Value, Fraction]) -> _Value:
-        variate = random.Random(derive_seed(self.seed, label, str(ordinal))).random()
-        cumulative = Fraction(0)
-        for outcome, probability in law.items():
-            cumulative += probability
-            if variate < cumulative:
+    def _sample(self, label: str, ordinal: int, thresholds: tuple[tuple[int, _Value], ...]) -> _Value:
+        variate = derive_seed(self.seed, label, str(ordinal)) >> (256 - _VARIATE_BITS)
+        for threshold, outcome in thresholds:
+            if variate < threshold:
                 return outcome
         raise ValueError(f"cannot sample {label} from an empty distribution")
 
