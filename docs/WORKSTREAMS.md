@@ -21,6 +21,27 @@ Five lanes. Each owns a disjoint set of files, so they can run at the same time.
 constantly. You act as **integrator**: review PRs into `dev`, resolve cross-lane
 questions, and run the arena checks.
 
+## Providers and cross-review
+
+Both Claude and Codex are used. Every implementation branch gets a review from the
+*other* provider before the orchestrator merges it into `dev`:
+- Claude implements → Codex (`gpt-6.2-sol`, high effort) reviews.
+- Codex implements → Claude (Opus, high effort) reviews.
+
+Reviewers are read-only. They report findings (correctness, rule-compliance, test gaps,
+lane-ownership violations), and the implementing agent fixes them. If a fix is large,
+a re-review is a fresh review task.
+
+Default provider per lane (the orchestrator may rebalance by load):
+
+| Lane | Implementer | Reviewer | Rationale |
+| --- | --- | --- | --- |
+| eval | Claude (Wave 0–1), then Codex | the other | infra-heavy. Alternate to keep both busy |
+| engine | Claude (Wave 1), then Codex for contract-heavy T1.2/T1.3/T2.1/T2.3 | the other | precise, spec-driven rule work suits Codex. Claude reviews rules against docs |
+| search | Claude | Codex | iterative design + experiments |
+| web | Claude | Codex | UI iteration |
+| ml | Codex | Claude | schema/training-loop engineering. Claude reviews methodology |
+
 ## Waves
 
 A wave is a set of tasks that can run in parallel. Start the next wave's task in a
