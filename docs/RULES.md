@@ -26,14 +26,17 @@ client only renders `legal_actions` returned by the API.
 | `discard_limit` | **9** | Discard half when holding *more than 9* (standard: more than 7) |
 | `friendly_robber` | **True** | A player with at most 2 visible VP can't be robbed or blocked |
 | `balanced_dice` | False | Optional anti-streak nudge for repeated 7s |
+| `year_of_plenty_single_on_shortage` | False | Owner override for variants that allow taking the bank's last resource card with Year of Plenty |
 
 ## Turn structure
 
 `ROLL -> (DISCARD -> MOVE_ROBBER -> STEAL on a 7) -> MAIN -> END_TURN`
 
-- **Production:** every non-desert hex matching the roll pays 1 per settlement
-  and 2 per city. The robber hex pays nothing, except to friendly-robber-protected
-  players.
+- **Production:** each matching hex creates demand of 1 per settlement and 2 per
+  city. The robber blocks demand from players without friendly-robber protection.
+  The bank totals demand for each resource across the roll. A shortage pays nobody
+  when both players are owed that resource. A sole recipient receives the available
+  cards up to their demand.
 - **7:** each player with more than `discard_limit` cards discards half (rounded
   down), lowest player id first. The roller then moves the robber to a different
   hex and steals one random card from an eligible adjacent opponent.
@@ -45,6 +48,11 @@ client only renders `legal_actions` returned by the API.
 Road = lumber + brick. Settlement = lumber + brick + wool + grain. City = 2 grain + 3 ore.
 Dev card = wool + grain + ore. Pieces: 15 roads, 5 settlements, 4 cities. Building a
 city returns the settlement piece.
+
+The bank holds 19 of each resource minus the cards in both players' hands. Setup
+payouts and maritime trades draw from available stock. Discards and costs return
+cards to the bank. Steals and Monopoly transfer cards between hands. Observation
+version 2 exposes the available piles in `bank_counts` keyed by resource name.
 
 ## Awards
 
@@ -60,7 +68,12 @@ city returns the settlement piece.
 - At most one dev card per turn. VP cards count toward the total immediately and are never "played".
 - **Knight:** move the robber and steal, encoded as one action with the hex and target.
 - **Road building:** place up to 2 free roads, encoded as one action with an edge pair.
-- **Year of plenty:** take any 2 resources.
+- **Year of plenty:** the variant defaults to taking two resources the bank can
+  fully supply. One ore and one wool can supply a mixed pair. Two ore requires
+  two ore in stock. The card is playable only when a full pair is available. The
+  owner can enable `year_of_plenty_single_on_shortage` for a variant where the
+  sole remaining resource card may be taken on its own. The engine offers each
+  available multiset once in resource declaration order, with up to 15 choices.
 - **Monopoly:** take all of one resource from the opponent.
 
 ## Winning
@@ -72,10 +85,11 @@ turn owner (`GameState.turn_owner()`), not the chooser: during `DISCARD` the dis
 chooses but the turn belongs to the player who rolled the 7. In `GAME_OVER` the turn
 owner is the winner.
 
-Serialized states carry `rules_version` (`catan_engine.state.RULES_VERSION`, currently 3).
-A state without it is treated as version 1. Active version-1 saves require starting a new
-game. Completed version-1 saves can be loaded for summaries. Version-2 saves derive chance
-counters from their action log. Version-3 saves must store all three counters. Saves newer
+Serialized states carry `rules_version` (`catan_engine.state.RULES_VERSION`, currently 4).
+A state without it is treated as version 1. Active saves under older rules require a new
+game. Completed older saves can be read as summaries and retain their original holdings,
+which may exceed 19 under the former unlimited bank. Version-2 summaries derive chance
+counters from their action log. Version 3 and later store all three counters. Saves newer
 than the supported version are rejected.
 
 Simulators and trainers that hit their `max_turns` cap declare the VP leader the winner.
@@ -85,10 +99,10 @@ Simulators and trainers that hit their `max_turns` cap declare the VP leader the
 
 | # | Behavior | Standard | Impact |
 | --- | --- | --- | --- |
-| R1 | **Bank supply is unlimited.** (Decided: will be enforced, see PLAN.md 11.1) Production, trades and year of plenty never run out (random games reach 31 of one resource in hands; the web Bank panel displays `19 - held`, clamped at 0) | 19 of each resource. If the bank can't pay everyone, nobody gets that resource | Engine/web display mismatch, and strategy differs late game |
+| R1 | The 19-card bank enforces aggregate production shortages and limits trades and Year of Plenty to available stock | 19 of each resource | Shared shortages pay nobody. Sole recipients receive available stock |
 | R2 | Dev cards can only be played in `MAIN`, i.e. after rolling | Knights may be played before rolling | Minor strategic loss (pre-roll knight off your own hex) |
 | R3 | No player-to-player trading | Domestic trade allowed | Intentional simplification for 1v1 |
-| R4 | `PLAY_YEAR_OF_PLENTY` lists ordered pairs: (A, B) and (B, A) are separate actions | One unordered choice | Duplicate branches in search and split policy mass |
+| R4 | `PLAY_YEAR_OF_PLENTY` uses unordered multisets. The transition boundary accepts either pair order | One unordered choice | Search sees one action per available pair |
 | R5 | Longest road: (a) ~~if the owner's road is cut and nobody has 5+ anymore, the owner keeps the card (kept at 3 segments)~~ fixed in T0.5: the award is cleared when nobody qualifies. (b) ~~a DFS that starts at an opponent-blocked node can go around a loop and continue through that node (loop + spur through an opponent settlement scored 7 instead of 6)~~ fixed in T0.4: a route may start at a blocked node but stops on every later arrival at one | The card is set aside when nobody qualifies. Roads never pass through an opponent's building | Wrong award and VP in loop positions. Fix planned in PLAN.md Phase 0 |
 | R6 | Friendly-robber protection also stops the thief from placing the robber on a hex touching *their own* buildings while they have at most 2 VP | Friendly robber normally protects only the victim | Variant quirk. Document it or change it |
 | R7 | Discard order is always lowest player id first, and the human (player 0) discards before the bot | Simultaneous | Cosmetic |
