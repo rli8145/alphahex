@@ -37,7 +37,7 @@ from itertools import islice
 from pathlib import Path
 from time import time
 
-from catan_engine.actions import Action, ActionType, Phase
+from catan_engine.actions import Action, ActionType, Phase, canonicalize_action
 from catan_engine.chance import (
     CHANCE_VERSION,
     ChanceKind,
@@ -553,16 +553,22 @@ def reconstruct(replay: Replay) -> Iterator[GameState]:
     yield state.clone()
     for ply, event in enumerate(replay.events, 1):
         _validate_event(event, ply)
+        decision = canonicalize_action(event.action)
         outcomes = {}
         for outcome in event.outcomes:
             kind = _outcome_kind(outcome)
             outcomes[kind, getattr(state.chance_counters, kind.value)] = outcome
         try:
-            state = apply_action(state, event.action, chance=ScriptedChance(outcomes))
+            state = apply_action(state, decision, chance=ScriptedChance(outcomes))
         except (LookupError, ValueError) as exc:
             raise ReplayFormatError(f"invalid transition at ply {ply}: {exc}") from exc
-        if Action.from_dict(state.action_log[-1]).to_dict() != event.action.to_dict():
+        entry = state.action_log[-1]
+        if Action.from_dict(entry).to_dict() != decision.to_dict():
             raise ReplayFormatError(f"noncanonical action at ply {ply}")
+        if decision is not event.action:
+            # Older archives stored the requested pair order in the state log.
+            # Preserve that order for the exact historical state and digest.
+            entry["payload"] = event.action.to_dict()["payload"]
         if ply == len(replay.events):
             _verify_result(state, result)
         yield state.clone()

@@ -5,7 +5,7 @@ from collections import Counter
 from collections.abc import Mapping
 from typing import Literal
 
-from catan_engine.actions import Action, ActionType, IllegalActionError, Phase, action_key
+from catan_engine.actions import Action, ActionType, IllegalActionError, Phase, action_key, canonicalize_action
 from catan_engine.board import hex_resource
 from catan_engine.chance import (
     ChanceKind,
@@ -134,6 +134,7 @@ def apply_action(
     """
     if sum(source is not None for source in (rng, chance, outcome)) > 1:
         raise ValueError("pass only one of chance, rng, or outcome")
+    action = canonicalize_action(action)
     if not is_legal_action(state, action):
         raise IllegalActionError(f"illegal action: {action}")
     if rng is not None:
@@ -357,8 +358,8 @@ def _year_of_plenty_actions(state: GameState, bank: Mapping[Resource, int]) -> l
     available = [resource for resource in ALL_RESOURCES if bank[resource] > 0]
     pairs = [
         Action(ActionType.PLAY_YEAR_OF_PLENTY, state.current_player, {"resources": [first.name, second.name]})
-        for first in available
-        for second in available
+        for index, first in enumerate(available)
+        for second in available[index:]
         if first != second or bank[first] >= 2
     ]
     if len(available) == 1 and not pairs and state.config.year_of_plenty_single_on_shortage:
@@ -558,7 +559,7 @@ def _apply_play_year_of_plenty(state: GameState, action: Action) -> None:
     player.remove_dev_card(DevCard.YEAR_OF_PLENTY)
     player.played_dev_card_this_turn = True
     for resource_name in action.payload["resources"]:
-        player.resources[Resource[str(resource_name)]] += 1
+        player.resources[Resource(resource_name)] += 1
 
 
 def _apply_play_monopoly(state: GameState, action: Action) -> None:

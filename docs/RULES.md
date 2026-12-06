@@ -72,7 +72,8 @@ version 2 exposes the available piles in `bank_counts` keyed by resource name.
   fully supply. One ore and one wool can supply a mixed pair. Two ore requires
   two ore in stock. The card is playable only when a full pair is available. The
   owner can enable `year_of_plenty_single_on_shortage` for a variant where the
-  sole remaining resource card may be taken on its own.
+  sole remaining resource card may be taken on its own. The engine offers each
+  available multiset once in resource declaration order, with up to 15 choices.
 - **Monopoly:** take all of one resource from the opponent.
 
 ## Winning
@@ -101,7 +102,7 @@ Simulators and trainers that hit their `max_turns` cap declare the VP leader the
 | R1 | The 19-card bank enforces aggregate production shortages and limits trades and Year of Plenty to available stock | 19 of each resource | Shared shortages pay nobody. Sole recipients receive available stock |
 | R2 | Dev cards can only be played in `MAIN`, i.e. after rolling | Knights may be played before rolling | Minor strategic loss (pre-roll knight off your own hex) |
 | R3 | No player-to-player trading | Domestic trade allowed | Intentional simplification for 1v1 |
-| R4 | `PLAY_YEAR_OF_PLENTY` lists ordered pairs: (A, B) and (B, A) are separate actions | One unordered choice | Duplicate branches in search and split policy mass |
+| R4 | `PLAY_YEAR_OF_PLENTY` uses unordered multisets. The transition boundary accepts either pair order | One unordered choice | Search sees one action per available pair |
 | R5 | Longest road: (a) ~~if the owner's road is cut and nobody has 5+ anymore, the owner keeps the card (kept at 3 segments)~~ fixed in T0.5: the award is cleared when nobody qualifies. (b) ~~a DFS that starts at an opponent-blocked node can go around a loop and continue through that node (loop + spur through an opponent settlement scored 7 instead of 6)~~ fixed in T0.4: a route may start at a blocked node but stops on every later arrival at one | The card is set aside when nobody qualifies. Roads never pass through an opponent's building | Wrong award and VP in loop positions. Fix planned in PLAN.md Phase 0 |
 | R6 | Friendly-robber protection also stops the thief from placing the robber on a hex touching *their own* buildings while they have at most 2 VP | Friendly robber normally protects only the victim | Variant quirk. Document it or change it |
 | R7 | Discard order is always lowest player id first, and the human (player 0) discards before the bot | Simultaneous | Cosmetic |
