@@ -1,26 +1,342 @@
+"""Versioned AlphaHex replay archive and player projections.
+
+The archive stores a full private ``GameState.to_dict()`` under
+``header.initial_state``, including the config, board, starting chance counters
+and deck. ``header.seed`` is the match seed and can differ from the snapshot's
+``rng_seed``. Ply 0 is the snapshot, and event N produces ply N.
+
+For example, encode a game that stops at its action cap before the first move::
+
+    from catan_engine.state import initialize_game
+
+    initial = initialize_game(seed=42)
+    result = ReplayResult(None, (0, 0), StopReason.ACTION_CAP, truncated=True)
+    replay = Replay(ReplayHeader(seed=42, initial_state=initial), (), result)
+    archive = encode_replay(replay)
+    restored = decode_replay(json.loads(json.dumps(archive)))
+    seat_zero = player_view(replay, 0)
+
+``kind`` distinguishes ``archive``, ``player_view`` and ``legacy_summary``.
+Serve archives only to trusted local spectators. A player view omits the seed,
+deck, opponent dev identities and hidden VP. It also omits opaque agent metadata
+and telemetry, which may contain private information. An opponent's draw has
+``{"kind": "draw"}`` with no card field. The opponent's final VP is null.
+"""
+
 from __future__ import annotations
 
 import json
+from copy import deepcopy
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from enum import Enum
 from pathlib import Path
 from time import time
 
+from catan_engine.actions import Action, ActionType
+from catan_engine.chance import (
+    CHANCE_VERSION,
+    ChanceOutcome,
+    DrawOutcome,
+    RollOutcome,
+    StealOutcome,
+    outcome_from_dict,
+    outcome_to_dict,
+)
+from catan_engine.observation import create_observation
+from catan_engine.resources import resource_dict_to_json
+from catan_engine.state import RULES_VERSION, GameState
 
+REPLAY_VERSION = 1
 DEFAULT_REPLAY_DIR = Path("data/replays")
 
 
-def save_replay(result: dict, path: str | None = None) -> str:
+class ReplayFormatError(ValueError):
+    """A replay is invalid or uses an unsupported format."""
+
+
+class StopReason(str, Enum):
+    FINISHED = "finished"
+    TURN_CAP = "turn_cap"
+    ACTION_CAP = "action_cap"
+    ERROR = "error"
+
+
+@dataclass(frozen=True)
+class ReplayHeader:
+    seed: int
+    initial_state: GameState
+    agents: tuple[dict | None, dict | None] = (None, None)
+    created_at: str = field(default_factory=lambda: datetime.now(UTC).isoformat())
+    engine_git_sha: str | None = None
+    observation_version: int | None = None
+    replay_version: int = REPLAY_VERSION
+    rules_version: int = RULES_VERSION
+    chance_version: int = CHANCE_VERSION
+
+
+@dataclass(frozen=True)
+class ReplayEvent:
+    ply: int
+    action: Action
+    actor: int
+    outcomes: tuple[ChanceOutcome, ...] = ()
+    telemetry: dict | None = None
+
+
+@dataclass(frozen=True)
+class ReplayResult:
+    winner: int | None
+    final_vp: tuple[int, int]
+    stop_reason: StopReason
+    truncated: bool
+
+
+@dataclass(frozen=True)
+class Replay:
+    header: ReplayHeader
+    events: tuple[ReplayEvent, ...]
+    result: ReplayResult
+
+
+@dataclass(frozen=True)
+class LegacyReplay:
+    """An old simulator result, with its original fields for summary consumers."""
+
+    summary: dict
+
+
+def _public_header(header: ReplayHeader) -> dict:
+    return {
+        "replay_version": header.replay_version,
+        "rules_version": header.rules_version,
+        "chance_version": header.chance_version,
+        "observation_version": header.observation_version,
+        "engine_git_sha": header.engine_git_sha,
+        "created_at": header.created_at,
+    }
+
+
+def _encode_event(event: ReplayEvent) -> dict:
+    return {
+        "ply": event.ply,
+        "action": event.action.to_dict(),
+        "actor": event.actor,
+        "outcomes": [outcome_to_dict(outcome) for outcome in event.outcomes],
+    }
+
+
+def _encode_result(result: ReplayResult) -> dict:
+    return {
+        "winner": result.winner,
+        "final_vp": list(result.final_vp),
+        "stop_reason": result.stop_reason.value,
+        "truncated": result.truncated,
+    }
+
+
+def encode_replay(replay: Replay | LegacyReplay) -> dict:
+    """Encode a typed archive or legacy summary as a JSON object."""
+    if isinstance(replay, LegacyReplay):
+        return {**deepcopy(replay.summary), "kind": "legacy_summary"}
+    header = replay.header
+    events = []
+    for event in replay.events:
+        encoded = _encode_event(event)
+        if event.telemetry is not None:
+            encoded["telemetry"] = deepcopy(event.telemetry)
+        events.append(encoded)
+    return {
+        "kind": "archive",
+        "header": {
+            **_public_header(header),
+            "seed": header.seed,
+            "agents": deepcopy(list(header.agents)),
+            "initial_state": deepcopy(header.initial_state.to_dict()),
+        },
+        "events": events,
+        "result": _encode_result(replay.result),
+    }
+
+
+def _integer(value: object, name: str, *, minimum: int | None = None) -> int:
+    if type(value) is not int or (minimum is not None and value < minimum):
+        raise ReplayFormatError(f"invalid {name}: {value!r}")
+    return value
+
+
+def _seat(value: object) -> int:
+    if type(value) is not int or value not in (0, 1):
+        raise ReplayFormatError(f"invalid seat: {value!r}")
+    return value
+
+
+def _object(value: object, name: str) -> dict:
+    if not isinstance(value, dict):
+        raise ReplayFormatError(f"{name} must be a JSON object")
+    return value
+
+
+def _decode_header(data: dict) -> ReplayHeader:
+    for field_name, version in (
+        ("replay_version", REPLAY_VERSION), ("rules_version", RULES_VERSION), ("chance_version", CHANCE_VERSION),
+    ):
+        if _integer(data[field_name], field_name) != version:
+            raise ReplayFormatError(f"unsupported {field_name}: {data[field_name]}")
+    agents = data["agents"]
+    if not isinstance(agents, list) or len(agents) != 2 or any(
+        agent is not None and not isinstance(agent, dict) for agent in agents
+    ):
+        raise ReplayFormatError("agents must contain two seat descriptors or nulls")
+    created_at = data["created_at"]
+    if not isinstance(created_at, str) or datetime.fromisoformat(created_at).utcoffset() is None:
+        raise ReplayFormatError("created_at must be an ISO 8601 timestamp with a UTC offset")
+    sha = data["engine_git_sha"]
+    if sha is not None and not isinstance(sha, str):
+        raise ReplayFormatError("engine_git_sha must be a string or null")
+    observation_version = data["observation_version"]
+    if observation_version is not None:
+        _integer(observation_version, "observation_version", minimum=1)
+    snapshot = _object(data["initial_state"], "initial_state")
+    if _integer(snapshot["rules_version"], "initial_state.rules_version") != RULES_VERSION:
+        raise ReplayFormatError("initial state rules_version differs from the replay header")
+    counters = _object(snapshot["chance_counters"], "initial_state.chance_counters")
+    for kind in ("roll", "steal", "draw"):
+        _integer(counters[kind], f"{kind} counter", minimum=0)
+    state = GameState.from_dict(deepcopy(snapshot))
+    if snapshot.keys() != state.to_dict().keys() or len(state.players) != 2:
+        raise ReplayFormatError("initial_state must contain a full two-player GameState snapshot")
+    return ReplayHeader(
+        seed=_integer(data["seed"], "seed"),
+        initial_state=state,
+        agents=(deepcopy(agents[0]), deepcopy(agents[1])),
+        created_at=created_at,
+        engine_git_sha=sha,
+        observation_version=observation_version,
+    )
+
+
+def _decode_event(data: dict, ply: int) -> ReplayEvent:
+    if _integer(data["ply"], "ply") != ply:
+        raise ReplayFormatError(f"expected event ply {ply}, got {data['ply']}")
+    actor = _seat(data["actor"])
+    decision = _object(data["action"], "action")
+    if _seat(decision["player_id"]) != actor:
+        raise ReplayFormatError(f"event actor differs from action player at ply {ply}")
+    _object(decision["payload"], "action payload")
+    action = Action.from_dict(deepcopy(decision))
+    outcomes = data["outcomes"]
+    if not isinstance(outcomes, list):
+        raise ReplayFormatError(f"outcomes must be an array at ply {ply}")
+    resolved = tuple(outcome_from_dict(_object(item, "chance outcome")) for item in outcomes)
+    expected = {
+        ActionType.ROLL_DICE: RollOutcome,
+        ActionType.STEAL_RESOURCE: StealOutcome,
+        ActionType.BUY_DEV_CARD: DrawOutcome,
+    }.get(action.type)
+    if action.type == ActionType.PLAY_KNIGHT and action.payload.get("target_player") is not None:
+        expected = StealOutcome
+    if len(resolved) != (0 if expected is None else 1) or (resolved and not isinstance(resolved[0], expected)):
+        raise ReplayFormatError(f"unexpected chance outcomes at ply {ply} for {action.type.name}")
+    telemetry = data.get("telemetry")
+    if telemetry is not None:
+        _object(telemetry, "telemetry")
+    return ReplayEvent(ply, action, actor, resolved, deepcopy(telemetry))
+
+
+def _decode_result(data: dict) -> ReplayResult:
+    reason = StopReason(data["stop_reason"])
+    winner = data["winner"]
+    if winner is not None:
+        _seat(winner)
+    if (winner is not None) != (reason == StopReason.FINISHED):
+        raise ReplayFormatError("winner is required exactly when stop_reason is finished")
+    scores = data["final_vp"]
+    if not isinstance(scores, list) or len(scores) != 2:
+        raise ReplayFormatError("final_vp must contain one score per seat")
+    final_vp = (_integer(scores[0], "final VP", minimum=0), _integer(scores[1], "final VP", minimum=0))
+    truncated = data["truncated"]
+    if type(truncated) is not bool or truncated != (reason in (StopReason.TURN_CAP, StopReason.ACTION_CAP)):
+        raise ReplayFormatError("truncated must be true exactly for turn_cap and action_cap")
+    return ReplayResult(winner, final_vp, reason, truncated)
+
+
+def decode_replay(data: dict) -> Replay | LegacyReplay:
+    """Validate an archive JSON object or recognize a summary-only legacy file."""
+    try:
+        _object(data, "replay")
+        kind = data.get("kind")
+        legacy_fields = {"seed", "winner", "final_score", "final_state_summary", "action_log", "turn_count"}
+        archive_fields = {"header", "events", "replay_version"}
+        if kind == "legacy_summary" or (
+            kind is None and legacy_fields.intersection(data) and not archive_fields.intersection(data)
+        ):
+            return LegacyReplay(deepcopy({key: value for key, value in data.items() if key != "kind"}))
+        if kind != "archive":
+            raise ReplayFormatError(f"expected archive or legacy_summary, got {kind!r}")
+        header = _decode_header(_object(data["header"], "header"))
+        events = data["events"]
+        if not isinstance(events, list):
+            raise ReplayFormatError("events must be an array")
+        return Replay(
+            header,
+            tuple(_decode_event(_object(event, "event"), ply) for ply, event in enumerate(events, 1)),
+            _decode_result(_object(data["result"], "result")),
+        )
+    except ReplayFormatError:
+        raise
+    except (AttributeError, KeyError, TypeError, ValueError) as exc:
+        raise ReplayFormatError(f"invalid replay: {exc}") from exc
+
+
+def player_view(replay: Replay, seat: int) -> dict:
+    """Project an archive for one seat under AlphaHex's public-resource policy."""
+    _seat(seat)
+    initial = replay.header.initial_state
+    observation = create_observation(initial, seat)
+    for public_player, player in zip(observation["public_players"], initial.players, strict=True):
+        public_player["resources"] = resource_dict_to_json(player.resources)
+        public_player["new_dev_card_count"] = sum(player.new_dev_cards.values())
+    events = []
+    for event in replay.events:
+        encoded = _encode_event(event)
+        if event.actor != seat:
+            encoded["outcomes"] = [
+                {"kind": "draw"} if isinstance(outcome, DrawOutcome) else outcome_to_dict(outcome)
+                for outcome in event.outcomes
+            ]
+        events.append(encoded)
+    result = _encode_result(replay.result)
+    result["final_vp"][1 - seat] = None
+    return {
+        "kind": "player_view",
+        "seat": seat,
+        "header": {
+            **_public_header(replay.header),
+            "initial_state": {
+                **observation,
+                "config": initial.config.to_dict(),
+                "dev_cards_remaining": len(initial.dev_card_deck),
+                "turn_owner": initial.turn_owner(),
+            },
+        },
+        "events": events,
+        "result": result,
+    }
+
+
+def save_replay(result: Replay | LegacyReplay | dict, path: str | None = None) -> str:
+    """Save a typed archive or a legacy simulator result without changing old call sites."""
+    payload = result if isinstance(result, dict) else encode_replay(result)
+    seed = result.header.seed if isinstance(result, Replay) else payload.get("seed", 0)
     replay_dir = DEFAULT_REPLAY_DIR
-    replay_dir.mkdir(parents=True, exist_ok=True)
     if path is None:
-        seed = result.get("seed", 0)
         stamp = int(time() * 1000)
         target = replay_dir / f"replay_seed_{seed}_{stamp}.json"
     else:
         target = Path(path)
-        if not target.is_absolute():
-            target = Path(path)
-        target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(json.dumps(result, indent=2), encoding="utf-8")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(json.dumps(payload, indent=2, allow_nan=False), encoding="utf-8")
     return str(target)
 
 
@@ -30,6 +346,11 @@ def list_replays() -> list[str]:
 
 
 def load_replay(filename: str) -> dict:
+    """Read a validated JSON object for existing API and spectator consumers."""
     safe_name = Path(filename).name
     path = DEFAULT_REPLAY_DIR / safe_name
-    return json.loads(path.read_text(encoding="utf-8"))
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (ValueError, UnicodeError) as exc:
+        raise ReplayFormatError(f"invalid replay JSON: {exc}") from exc
+    return encode_replay(decode_replay(payload))
