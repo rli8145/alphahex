@@ -43,6 +43,11 @@ def _choose(bot: MCTSBot, state, seed: int = 0):
     return bot.choose_action({"player_id": state.current_player, "_state": state}, get_legal_actions(state), random.Random(seed))
 
 
+def _stolen(state) -> str | None:
+    """The resource the last action stole, from its recorded chance outcome (T1.2 log)."""
+    return state.action_log[-1].get("chance", {}).get("resource")
+
+
 @pytest.fixture
 def applied_actions(monkeypatch):
     """Records every successor the bot builds through ``apply_action``."""
@@ -182,7 +187,7 @@ def test_knight_largest_army_win_across_steal_outcomes() -> None:
         for seed in range(12):
             next_state = apply_action(state, action, random.Random(seed))
             assert next_state.winner == 0
-            stolen.add(next_state.action_log[-1]["payload"].get("stolen_resource"))
+            stolen.add(_stolen(next_state))
         assert len(stolen) > 1, "steal outcome should vary while the win doesn't"
     action = _choose(_bot(), state)
     assert action.action_type == ActionType.PLAY_KNIGHT
@@ -193,7 +198,7 @@ def test_hidden_vp_draw_is_not_a_guaranteed_win() -> None:
     state = hidden_vp_draw_state()
     legal = get_legal_actions(state)
     buy = next(a for a in legal if a.action_type == ActionType.BUY_DEV_CARD)
-    assert apply_action(state, buy).winner == 0  # it would win, but only because of the hidden deck
+    assert apply_action(state, buy, random.Random(0)).winner == 0  # it would win, but only because of the hidden deck
     assert _immediate_winning_actions(state, legal) == []
     candidates = _candidate_actions(state, 0, legal, 6, DEFAULT_WEIGHTS, None, random.Random(0))
     assert {a.action_type for a in candidates} == {ActionType.BUY_DEV_CARD, ActionType.END_TURN}
@@ -211,19 +216,50 @@ def test_wins_kept_up_to_cap_inside_the_tree() -> None:
 # --- END_TURN competes at the root -----------------------------------------------------------
 
 
+def _record_for(evaluations: dict, action) -> dict:
+    return evaluations[action_key(action)]
+
+
 def test_root_evaluates_every_candidate_including_end_turn() -> None:
     state = trade_only_state()
     bot = _bot(iterations=1, branch_limit=6)
     action = _choose(bot, state)
     evaluations = bot.last_root_evaluations
     assert evaluations is not None and len(evaluations) == 6
-    assert "END_TURN" in evaluations
+    assert any(item["label"] == "END_TURN" for item in evaluations.values())
     assert all(item["initial_value"] is not None for item in evaluations.values())
     # With one iteration the only rollout goes to the best-evaluated child, not list order.
-    best = max(item["initial_value"] for item in evaluations.values())
-    chosen = next(item for label, item in evaluations.items() if item["visits"] == 1)
-    assert chosen["initial_value"] == best
-    assert apply_action(state, action) is not None
+    best_initial = max(item["initial_value"] for item in evaluations.values())
+    visited = [item for item in evaluations.values() if item["visits"] == 1]
+    assert len(visited) == 1 and visited[0]["initial_value"] == best_initial
+    # The final choice compares Q (preview counted as one pseudo-visit), not visits.
+    assert _record_for(evaluations, action)["q"] == max(item["q"] for item in evaluations.values())
+
+
+def test_final_choice_survives_a_reversing_first_rollout() -> None:
+    # Review case: trade-only, seed 0, 1 iteration, cap 2. The first rollout drops the
+    # visited child's Q below END_TURN's preview, so END_TURN must be played.
+    state = trade_only_state()
+    bot = _bot(iterations=1, branch_limit=2)
+    action = _choose(bot, state, seed=0)
+    evaluations = bot.last_root_evaluations
+    visited = next(item for item in evaluations.values() if item["visits"] == 1)
+    assert visited["initial_value"] > visited["q"]
+    assert action.action_type == ActionType.END_TURN
+    assert _record_for(evaluations, action)["visits"] == 0
+
+
+def test_final_root_choice_prefers_q_over_a_single_visit() -> None:
+    from catan_bots.mcts_bot import _final_root_choice, _Node
+
+    state = trade_only_state()
+    visited = _Node(state=state, player_id=0, initial_value=0.885, visits=1, value=0.876)
+    fresh = _Node(state=state, player_id=0, initial_value=0.882)
+    assert _final_root_choice([visited, fresh]) is fresh
+    # Lazy (non-MAIN) roots keep the most-visited rule.
+    lazy_a = _Node(state=state, player_id=0, visits=3, value=1.5)
+    lazy_b = _Node(state=state, player_id=0, visits=1, value=0.9)
+    assert _final_root_choice([lazy_a, lazy_b]) is lazy_a
 
 
 @pytest.mark.parametrize("branch_limit", [1, 6])
@@ -268,7 +304,8 @@ def test_main_previews_are_bounded_per_type(applied_actions, branch_limit: int) 
     assert len(legal) > 70
     _candidate_actions(state, 0, legal, branch_limit, DEFAULT_WEIGHTS, None, random.Random(0))
     per_type = max(2, -(-branch_limit // len(types)))
-    assert len(applied_actions) <= per_type * len(types)
+    distinct_dev_cards = len(set(state.dev_card_deck))  # BUY_DEV_CARD is scored by expectation
+    assert len(applied_actions) <= per_type * len(types) + distinct_dev_cards
     assert len(applied_actions) < len(legal) // 3
 
 
@@ -278,3 +315,114 @@ def test_win_scan_successors_are_reused(applied_actions) -> None:
     _candidate_actions(state, 0, legal, 2, DEFAULT_WEIGHTS, None, random.Random(0))
     roads = [action_key(a) for a in legal if a.action_type == ActionType.BUILD_ROAD]
     assert all(applied_actions.count(key) == 1 for key in roads), applied_actions
+
+
+# --- Chance and hidden information in search ------------------------------------------------
+
+
+def test_search_does_not_consume_the_callers_rng() -> None:
+    state = trade_heavy_state()
+    rng = random.Random(5)
+    before = rng.getstate()
+    _bot().choose_action({"player_id": 0, "_state": state}, get_legal_actions(state), rng)
+    assert rng.getstate() == before
+
+
+def test_knight_preview_does_not_replay_the_real_steal(monkeypatch) -> None:
+    state = knight_win_state()
+    state.players[0].played_knights = 0  # no Largest Army: knights are ordinary moves here
+    legal = get_legal_actions(state)
+    knight = next(a for a in legal if a.action_type == ActionType.PLAY_KNIGHT and a.payload.get("target_player") is not None)
+    previews: list = []
+    original = mcts_bot._successor
+
+    def recording(st, action, rng):
+        result = original(st, action, rng)
+        if result is not None and st is not None and action_key(action) == action_key(knight) and not previews:
+            previews.append(_stolen(result))
+        return result
+
+    monkeypatch.setattr(mcts_bot, "_successor", recording)
+    matches = trials = 0
+    for seed in range(24):
+        previews.clear()
+        _bot(iterations=1, branch_limit=len(legal)).choose_action(
+            {"player_id": 0, "_state": state}, legal, random.Random(seed)
+        )
+        if not previews:
+            continue
+        real = _stolen(apply_action(state, knight, random.Random(seed)))
+        trials += 1
+        matches += previews[0] == real
+    assert trials >= 20
+    # Independent search stream: the preview matches the real steal only by chance
+    # (about 3/8 for this hand), never on every seed.
+    assert matches < trials
+
+
+def test_hidden_deck_order_does_not_change_the_decision() -> None:
+    state = hidden_vp_draw_state()
+    swapped = hidden_vp_draw_state()
+    deck = swapped.dev_card_deck
+    deck[0], deck[5] = deck[5], deck[0]  # the VP card is no longer on top
+    assert state.dev_card_deck[0] != swapped.dev_card_deck[0]
+    for seed in range(4):
+        bots = [_bot(iterations=4), _bot(iterations=4)]
+        actions = [
+            bot.choose_action({"player_id": 0, "_state": st}, get_legal_actions(st), random.Random(seed))
+            for bot, st in zip(bots, (state, swapped), strict=True)
+        ]
+        assert actions[0] == actions[1]
+        assert bots[0].last_root_evaluations == bots[1].last_root_evaluations
+    buy = next(r for r in bots[0].last_root_evaluations.values() if r["label"] == "BUY_DEV_CARD")
+    assert buy["initial_value"] < 1.0  # scored by expectation, not by the winning top card
+
+
+def test_root_records_are_keyed_by_action() -> None:
+    # Road Building pairs that share a first edge used to overwrite each other.
+    from catan_engine.dev_cards import DevCard
+
+    state = road_building_two_road_win_state()
+    state.players[0].dev_cards[DevCard.VICTORY_POINT] = 0  # no win: the search must run
+    legal = get_legal_actions(state)
+    assert _immediate_winning_actions(state, legal) == []
+    bot = _bot(iterations=2, branch_limit=6)
+    bot.choose_action({"player_id": 0, "_state": state}, legal, random.Random(0))
+    records = bot.last_root_evaluations
+    labels = [record["label"] for record in records.values()]
+    assert len(set(labels)) < len(labels), "fixture should produce colliding policy labels"
+    by_key = {action_key(a): a for a in legal}
+    for key, record in records.items():
+        assert by_key[key].to_dict() == record["action"]
+
+
+# --- Setup and robber roots keep the original search -----------------------------------------
+
+
+def test_setup_root_is_not_eagerly_evaluated() -> None:
+    from catan_engine.state import initialize_game
+
+    state = initialize_game(seed=0)
+    bot = _bot()
+    action = _choose(bot, state)
+    assert action.payload["node_id"] == 32  # same first settlement as legacy on seed 0
+    assert all(r["initial_value"] is None for r in bot.last_root_evaluations.values())
+
+
+def test_robber_root_covers_candidates_in_order() -> None:
+    from catan_engine.actions import Action
+
+    state = end_turn_best_state()
+    state.phase = mcts_bot.Phase.ROLL
+    from catan_engine.chance import RollOutcome
+
+    state = apply_action(state, Action(ActionType.ROLL_DICE, 0), outcome=RollOutcome(7))
+    assert state.phase == mcts_bot.Phase.MOVE_ROBBER
+    legal = get_legal_actions(state)
+    bot = _bot()
+    _choose(bot, state)
+    records = bot.last_root_evaluations
+    assert all(r["initial_value"] is None for r in records.values())
+    budget = _effective_budget(state, 0, legal, iterations=4, rollout_depth=6, branch_limit=6)
+    visited = sum(1 for r in records.values() if r["visits"] > 0)
+    assert visited == min(budget.iterations, budget.branch_limit)

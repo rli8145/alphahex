@@ -14,7 +14,7 @@ from catan_bots.value_network import (
     extract_state_features,
     load_value_network,
 )
-from catan_engine.actions import Action, ActionType, Phase
+from catan_engine.actions import Action, ActionType, Phase, action_key
 from catan_engine.resources import Resource
 from catan_engine.rules import (
     CITY_COST,
@@ -182,7 +182,13 @@ class MCTSBot(Bot):
         if state.phase in {Phase.ROLL, Phase.STEAL}:
             self._record_policy({action_policy_label(legal_actions[0]): 1.0})
             return legal_actions[0]
-        winning_actions = _immediate_winning_actions(state, legal_actions)
+        # Search draws all chance (previews, rollouts, tie-breaks) from its own stream,
+        # derived from the caller's RNG state without consuming it, so a preview can't
+        # replay the real dice/steal/draw outcome. Hidden deck order is never read: the
+        # search runs on a canonically ordered, reshuffled copy of the remaining deck.
+        rng = _search_rng(rng)
+        _determinize_dev_deck(state, rng)
+        winning_actions = _immediate_winning_actions(state, legal_actions, rng)
         if winning_actions:
             self._record_policy({action_policy_label(winning_actions[0]): 1.0})
             return winning_actions[0]
@@ -214,7 +220,11 @@ class MCTSBot(Bot):
             self._record_policy({action_policy_label(root_candidates[0][0]): 1.0})
             return root_candidates[0][0]
 
-        root = self._evaluated_root(state, player_id, root_candidates, rng)
+        if state.phase == Phase.MAIN:
+            root = self._evaluated_root(state, player_id, root_candidates, rng)
+        else:
+            # Setup and robber roots keep the original lazy, list-order expansion.
+            root = _Node(state=state.clone(), player_id=player_id, untried_actions=list(root_candidates))
         for _ in range(max(0, budget.iterations)):
             node = root
             search_state = state.clone()
@@ -254,7 +264,9 @@ class MCTSBot(Bot):
                 node = node.parent
 
         self.last_root_evaluations = {
-            action_policy_label(child.action): {
+            action_key(child.action): {
+                "action": child.action.to_dict(),
+                "label": action_policy_label(child.action),
                 "initial_value": child.initial_value,
                 "visits": child.visits,
                 "q": child.q(),
@@ -271,7 +283,7 @@ class MCTSBot(Bot):
         if temperature > 0.0:
             return _sample_root_action(root.children, root_candidates, temperature, rng)
         if root.children:
-            return max(root.children, key=lambda child: (child.visits, child.q())).action
+            return _final_root_choice(root.children).action
         return max(root_candidates, key=lambda item: item[1])[0]
 
     def _evaluated_root(
@@ -294,6 +306,13 @@ class MCTSBot(Bot):
             child_state = _successor(state, action, rng)
             if child_state is None:
                 continue
+            outcomes = _dev_card_outcomes(state, action)
+            if outcomes:
+                initial_value = sum(
+                    weight * _reward(outcome, player_id, self.weights, self.value_network) for weight, outcome in outcomes
+                )
+            else:
+                initial_value = _reward(child_state, player_id, self.weights, self.value_network)
             root.children.append(
                 _Node(
                     state=child_state,
@@ -301,7 +320,7 @@ class MCTSBot(Bot):
                     action=action,
                     prior=prior,
                     parent=root,
-                    initial_value=_reward(child_state, player_id, self.weights, self.value_network),
+                    initial_value=initial_value,
                     pending_expansion=True,
                 )
             )
@@ -404,6 +423,55 @@ class _Node:
             elif score == best_score:
                 best_children.append(child)
         return rng.choice(best_children)
+
+
+def _final_root_choice(children: list[_Node]) -> _Node:
+    """The root child to play.
+
+    Eagerly evaluated (MAIN) roots compare children by Q, counting the static preview as
+    one pseudo-visit exactly as selection does; visits only break ties. With a handful of
+    iterations a single rollout must not outrank a better-evaluated sibling just by being
+    visited. Other roots keep the original most-visited rule.
+    """
+    if any(child.initial_value is not None for child in children):
+        return max(children, key=lambda child: (child.q(), child.visits))
+    return max(children, key=lambda child: (child.visits, child.q()))
+
+
+def _search_rng(rng: random.Random) -> random.Random:
+    """An independent search stream derived from ``rng``'s state, leaving ``rng`` untouched."""
+    return random.Random(hash(rng.getstate()))
+
+
+def _determinize_dev_deck(state: GameState, rng: random.Random) -> None:
+    """Replace the hidden deck order with a search-only shuffle (in place, on a clone).
+
+    The deck is sorted first so the result depends only on its contents and ``rng``,
+    never on the real (hidden) order.
+    """
+    deck = sorted(state.dev_card_deck, key=lambda card: card.value)
+    rng.shuffle(deck)
+    state.dev_card_deck = deck
+
+
+def _dev_card_outcomes(state: GameState, action: Action) -> list[tuple[float, GameState]] | None:
+    """For BUY_DEV_CARD: (probability, successor) per distinct card left in the deck."""
+    if action.action_type != ActionType.BUY_DEV_CARD or not state.dev_card_deck:
+        return None
+    counts: dict[Any, int] = {}
+    for card in state.dev_card_deck:
+        counts[card] = counts.get(card, 0) + 1
+    total = len(state.dev_card_deck)
+    outcomes: list[tuple[float, GameState]] = []
+    for card in sorted(counts, key=lambda item: item.value):
+        drawn_first = state.clone()
+        drawn_first.dev_card_deck.remove(card)
+        drawn_first.dev_card_deck.insert(0, card)
+        try:
+            outcomes.append((counts[card] / total, apply_action(drawn_first, action, random.Random(0))))
+        except Exception:
+            return None
+    return outcomes
 
 
 def _with_dirichlet_noise(
@@ -997,6 +1065,15 @@ def _scored_main_candidates(
             for index in indexes
         ]
         scores = _score_successors(state, player_id, actions, successors, weights, value_network, policy_probs)
+        for position, action in enumerate(actions):
+            outcomes = _dev_card_outcomes(state, action) if successors[position] is not None else None
+            if outcomes:
+                # Score a dev-card buy by expectation over the unseen cards, never the
+                # (determinized) top card.
+                outcome_scores = _score_successors(
+                    state, player_id, [action] * len(outcomes), [o for _w, o in outcomes], weights, value_network, policy_probs
+                )
+                scores[position] = sum(w * v for (w, _o), v in zip(outcomes, outcome_scores, strict=True))
         scored = [
             _ScoredAction(action, score, successor)
             for action, score, successor in zip(actions, scores, successors, strict=True)
