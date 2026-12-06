@@ -80,3 +80,130 @@ def trade_heavy_state() -> GameState:
     state.setup_step = 99
     state.turn_number = 10
     return state
+
+
+def _main_turn(state: GameState) -> GameState:
+    state.current_player = 0
+    state.phase = Phase.MAIN
+    state.setup_step = 99
+    state.turn_number = 10
+    update_awards(state)
+    return state
+
+
+def _path_player(state: GameState, path_edges: int, roads: int) -> tuple[list[int], list[int]]:
+    """Give player 0 a settlement at the start of a simple path and its first ``roads`` roads."""
+    nodes, edges = _find_simple_path(state.board, path_edges)
+    player = state.players[0]
+    player.settlements = {nodes[0]}
+    player.settlements_remaining -= 1
+    player.roads = set(edges[:roads])
+    player.roads_remaining -= roads
+    player.resources = {resource: 0 for resource in Resource}
+    return nodes, edges
+
+
+def end_turn_best_state() -> GameState:
+    """Only 4:1 ore trades are possible; each one throws away 3 cards, so END_TURN is best."""
+    state = initialize_game(GameConfig(starting_player=0), seed=0)
+    _path_player(state, 1, 1)
+    state.players[0].resources[Resource.ORE] = 4
+    return _main_turn(state)
+
+
+def road_building_one_road_win_state() -> GameState:
+    """Target 4: settlement + VP card = 2 VP, 4 roads on a 5-edge path, a Road Building card.
+
+    A single extra road reaches length 5 and Longest Road (+2), so a one-edge Road Building
+    play wins (as does any two-edge play that includes a winning edge).
+    """
+    state = initialize_game(GameConfig(starting_player=0, target_vp=4), seed=0)
+    _path_player(state, 5, 4)
+    state.players[0].dev_cards[DevCard.VICTORY_POINT] = 1
+    state.players[0].dev_cards[DevCard.ROAD_BUILDING] = 1
+    return _main_turn(state)
+
+
+def road_building_two_road_win_state() -> GameState:
+    """Target 4: 2 VP and 3 roads, so only a two-edge Road Building play reaches length 5."""
+    state = initialize_game(GameConfig(starting_player=0, target_vp=4), seed=0)
+    _path_player(state, 5, 3)
+    state.players[0].dev_cards[DevCard.VICTORY_POINT] = 1
+    state.players[0].dev_cards[DevCard.ROAD_BUILDING] = 1
+    return _main_turn(state)
+
+
+def two_road_near_win_state() -> GameState:
+    """Same as the two-road position but with lumber + brick and no card: one road can't win.
+
+    Player 0 is within Longest Road range, so every road is win-scanned (and must not be
+    re-applied when it is previewed).
+    """
+    state = initialize_game(GameConfig(starting_player=0, target_vp=4), seed=0)
+    _path_player(state, 5, 3)
+    state.players[0].dev_cards[DevCard.VICTORY_POINT] = 1
+    state.players[0].resources[Resource.LUMBER] = 1
+    state.players[0].resources[Resource.BRICK] = 1
+    return _main_turn(state)
+
+
+def knight_win_state() -> GameState:
+    """Target 4: 2 VP, 2 played knights and a playable knight; Largest Army (+2) wins.
+
+    Player 1 has a settlement and a mixed hand, so knights can target a steal whose outcome
+    is random while the win is not. Friendly robber is off so the 1-VP opponent is a target.
+    """
+    state = initialize_game(GameConfig(starting_player=0, target_vp=4, friendly_robber=False), seed=0)
+    nodes, _edges = _path_player(state, 1, 1)
+    player = state.players[0]
+    player.dev_cards[DevCard.VICTORY_POINT] = 1
+    player.dev_cards[DevCard.KNIGHT] = 1
+    player.played_knights = 2
+    opponent = state.players[1]
+    far_node = max(state.board.nodes)
+    opponent.settlements = {far_node}
+    opponent.settlements_remaining -= 1
+    opponent.resources = {resource: 0 for resource in Resource}
+    opponent.resources[Resource.ORE] = 2
+    opponent.resources[Resource.GRAIN] = 1
+    opponent.resources[Resource.WOOL] = 1
+    return _main_turn(state)
+
+
+def hidden_vp_draw_state() -> GameState:
+    """Target 4: 3 VP and the dev-card deck's top card is a VP card.
+
+    Buying it would win, but the deck order is hidden, so it is not a guaranteed win.
+    """
+    state = initialize_game(GameConfig(starting_player=0, target_vp=4), seed=0)
+    _path_player(state, 1, 1)
+    player = state.players[0]
+    player.dev_cards[DevCard.VICTORY_POINT] = 2
+    player.resources[Resource.WOOL] = 1
+    player.resources[Resource.GRAIN] = 1
+    player.resources[Resource.ORE] = 1
+    state.dev_card_deck.insert(0, DevCard.VICTORY_POINT)
+    return _main_turn(state)
+
+
+def many_actions_state() -> GameState:
+    """Big hand plus every dev card: ~100 legal MAIN actions across all types."""
+    state = trade_heavy_state()
+    for card in (DevCard.KNIGHT, DevCard.YEAR_OF_PLENTY, DevCard.MONOPOLY, DevCard.ROAD_BUILDING):
+        state.players[0].dev_cards[card] = 1
+    state.players[1].settlements = {max(state.board.nodes)}
+    state.players[1].resources = {resource: 2 for resource in Resource}
+    return state
+
+
+def discard_state() -> GameState:
+    """Player 0 holds 15 cards and must discard 7 after a 7."""
+    state = initialize_game(GameConfig(starting_player=0), seed=0)
+    _path_player(state, 1, 1)
+    state.players[0].resources = {resource: 3 for resource in Resource}
+    state.current_player = 0
+    state.phase = Phase.DISCARD
+    state.setup_step = 99
+    state.turn_number = 10
+    state.pending_discards = {0}
+    return state
