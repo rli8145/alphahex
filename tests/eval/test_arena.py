@@ -3,7 +3,8 @@ from pathlib import Path
 
 import pytest
 
-from catan_engine.chance import CHANCE_VERSION
+from catan_engine.actions import ActionType
+from catan_engine.chance import CHANCE_VERSION, RollContext, SeededChance
 from catan_engine.replay import REPLAY_VERSION, decode_replay, reconstruct
 from catan_engine.state import RULES_VERSION, GameConfig
 from catan_eval import arena
@@ -33,6 +34,7 @@ def test_fixed_simulations_reproduce_across_serial_and_process_pool(tmp_path):
         assert summary["versions"]["chance"] == CHANCE_VERSION
         assert summary["versions"]["replay"] == REPLAY_VERSION
         assert "observation" in summary["versions"]
+        assert not Path(summary["run_dir"]).is_absolute()
         assert Path(summary["run_dir"], "report.md").is_file()
         assert Path(summary["run_dir"], "config.json").is_file()
 
@@ -77,14 +79,60 @@ def test_summary_scores_caps_as_draws_and_excludes_failed_pairs():
 
     summary = arena._summarize([
         (game(0, 0), game(1, 1)),
-        (game(0, truncated=True), game(1, failure={"kind": "illegal_action"})),
+        (game(0, truncated=True), game(1, failure={"kind": "illegal_action", "seat": 1})),
     ])
-    assert (summary["wins"], summary["draws"], summary["losses"]) == (2, 1, 0)
-    assert summary["score"] == pytest.approx(5 / 6)
+    assert (summary["wins"], summary["draws"], summary["losses"]) == (2, 1, 1)
+    assert summary["score"] == pytest.approx(0.625)
     assert summary["finished_games"] == 2 and summary["truncated_games"] == 1
     assert summary["errors"] == {"illegal_action": 1}
     assert summary["paired"]["complete_pairs"] == summary["paired"]["excluded_pairs"] == 1
-    assert summary["paired"]["score_ci95"] == [1.0, 1.0]
+    assert summary["errors_by_agent"] == {"a": {"illegal_action": 1}, "b": {}}
+    assert summary["paired"]["score"] == 1
+    assert summary["paired"]["score_ci95"] is None
+
+
+def test_arena_failure_is_attributed_to_the_same_agent_in_both_seats(tmp_path, monkeypatch):
+    real_factory = arena.create_agent
+
+    class BrokenAgent:
+        name = requested_spec = "broken"
+
+        def describe(self):
+            return {"name": "broken", "spec": "broken", "registry_version": 1, "config": {}, "model_digest": None}
+
+        def choose_action(self, observation, actions, rng):
+            raise RuntimeError("fault for attribution test")
+
+    monkeypatch.setattr(arena, "create_agent", lambda spec: BrokenAgent() if spec == "broken" else real_factory(spec))
+    output = tmp_path / "failed"
+    summary = arena.run_arena("random", "broken", pairs=1, max_turns=3, output_dir=output)
+    games = _games(output)
+    assert [game["failure"]["seat"] for game in games] == [1, 0]
+    assert [game["failure"]["agent"] for game in games] == ["b", "b"]
+    assert summary["errors_by_agent"] == {"a": {}, "b": {"agent_crash": 2}}
+    assert summary["score"] == 1 and summary["paired"]["score"] is None
+    report = (output / "report.md").read_text(encoding="utf-8")
+    assert "score not valid for gating: 2 failures" in report
+    assert report.index("Paired A score") < report.index("Game-level A score")
+
+
+def test_balanced_dice_couple_the_variate_within_a_mirrored_pair(tmp_path):
+    output = tmp_path / "balanced"
+    arena.run_arena(
+        "random", "greedy", pairs=1, config=GameConfig(balanced_dice=True, target_vp=50),
+        max_turns=24, output_dir=output,
+    )
+    traces = []
+    for game in _games(output):
+        replay = decode_replay(json.loads((output / game["replay_path"]).read_text(encoding="utf-8")))
+        traces.append([event.outcomes[0].total for event in replay.events if event.action.type == ActionType.ROLL_DICE])
+    assert len(traces[0]) == 24 and traces[0] == traces[1]
+
+    # The common variate is conditioned on the roller's seven history. It
+    # can map to a different outcome under the balanced law in another game.
+    normal = RollContext(0, True, ())
+    nudged = RollContext(0, True, (0, 0))
+    assert any(SeededChance(seed).roll(0, normal) != SeededChance(seed).roll(0, nudged) for seed in range(50))
 
 
 def test_arena_cli_writes_reports(tmp_path, capsys):

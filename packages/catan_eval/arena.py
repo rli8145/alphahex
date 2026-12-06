@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import random
 from collections import Counter, defaultdict
 from concurrent.futures import ProcessPoolExecutor
@@ -15,28 +16,33 @@ from statistics import mean
 
 from catan_engine.replay import save_replay
 from catan_engine.state import GameConfig
-from catan_eval.agents import Agent, create_agent
+from catan_eval.agents import AgentIdentity, create_agent
 from catan_eval.runner import play_game
 
 ARENA_REPORT_VERSION = 1
-SUITE_VERSION = 1
+SUITE_VERSION = 2
 SUITES = {
-    "dev": tuple(range(10_000, 10_032)),
-    "heldout": tuple(range(20_000, 20_032)),
+    "dev": tuple(range(10_000, 10_500)),
+    "heldout": tuple(range(20_000, 20_500)),
 }
 DEFAULT_OUTPUT_ROOT = Path("data/eval")
 BOOTSTRAP_REPLICATES = 2000
+MIN_BOOTSTRAP_PAIRS = 5
 
 
 def _play_pair(
     seed: int,
     *,
-    agents: tuple[Agent, Agent],
+    specs: tuple[str, str],
     config: GameConfig | None,
     max_turns: int,
     max_actions: int,
     directory: Path,
+    expected_agents: tuple[AgentIdentity, AgentIdentity] | None = None,
 ) -> tuple[dict, dict]:
+    agents = create_agent(specs[0]), create_agent(specs[1])
+    if expected_agents is not None and tuple(agent.describe() for agent in agents) != expected_agents:
+        raise RuntimeError("resolved arena agent changed during the run")
     games = []
     for a_seat in (0, 1):
         seats = agents if a_seat == 0 else agents[::-1]
@@ -47,6 +53,13 @@ def _play_pair(
         assert replay is not None
         path = Path("replays") / f"{seed}-a{a_seat}.json"
         save_replay(replay, str(directory / path))
+        failure = None
+        if result.failure is not None:
+            failure = {
+                **asdict(result.failure),
+                "phase": result.failure.phase.name,
+                "agent": "a" if result.failure.seat == a_seat else "b",
+            }
         games.append({
             "report_version": ARENA_REPORT_VERSION,
             "seed": seed,
@@ -66,8 +79,8 @@ def _play_pair(
             "turn_count": result.state.turn_number,
             "stop_reason": result.stop_reason.value,
             "truncated": result.truncated,
-            "failure": asdict(result.failure) if result.failure is not None else None,
-            "decisions": [asdict(decision) for decision in result.decisions],
+            "failure": failure,
+            "decisions": [{**asdict(decision), "phase": decision.phase.name} for decision in result.decisions],
             "replay_path": path.as_posix(),
         })
     return games[0], games[1]
@@ -95,7 +108,7 @@ def _paired_analysis(pairs: list[tuple[dict, dict]]) -> dict:
         if first_score is not None and second_score is not None:
             pair_scores.append((first_score + second_score) / 2)
     interval = None
-    if pair_scores:
+    if len(pair_scores) >= MIN_BOOTSTRAP_PAIRS:
         rng = random.Random(0)
         samples = sorted(
             mean(rng.choices(pair_scores, k=len(pair_scores))) for _ in range(BOOTSTRAP_REPLICATES)
@@ -105,7 +118,8 @@ def _paired_analysis(pairs: list[tuple[dict, dict]]) -> dict:
         "complete_pairs": len(pair_scores),
         "excluded_pairs": len(pairs) - len(pair_scores),
         "score": mean(pair_scores) if pair_scores else None,
-        "bootstrap_replicates": BOOTSTRAP_REPLICATES,
+        "bootstrap_replicates": BOOTSTRAP_REPLICATES if interval is not None else 0,
+        "minimum_ci_pairs": MIN_BOOTSTRAP_PAIRS,
         "score_ci95": interval,
     }
 
@@ -114,6 +128,7 @@ def _summarize(pairs: list[tuple[dict, dict]]) -> dict:
     games = [game for pair in pairs for game in pair]
     scores = Counter()
     errors = Counter()
+    errors_by_agent = {"a": Counter(), "b": Counter()}
     stop_reasons = Counter()
     margins = []
     latencies = {"a": defaultdict(list), "b": defaultdict(list)}
@@ -121,11 +136,15 @@ def _summarize(pairs: list[tuple[dict, dict]]) -> dict:
     starting_seat_wins = 0
     for game in games:
         stop_reasons[game["stop_reason"]] += 1
+        a_seat = game["a_seat"]
         if game["failure"] is not None:
-            errors[game["failure"]["kind"]] += 1
+            failure = game["failure"]
+            role = "a" if failure["seat"] == a_seat else "b"
+            errors[failure["kind"]] += 1
+            errors_by_agent[role][failure["kind"]] += 1
+            scores[float(role == "b")] += 1
         else:
             scores[_game_score(game)] += 1
-            a_seat = game["a_seat"]
             margins.append(game["final_vp"][a_seat] - game["final_vp"][1 - a_seat])
             starting_seat_wins += game["winner"] == game["starting_seat"]
         for decision in game["decisions"]:
@@ -158,6 +177,7 @@ def _summarize(pairs: list[tuple[dict, dict]]) -> dict:
         "starting_seat_wins": starting_seat_wins,
         "stop_reasons": dict(stop_reasons),
         "errors": dict(errors),
+        "errors_by_agent": {role: dict(counts) for role, counts in errors_by_agent.items()},
         "deadline_fallbacks": fallbacks,
         "latency_by_agent_and_phase": by_agent,
         "paired": _paired_analysis(pairs),
@@ -170,28 +190,36 @@ def _report(summary: dict) -> str:
     paired = summary["paired"]
     interval = paired["score_ci95"]
     paired_score = paired["score"]
+    failures = sum(summary["errors"].values())
     lines = [
         "# Arena report",
         "",
         f"Agent A `{a['spec']}` vs Agent B `{b['spec']}`",
         f"Suite `{summary['suite']}` v{summary['suite_version']} with {len(summary['seeds'])} seed pairs",
         "",
+    ]
+    if failures:
+        lines.extend([f"**score not valid for gating: {failures} failures**", ""])
+    lines.extend([
         "| Metric | Result |",
         "| --- | --- |",
-        f"| A wins / draws / losses | {summary['wins']} / {summary['draws']} / {summary['losses']} |",
-        f"| A score | {f'{score:.1%}' if score is not None else 'Unavailable'} |",
-        f"| Finished / truncated / failed | {summary['finished_games']} / {summary['truncated_games']} / {sum(summary['errors'].values())} |",
-        f"| Mean A VP margin | {summary['mean_vp_margin']} |",
-        f"| Complete / excluded pairs | {paired['complete_pairs']} / {paired['excluded_pairs']} |",
         f"| Paired A score | {f'{paired_score:.1%}' if paired_score is not None else 'Unavailable'} |",
         f"| Paired score 95% bootstrap CI | {f'{interval[0]:.1%} to {interval[1]:.1%}' if interval else 'Unavailable'} |",
+        f"| Complete / excluded pairs | {paired['complete_pairs']} / {paired['excluded_pairs']} |",
+        f"| A wins / draws / losses | {summary['wins']} / {summary['draws']} / {summary['losses']} |",
+        f"| Game-level A score | {f'{score:.1%}' if score is not None else 'Unavailable'} |",
+        f"| Finished / truncated / failed | {summary['finished_games']} / {summary['truncated_games']} / {failures} |",
+        f"| Mean A VP margin | {summary['mean_vp_margin']} |",
         "",
-        "Caps count as draws. Failures are excluded from scoring, and paired estimates use complete pairs.",
+        "Caps count as draws. Game-level scoring charges each failure as a loss to the failing agent. "
+        f"Paired estimates use complete pairs, with at least {MIN_BOOTSTRAP_PAIRS} required for a confidence interval.",
         "",
-    ]
+    ])
     if summary["errors"]:
-        errors = ", ".join(f"{kind} ({count})" for kind, count in sorted(summary["errors"].items()))
-        lines.extend([f"Failures by kind: {errors}.", ""])
+        for role, counts in summary["errors_by_agent"].items():
+            if counts:
+                errors = ", ".join(f"{kind} ({count})" for kind, count in sorted(counts.items()))
+                lines.extend([f"Agent {role.upper()} failures — {errors}.", ""])
     lines.extend([
         "| Agent | Phase | Decisions | p50 (s) | p95 (s) | Max (s) |",
         "| --- | --- | ---: | ---: | ---: | ---: |",
@@ -231,12 +259,14 @@ def run_arena(
     action_cap = max_actions if max_actions is not None else max_turns * 200
     seeds = SUITES[suite][:pairs]
     agents = create_agent(agent_a), create_agent(agent_b)
+    identities = agents[0].describe(), agents[1].describe()
     run_id = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
     directory = (output_dir if output_dir is not None else DEFAULT_OUTPUT_ROOT / run_id).resolve()
+    relative_directory = Path(os.path.relpath(directory)).as_posix()
     directory.mkdir(parents=True, exist_ok=False)
     play_pair = partial(
-        _play_pair, agents=agents, config=config, max_turns=max_turns,
-        max_actions=action_cap, directory=directory,
+        _play_pair, specs=(agent_a, agent_b), config=config, max_turns=max_turns,
+        max_actions=action_cap, directory=directory, expected_agents=identities,
     )
     completed = []
     with (directory / "games.jsonl").open("w", encoding="utf-8") as stream:
@@ -259,14 +289,14 @@ def run_arena(
         "suite_version": SUITE_VERSION,
         "seeds": list(seeds),
         "requested_specs": [agent.requested_spec for agent in agents],
-        "agents": [agent.describe() for agent in agents],
+        "agents": list(identities),
         "versions": completed[0][0]["versions"],
         "config": config.to_dict() if config is not None else None,
         "max_turns": max_turns,
         "max_actions": action_cap,
         "workers": min(workers, pairs),
     }
-    summary = {**metadata, **_summarize(completed), "run_dir": str(directory)}
+    summary = {**metadata, **_summarize(completed), "run_dir": relative_directory}
     for name, data in (("config.json", metadata), ("summary.json", summary)):
         (directory / name).write_text(json.dumps(data, indent=2, allow_nan=False) + "\n", encoding="utf-8")
     (directory / "report.md").write_text(_report(summary), encoding="utf-8")
