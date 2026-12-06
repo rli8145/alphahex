@@ -37,19 +37,23 @@ def calculate_longest_road(board, state: GameState, player_id: int) -> int:
         for node_id in opponent.settlements | opponent.cities
     }
 
-    def dfs(node_id: int, used_edges: set[int], start_node: int) -> int:
-        if node_id in blocked_nodes and node_id != start_node:
-            return 0
+    # A route is an edge-simple trail. It may *start* at a node holding an opponent
+    # building, but every later arrival at such a node ends the route, including a
+    # return to the start node after going around a loop.
+    def extend(node_id: int, used_edges: set[int]) -> int:
         best = 0
-        for next_node, edge_id in graph.get(node_id, []):
+        for next_node, edge_id in graph[node_id]:
             if edge_id in used_edges:
                 continue
+            if next_node in blocked_nodes:
+                best = max(best, 1)
+                continue
             used_edges.add(edge_id)
-            best = max(best, 1 + dfs(next_node, used_edges, start_node))
+            best = max(best, 1 + extend(next_node, used_edges))
             used_edges.remove(edge_id)
         return best
 
-    return max((dfs(node_id, set(), node_id) for node_id in graph), default=0)
+    return max((extend(node_id, set()) for node_id in graph), default=0)
 
 
 def update_longest_road(state: GameState) -> None:
