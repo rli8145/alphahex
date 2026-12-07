@@ -56,39 +56,18 @@ export default function PlayerPanel({
 }) {
   const player = state.players[playerId];
   const isHuman = playerId === HUMAN_ID;
-  const isTurn = state.current_player === playerId && (!spectator || state.phase !== "GAME_OVER");
-  const showHand = isHuman || spectator;
-  const resourceTotal = totalResources(player.resources);
-  const devTotal = totalDev(player);
+  const isTurn = state.current_player === playerId && state.phase !== "GAME_OVER";
+  const showHand = isHuman || spectator || player.total_vp != null;
+  const resourceTotal = player.resource_count ?? totalResources(player.resources);
+  const devTotal = player.dev_card_count ?? totalDev(player);
   const cardTotal = resourceTotal + devTotal;
-  const discardRisk = resourceTotal >= 10;
-  const vp = visibleVp(state, playerId) + (showHand ? victoryPointCards(player) : 0);
+  const discardRisk = resourceTotal > state.config.discard_limit;
+  const vp = player.total_vp ?? (spectator
+    ? visibleVp(state, playerId) + victoryPointCards(player)
+    : (isHuman ? state.own_total_vp : player.visible_vp));
 
   const [picker, setPicker] = useState(null);
   const [yopPick, setYopPick] = useState([]);
-
-  if (!showHand) {
-    return (
-      <div className={`panel player-panel ${isTurn ? "active-turn" : ""}`}>
-        <div className="player-head">
-          <span className="player-chip" style={{ background: PLAYER_COLORS[playerId] }} />
-          <h2>{playerName}</h2>
-          {isTurn && <span className="turn-tag">to move</span>}
-          <span className="vp-badge">{vp}/{targetVp} VP</span>
-        </div>
-
-        <p className="bot-model-note">Web version: heuristic MCTS only. No neural network.</p>
-
-        <div className="badges">
-          {state.longest_road_owner === playerId && <span className="badge">Longest Road</span>}
-          {state.largest_army_owner === playerId && <span className="badge">Largest Army ({player.played_knights})</span>}
-          {discardRisk && <span className="badge danger">Discard risk</span>}
-        </div>
-
-        <CardStats player={player} resourceTotal={resourceTotal} devTotal={devTotal} cardTotal={cardTotal} discardRisk={discardRisk} />
-      </div>
-    );
-  }
 
   const playable = (c) => !spectator && !!PLAY_TYPE[c] && (byType[PLAY_TYPE[c]]?.length ?? 0) > 0;
   const cardActive = (c) =>
@@ -136,7 +115,10 @@ export default function PlayerPanel({
     }
   };
 
-  const held = DEV_CARD_ORDER.filter((card) => (player.dev_cards[card] || 0) + (player.new_dev_cards[card] || 0) > 0);
+  const held = showHand
+    ? DEV_CARD_ORDER.filter((card) => (player.dev_cards[card] || 0) + (player.new_dev_cards[card] || 0) > 0)
+    : [];
+  const played = DEV_CARD_ORDER.filter((card) => player.played_dev_cards?.[card] > 0);
 
   return (
     <div className={`panel player-panel ${isTurn ? "active-turn" : ""}`}>
@@ -146,6 +128,8 @@ export default function PlayerPanel({
         {isTurn && <span className="turn-tag">to move</span>}
         <span className="vp-badge">{vp}/{targetVp} VP</span>
       </div>
+
+      {!isHuman && !spectator && <p className="bot-model-note">Web version: heuristic MCTS only. No neural network.</p>}
 
       <div className="badges">
         {state.longest_road_owner === playerId && <span className="badge">Longest Road</span>}
@@ -166,7 +150,12 @@ export default function PlayerPanel({
 
       <div className="dev-hand">
         <span className="dev-hand-label">Dev cards</span>
-        {held.length === 0 ? (
+        {!showHand ? (
+          <div className="dev-hand-cards">
+            <span className="dev-card" title="Held from earlier turns">{player.old_dev_card_count} old</span>
+            <span className="dev-card" title="Bought this turn">{player.new_dev_card_count} new</span>
+          </div>
+        ) : held.length === 0 ? (
           <span className="dev-hand-empty">none</span>
         ) : (
           <div className="dev-hand-cards">
@@ -189,6 +178,23 @@ export default function PlayerPanel({
           </div>
         )}
       </div>
+
+      {player.played_dev_cards && (
+        <div className="dev-hand">
+          <span className="dev-hand-label">Played dev cards</span>
+          {played.length === 0 ? (
+            <span className="dev-hand-empty">none</span>
+          ) : (
+            <div className="dev-hand-cards">
+              {played.map((card) => (
+                <span className="dev-card" key={card}>
+                  {DEV_CARD_META[card].label} ×{player.played_dev_cards[card]}
+                </span>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
 
       {picker === "MONOPOLY" && (byType.PLAY_MONOPOLY?.length ?? 0) > 0 && (
         <div className="inset">

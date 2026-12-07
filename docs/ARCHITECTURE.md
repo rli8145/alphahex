@@ -42,27 +42,26 @@ data/training/       gitignored: selfplay.jsonl, checkpoint history, leaderboard
 ## Runtime data flow (web game)
 
 ```text
-Browser (App.jsx)                       FastAPI (stateless)                         Engine / Bot
+Browser (App.jsx)                       FastAPI (local game sessions)               Engine / Bot
 -----------------                       -------------------                         ------------
-POST /games/new {seed}   ------------>  initialize_game(seed)  ------------------>  board gen (~0.1-0.8 s)
-                         <------------  {state, observation, legal_actions}
+POST /games/new          ------------>  initialize_game(private seed)  ---------->  board gen (~0.1-0.8 s)
+                         <------------  {game_id, ply, observation, legal_actions, winner}
 human clicks a legal action
-POST /games/action {state, action} -->  GameState.from_dict(state)    (trusts client!)
+POST /games/action ------------------>  look up game_id and check ply
                                         rng = Random(rng_seed + len(action_log))
                                         apply_action(state, action, rng) -------->  is_legal_action() + mutate clone
-                         <------------  {state, legal_actions, observations, winner}
+                         <------------  updated human view and public action
 while bot to move:
-POST /games/bot-step {state} ------->   _BOT.choose_action(obs + "_state": full state) -> MCTS search (0.1-30 s)
+POST /games/bot-step ---------------->  _BOT.choose_action(obs + "_state": full state) -> MCTS search (0.1-30 s)
                                         apply_action(...)
-                         <------------  {state, action, legal_actions, winner}
+                         <------------  updated human view and public action
 ```
 
 Key properties:
 
-- **The server keeps no game state.** The full `GameState` (both hands, both
-  dev-card hands, the ordered dev-card deck, the RNG seed and the whole action
-  log) is sent to the browser and posted back on every move. See the trust
-  issues in [API.md](API.md#trust-model).
+- The API keeps the full `GameState` in memory for local play. The browser
+  receives the seat 0 observation and the public part of the latest action.
+  See [API.md](API.md#trust-model).
 - **The bot is a module-level singleton** (`_BOT = create_bot("mcts")`) using
   `MCTSBot()` defaults: 4 iterations, rollout depth 6, branch limit 6. It loads
   the NN only if `packages/catan_bots/mcts_value_network.json` exists *and* is

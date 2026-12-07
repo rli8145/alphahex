@@ -2,20 +2,22 @@ from __future__ import annotations
 
 from typing import Any
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class NewGameRequest(BaseModel):
-    seed: int = 0
-
-
-class GameActionRequest(BaseModel):
-    state: dict[str, Any]
-    action: dict[str, Any]
+    model_config = ConfigDict(extra="forbid")
 
 
 class BotStepRequest(BaseModel):
-    state: dict[str, Any]
+    model_config = ConfigDict(extra="forbid")
+
+    game_id: str
+    ply: int = Field(ge=0)
+
+
+class GameActionRequest(BotStepRequest):
+    action: dict[str, Any]
 
 
 class BotMatchRequest(BaseModel):
