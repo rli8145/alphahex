@@ -38,6 +38,15 @@ def _play_short_game(agent):
     assert result["illegal_action_count"] == result["crash_count"] == 0
 
 
+@pytest.fixture
+def no_live_checkpoint(tmp_path, monkeypatch):
+    """Keep a developer's local checkpoint out of tests that expect none."""
+    path = tmp_path / "absent.json"
+    monkeypatch.setattr(value_network, "DEFAULT_VALUE_NETWORK_PATH", path)
+    monkeypatch.setattr(mcts_bot, "DEFAULT_VALUE_NETWORK_PATH", path)
+
+
+@pytest.mark.usefixtures("no_live_checkpoint")
 @pytest.mark.parametrize("spec", ["random", "greedy", "heuristic:it=1,d=1,b=2", "mcts", "optimal"])
 def test_agents_play_a_short_game(spec):
     _play_short_game(create_agent(spec))
@@ -215,6 +224,7 @@ def test_heuristic_specs_normalize_defaults_and_leading_zeroes():
     assert create_agent(" Heuristic:it=004 , d=06,b=006 ").describe() == default
 
 
+@pytest.mark.usefixtures("no_live_checkpoint")
 def test_mcts_aliases_match_existing_fixed_seed_decision():
     state = initialize_game(config=GameConfig(starting_player=0), seed=0)
     observation = {"_state": state, "player_id": 0}
