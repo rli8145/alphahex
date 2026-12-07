@@ -4,7 +4,7 @@ import math
 import random
 from collections import Counter, defaultdict
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from types import MappingProxyType
 
 from catan_engine.resources import HEX_TO_RESOURCE, HexType, Resource
@@ -158,9 +158,17 @@ class Board:
 
     Construct a new board to change terrain, geometry, or ports. Clones share
     their immutable layout and its indexes, with their own robber position.
+    Never mutate the frozen layout objects (``Hex``, ``Node``, ``Edge``, ``Port``
+    or the layout itself) through ``object.__setattr__``: every clone shares them
+    and the precomputed indexes would go stale.
+
+    ``dataclasses.replace`` does not work on a board, and ``dataclasses.asdict``
+    does not work on a board or anything holding one, such as ``GameState``.
+    Use ``clone`` and set ``robber_hex_id``, call the constructor, or use
+    ``to_dict``.
     """
 
-    _layout: _BoardLayout
+    _layout: _BoardLayout = field(repr=False)
     robber_hex_id: int
 
     def __init__(

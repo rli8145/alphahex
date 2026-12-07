@@ -1,3 +1,4 @@
+from collections import Counter
 from copy import deepcopy
 from dataclasses import replace
 from itertools import product
@@ -31,6 +32,36 @@ FINAL_DIGESTS = {
     23: "1853b0fcab30cd7c1b54bb0309cb14cfb0b3bf9a109845c747cdd42c30b34e7c",
     31: "36833293e74c8a9ac8da8c7e3214c595d814c94938063c0e4b614ae007385646",
 }
+# The builder policy reaches the rare actions far more often than uniform play.
+# Computed with apply_action here and on the pre-T2.6 tree at 314e82f.
+BUILDER_DIGESTS = {
+    0: "c141e8f30c3270054a5a32ed68662c5edcb59cc863868e6af55c73ec2aa9ea15",
+    2: "f14223a3c032a2407ea204ff785829cc4e67413a6cf6f850c1d0d5650324e1dc",
+    4: "01e705a1b36f85c855c6ff891e8f8cbea4e24d6a0487bbdd6e87c8e576ab78f8",
+    8: "c841dee97798da8ab9c793bc31367774b104c8b79f5235b5af2569b058ee378d",
+}
+SLOW_BUILDER_SEEDS = {2, 8}
+BUILDER_PREFERRED = {
+    ActionType.BUILD_ROAD,
+    ActionType.BUILD_SETTLEMENT,
+    ActionType.BUILD_CITY,
+    ActionType.BUY_DEV_CARD,
+    ActionType.PLAY_KNIGHT,
+    ActionType.PLAY_ROAD_BUILDING,
+    ActionType.PLAY_YEAR_OF_PLENTY,
+    ActionType.PLAY_MONOPOLY,
+}
+
+
+def _uniform_choice(rng, legal):
+    return rng.randrange(len(legal))
+
+
+def _builder_choice(rng, legal):
+    preferred = [index for index, action in enumerate(legal) if action.type in BUILDER_PREFERRED]
+    if preferred and rng.random() < 0.7:
+        return preferred[rng.randrange(len(preferred))]
+    return rng.randrange(len(legal))
 
 
 def _assert_search_position(search, full):
@@ -46,10 +77,10 @@ def _assert_search_position(search, full):
     assert replace(search, action_log=full.action_log, rng_seed=full.rng_seed, players=players) == full
 
 
-@pytest.mark.parametrize("seed", FINAL_DIGESTS)
-def test_checked_fast_and_search_play_match_baseline(seed):
+def _play_all_paths(seed, *, target_vp, choose):
+    """Play one game on all three paths in step; return its digest and action counts."""
     config = GameConfig(
-        starting_player=seed % 2, target_vp=6, discard_limit=5,
+        starting_player=seed % 2, target_vp=target_vp, discard_limit=5,
         friendly_robber=seed % 3 == 0, balanced_dice=seed % 2 == 0,
     )
     initial = initialize_game(config, seed=derive_seed(seed, "board"))
@@ -59,12 +90,14 @@ def test_checked_fast_and_search_play_match_baseline(seed):
     checked = initial
     fast = initial.clone()
     search = initial.clone_for_search()
+    counts = Counter()
     for _ in range(2500):
         legal = rules.get_legal_actions(checked)
         fast_legal = rules.get_legal_actions(fast)
         search_legal = rules.get_legal_actions(search)
         assert legal == fast_legal == search_legal
-        index = policies[checked.current_player].randrange(len(legal))
+        index = choose(policies[checked.current_player], legal)
+        counts[legal[index].type] += 1
         checked = rules.apply_action(checked, legal[index], chance=chance)
         fast = rules.apply_legal_action(fast, fast_legal[index], chance=chance)
         search = rules.apply_legal_action(search, search_legal[index], chance=chance, record_history=False)
@@ -75,10 +108,39 @@ def test_checked_fast_and_search_play_match_baseline(seed):
         recorder.record(checked)
         if checked.phase == Phase.GAME_OVER:
             assert rules.get_legal_actions(checked) == rules.get_legal_actions(fast) == rules.get_legal_actions(search) == []
-            assert recorder.finish(StopReason.FINISHED).result.final_state_digest == FINAL_DIGESTS[seed]
-            break
-    else:
-        pytest.fail(f"seed {seed} did not finish within 2,500 actions")
+            return recorder.finish(StopReason.FINISHED).result.final_state_digest, counts
+    pytest.fail(f"seed {seed} did not finish within 2,500 actions")
+
+
+@pytest.fixture
+def unchecked_fast_path(monkeypatch):
+    """Compare the fast path as production runs it, with only the cheap guard."""
+    monkeypatch.setattr(rules, "CHECK_FAST_PATH", False)
+
+
+@pytest.mark.parametrize("seed", FINAL_DIGESTS)
+def test_checked_fast_and_search_play_match_baseline(seed, unchecked_fast_path):
+    digest, _ = _play_all_paths(seed, target_vp=6, choose=_uniform_choice)
+    assert digest == FINAL_DIGESTS[seed]
+
+
+@pytest.mark.parametrize("seed", [
+    pytest.param(seed, marks=pytest.mark.slow) if seed in SLOW_BUILDER_SEEDS else seed
+    for seed in BUILDER_DIGESTS
+])
+def test_builder_play_matches_baseline_and_covers_rare_actions(seed, unchecked_fast_path):
+    digest, counts = _play_all_paths(seed, target_vp=10, choose=_builder_choice)
+    assert digest == BUILDER_DIGESTS[seed]
+    for action_type in (
+        ActionType.PLAY_ROAD_BUILDING,
+        ActionType.PLAY_MONOPOLY,
+        ActionType.PLAY_YEAR_OF_PLENTY,
+        ActionType.PLAY_KNIGHT,
+        ActionType.DISCARD,
+    ):
+        assert counts[action_type], action_type
+    # The cheap guard's phase table has to admit every generated action type.
+    assert set(counts) == set(ActionType)
 
 
 def test_fast_path_skips_legal_generation_and_preserves_roll_validation(monkeypatch):
@@ -92,6 +154,7 @@ def test_fast_path_skips_legal_generation_and_preserves_roll_validation(monkeypa
     with pytest.raises(IllegalActionError):
         rules.apply_action(state, replace(roll, player_id=1 - roll.player_id), outcome=RollOutcome(8))
 
+    monkeypatch.setattr(rules, "CHECK_FAST_PATH", False)
     monkeypatch.setattr(rules, "get_legal_actions", forbidden)
     after = rules.apply_legal_action(state, roll, outcome=RollOutcome(8))
     assert after.dice_roll == 8
@@ -135,6 +198,7 @@ def test_search_clone_detaches_dynamic_fields_and_keeps_public_dev_history():
 
 def test_board_layout_indexes_are_read_only_and_scoped_to_each_layout():
     original = create_standard_board()
+    assert repr(original) == f"Board(robber_hex_id={original.robber_hex_id})"
     hexes = dict(original.hexes)
     hexes[0] = replace(hexes[0], hex_type=HexType.ORE, number_token=12)
     altered = Board(hexes, original.nodes, original.edges, original.robber_hex_id)

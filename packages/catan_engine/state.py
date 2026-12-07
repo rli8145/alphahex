@@ -43,8 +43,8 @@ class UnsupportedStateVersion(ValueError):
 class InvalidSavedState(UnsupportedStateVersion):
     """A saved state claims the current rules version but breaks a rules invariant.
 
-    It subclasses ``UnsupportedStateVersion`` so existing callers (the games API turns that
-    into HTTP 400) reject it the same way as an old or newer save.
+    It subclasses ``UnsupportedStateVersion`` so callers that reject unsupported saves also
+    reject this one, the same way as an old or newer save.
     """
 
 
@@ -176,6 +176,10 @@ class PlayerState:
         return sum(self.resources.values())
 
     def clone(self) -> PlayerState:
+        # Containers are passed uncopied on purpose: __post_init__ copies them
+        # (normalize_* builds a new dict, set() a new set). It skips an empty
+        # played_dev_cards_before_log, so `or {}` below supplies that fresh dict.
+        # If __post_init__ ever stops copying, copy here instead.
         return PlayerState(
             resources=self.resources,
             dev_cards=self.dev_cards,
