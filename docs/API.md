@@ -40,6 +40,7 @@ In PowerShell, run `$env:CATAN_LOCAL_REPLAYS = "1"` before the
 
 In a second terminal, run `npm ci` and `npm run dev` from `web/`. Open
 `http://localhost:5173` and choose **Watch replays** next to **New game**.
+Keep Vite bound to loopback by omitting `--host` while replays are enabled.
 Drop additional versioned arena replay JSON files into `data/replays/` and
 refresh the list. Ply 0 is the initial position and each subsequent ply is
 one recorded action. Legacy files appear as summary only.
@@ -48,6 +49,10 @@ Replay routes expose both hands, the deck, the match seed and agent telemetry.
 They require `CATAN_LOCAL_REPLAYS=1` and a loopback request to a local host.
 Cross-origin browser access is limited to `http://localhost:5173` and
 `http://127.0.0.1:5173`. Vercel deployments keep replay routes disabled.
+Use the API directly or through the bundled local Vite proxy only. Keep
+Uvicorn's trusted proxy IPs at the default `127.0.0.1`. Setting
+`FORWARDED_ALLOW_IPS=*` lets untrusted clients claim a loopback address
+using `X-Forwarded-For`.
 Missing files and denied requests return HTTP 404. Invalid files, unsupported
 versions and invalid ply ranges return HTTP 422.
 

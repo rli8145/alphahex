@@ -2,6 +2,7 @@ import json
 
 import pytest
 from fastapi.testclient import TestClient
+from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
 from catan_api import routes_replays
 from catan_api.app import app
@@ -26,11 +27,16 @@ def replay_dir(tmp_path, monkeypatch):
     return tmp_path / "data" / "replays"
 
 
-def replay_client(peer):
+def replay_client(peer, *, include_host=True):
+    proxied_app = ProxyHeadersMiddleware(app, trusted_hosts="127.0.0.1")
+
     async def app_with_peer(scope, receive, send):
         if scope["type"] == "http":
             scope = {**scope, "client": (peer, 50000)}
-        await app(scope, receive, send)
+            if not include_host:
+                # TestClient automatically inserts a Host header.
+                scope["headers"] = [(key, value) for key, value in scope["headers"] if key != b"host"]
+        await proxied_app(scope, receive, send)
 
     return TestClient(app_with_peer, base_url="http://127.0.0.1:8000")
 
@@ -59,8 +65,22 @@ def test_replays_denied_to_non_loopback_peer(client, replay_dir, archive):
 
 def test_replays_denied_with_non_local_host(client, replay_dir, archive):
     save_replay(archive, str(replay_dir / "match.json"))
+    with replay_client("127.0.0.1", include_host=False) as no_host:
+        for path in REPLAY_PATHS:
+            for host in ("example.com:8000", "a_b.example.com:8000", "x~y.example:8000"):
+                assert client.get(path, headers={"Host": host}).status_code == 404
+            assert no_host.get(path).status_code == 404
+
+
+def test_loopback_proxy_preserves_the_remote_client(client, replay_dir, archive):
+    save_replay(archive, str(replay_dir / "match.json"))
     for path in REPLAY_PATHS:
-        assert client.get(path, headers={"Host": "example.com:8000"}).status_code == 404
+        local = {"X-Forwarded-For": "127.0.0.1"}
+        remote = {"X-Forwarded-For": "192.0.2.1"}
+        remote_with_claimed_loopback = {"X-Forwarded-For": "127.0.0.1, 192.0.2.1"}
+        assert client.get(path, headers=local).status_code == 200
+        assert client.get(path, headers=remote).status_code == 404
+        assert client.get(path, headers=remote_with_claimed_loopback).status_code == 404
 
 
 def test_replay_cors(client, replay_dir, archive):

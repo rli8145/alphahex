@@ -32,7 +32,7 @@ async function get(path, signal) {
   const res = await fetch(`${BASE}${path}`, { headers: authHeaders(), signal });
   if (!res.ok) {
     const text = await res.text();
-    throw new Error(`${path} failed (${res.status}): ${text}`);
+    throw Object.assign(new Error(`${path} failed (${res.status}): ${text}`), { status: res.status });
   }
   return res.json();
 }

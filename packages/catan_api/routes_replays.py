@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from functools import lru_cache
 from ipaddress import ip_address
 from pathlib import Path
@@ -25,6 +26,7 @@ from catan_engine.state import GameState
 
 REPLAY_ORIGINS = ("http://localhost:5173", "http://127.0.0.1:5173")
 MAX_PLY_SPAN = 64
+_LOCAL_HOST = re.compile(r"(?:localhost|127\.0\.0\.1|\[::1\])(?::[0-9]{1,5})?", re.IGNORECASE | re.ASCII)
 
 
 def _is_loopback(host: str | None) -> bool:
@@ -45,10 +47,10 @@ def _local_replays_only(request: Request) -> None:
     if request.client is None or not _is_loopback(request.client.host):
         raise HTTPException(status_code=404, detail="replay not found")
 
-    # Require a local Host even on same-origin GETs, which can omit Origin.
-    host = request.url.hostname
+    # Validate the raw header. URL parsing can substitute the server address.
+    host = request.headers.get("host", "")
     origin = request.headers.get("origin")
-    if (host != "localhost" and not _is_loopback(host)) or (
+    if not _LOCAL_HOST.fullmatch(host) or (
         origin is not None and origin not in REPLAY_ORIGINS
     ):
         raise HTTPException(status_code=404, detail="replay not found")
