@@ -20,7 +20,7 @@ and gets the next one back.
 | `GET /bots/version` | - | active model (`heuristic` / `neural`), checkpoint digest, training metadata | Production currently reports `heuristic` |
 | `GET /replays` | - | `{replays[]}` with file ID, agents, winner, stop reason, ply count and playability | Reads `data/replays/` relative to the CWD |
 | `GET /replays/{file}` | - | Versioned archive with header, events and result, or a legacy summary | The file ID includes the `.json` extension |
-| `GET /replays/{file}/states` | `from`, `to` | `{from, to, states[]}` with serialized game states | Inclusive range. Either bound on its own selects one ply. Omit both for ply 0 |
+| `GET /replays/{file}/states` | `from`, `to` | `{from, to, states[]}` with game states without `action_log` | Inclusive range with `to - from <= 64`. Either bound on its own selects one ply. Omit both for ply 0 |
 
 `Action` JSON: `{"action_type": "BUILD_ROAD", "player_id": 0, "payload": {"edge_id": 17}}`.
 Always pick one of the `legal_actions` the server returned.
@@ -32,8 +32,11 @@ Run these commands from the repository root:
 ```sh
 python -m pip install -e ".[dev]"
 python -m catan_api.dev_record_replay --a heuristic --b legacy --seed 3 --target-vp 4
-python -m uvicorn catan_api.app:app --host 127.0.0.1 --port 8000
+CATAN_LOCAL_REPLAYS=1 python -m uvicorn catan_api.app:app --host 127.0.0.1 --port 8000
 ```
+
+In PowerShell, run `$env:CATAN_LOCAL_REPLAYS = "1"` before the
+`python -m uvicorn` command.
 
 In a second terminal, run `npm ci` and `npm run dev` from `web/`. Open
 `http://localhost:5173` and choose **Watch replays** next to **New game**.
@@ -41,10 +44,12 @@ Drop additional versioned arena replay JSON files into `data/replays/` and
 refresh the list. Ply 0 is the initial position and each subsequent ply is
 one recorded action. Legacy files appear as summary only.
 
-These routes expose private archival state for local spectating, including
-both hands, the deck, match seed and agent telemetry, and are disabled on
-Vercel. Invalid or unsupported files and invalid ply ranges return HTTP 422
-on direct requests. A missing file returns HTTP 404.
+Replay routes expose both hands, the deck, the match seed and agent telemetry.
+They require `CATAN_LOCAL_REPLAYS=1` and a loopback request to a local host.
+Cross-origin browser access is limited to `http://localhost:5173` and
+`http://127.0.0.1:5173`. Vercel deployments keep replay routes disabled.
+Missing files and denied requests return HTTP 404. Invalid files, unsupported
+versions and invalid ply ranges return HTTP 422.
 
 ## Trust model
 

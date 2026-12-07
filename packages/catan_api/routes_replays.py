@@ -3,12 +3,14 @@ from __future__ import annotations
 import json
 import os
 from functools import lru_cache
+from ipaddress import ip_address
 from pathlib import Path
 from threading import Lock
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
+from catan_api.state_payload import state_payload
 from catan_engine.replay import (
     DEFAULT_REPLAY_DIR,
     LegacyReplay,
@@ -18,14 +20,37 @@ from catan_engine.replay import (
     encode_replay,
     reconstruct,
 )
-from catan_api.state_payload import state_payload
 from catan_engine.state import GameState
 
 
-def _local_replays_only() -> None:
+REPLAY_ORIGINS = ("http://localhost:5173", "http://127.0.0.1:5173")
+MAX_PLY_SPAN = 64
+
+
+def _is_loopback(host: str | None) -> bool:
+    if host is None:
+        return False
+    try:
+        address = ip_address(host)
+    except ValueError:
+        return False
+    return (getattr(address, "ipv4_mapped", None) or address).is_loopback
+
+
+def _local_replays_only(request: Request) -> None:
     # Archives include the seed, private deck, and agent telemetry. Serve them
     # for local spectating only. Player-facing views need player_view instead.
-    if os.getenv("VERCEL") == "1":
+    if os.getenv("CATAN_LOCAL_REPLAYS") != "1" or os.getenv("VERCEL") == "1":
+        raise HTTPException(status_code=404, detail="replay not found")
+    if request.client is None or not _is_loopback(request.client.host):
+        raise HTTPException(status_code=404, detail="replay not found")
+
+    # Require a local Host even on same-origin GETs, which can omit Origin.
+    host = request.url.hostname
+    origin = request.headers.get("origin")
+    if (host != "localhost" and not _is_loopback(host)) or (
+        origin is not None and origin not in REPLAY_ORIGINS
+    ):
         raise HTTPException(status_code=404, detail="replay not found")
 
 
@@ -47,22 +72,32 @@ def _replay_path(replay_id: str) -> Path:
 
 
 @lru_cache(maxsize=8)
-def _read_replay(
-    path: Path, mtime_ns: int, ctime_ns: int, size: int
-) -> tuple[Replay | LegacyReplay, _Playback | None]:
-    # The file metadata is part of the cache key so edits invalidate playback.
+def _read_replay(path: Path, mtime_ns: int, ctime_ns: int, size: int) -> Replay | LegacyReplay:
+    # The file metadata is part of both cache keys so edits invalidate them.
     try:
-        archive = decode_replay(json.loads(path.read_text(encoding="utf-8")))
+        return decode_replay(json.loads(path.read_text(encoding="utf-8")))
     except ValueError as exc:
         raise ReplayFormatError(str(exc)) from exc
+
+
+@lru_cache(maxsize=2)
+def _read_playback(
+    path: Path, mtime_ns: int, ctime_ns: int, size: int
+) -> tuple[Replay | LegacyReplay, _Playback | None]:
+    archive = _read_replay(path, mtime_ns, ctime_ns, size)
     return archive, _Playback(archive) if isinstance(archive, Replay) else None
 
 
-def _load_replay(replay_id: str) -> tuple[Replay | LegacyReplay, _Playback | None]:
+def _load_replay(
+    replay_id: str, *, with_playback: bool = False
+) -> tuple[Replay | LegacyReplay, _Playback | None]:
     path = _replay_path(replay_id)
     try:
         stat = path.stat()
-        return _read_replay(path, stat.st_mtime_ns, stat.st_ctime_ns, stat.st_size)
+        file_key = (path, stat.st_mtime_ns, stat.st_ctime_ns, stat.st_size)
+        if with_playback:
+            return _read_playback(*file_key)
+        return _read_replay(*file_key), None
     except OSError as exc:
         raise HTTPException(status_code=404, detail="replay not found") from exc
     except ReplayFormatError as exc:
@@ -73,7 +108,6 @@ class _Playback:
     def __init__(self, replay: Replay) -> None:
         self._remaining = reconstruct(replay)
         self._frames: list[GameState] = []
-        self._log: list[dict] = []
         self._error: str | None = None
         self._lock = Lock()
 
@@ -84,19 +118,16 @@ class _Playback:
             try:
                 while len(self._frames) <= last:
                     frame = next(self._remaining)
-                    # Keep the cumulative action log once. Each frame holds only
-                    # its own state so the cache grows linearly with ply count.
-                    self._log = frame.action_log
+                    # The viewer builds its log from the archive events.
                     frame.action_log = []
                     self._frames.append(frame)
             except ReplayFormatError as exc:
                 self._error = str(exc)
                 raise
-            initial_log_length = len(self._log) - len(self._frames) + 1
-            return [
-                {**state_payload(self._frames[ply]), "action_log": self._log[:initial_log_length + ply]}
-                for ply in range(first, last + 1)
-            ]
+            states = [state_payload(frame) for frame in self._frames[first:last + 1]]
+            for state in states:
+                del state["action_log"]
+            return states
 
 
 def _summary(replay_id: str, replay: Replay | LegacyReplay) -> dict:
@@ -155,7 +186,7 @@ def replay_states(
     from_ply: Annotated[int | None, Query(alias="from", ge=0)] = None,
     to_ply: Annotated[int | None, Query(alias="to", ge=0)] = None,
 ) -> dict:
-    archive, playback = _load_replay(replay_id)
+    archive, playback = _load_replay(replay_id, with_playback=True)
     if isinstance(archive, LegacyReplay) or playback is None:
         raise HTTPException(status_code=422, detail="legacy replay contains only a summary")
 
@@ -163,6 +194,8 @@ def replay_states(
     last = to_ply if to_ply is not None else first
     if first > last or last > len(archive.events):
         raise HTTPException(status_code=422, detail=f"expected 0 <= from <= to <= {len(archive.events)}")
+    if last - first > MAX_PLY_SPAN:
+        raise HTTPException(status_code=422, detail=f"expected to - from <= {MAX_PLY_SPAN}")
 
     try:
         states = playback.states(first, last)

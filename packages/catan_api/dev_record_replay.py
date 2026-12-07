@@ -36,7 +36,8 @@ def record_game(
         max_turns=max_turns,
         record_replay=True,
     )
-    assert result.replay is not None
+    if result.replay is None:
+        raise RuntimeError("recording was requested but the game runner returned no replay")
     failure = result.replay.result.failure
     return result.replay, None if failure is None else failure.detail
 
