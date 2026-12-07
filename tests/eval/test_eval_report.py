@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 
 from catan_bots.train_mcts_nn import BOARD_RULE_VERSION, main
-from catan_bots.value_network import FEATURE_NAMES
+from catan_bots.value_network import FEATURE_NAMES, ValueNetwork, save_value_network
 
 
 def test_eval_report(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -13,10 +13,8 @@ def test_eval_report(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None
     input_size = len(FEATURE_NAMES)
     hidden_size = 4
     checkpoint = tmp_path / "candidate.json"
-    checkpoint_data = {
-        "schema_version": 1,
-        "kind": "mcts_value_network",
-        "network": {
+    network = ValueNetwork.from_dict(
+        {
             "input_size": input_size,
             "hidden_size": hidden_size,
             "hidden_weights": [
@@ -25,10 +23,9 @@ def test_eval_report(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None
             "hidden_bias": [0.0] * hidden_size,
             "output_weights": [rng.uniform(-0.1, 0.1) for _ in range(hidden_size)],
             "output_bias": 0.0,
-        },
-        "training": {"board_rule_version": BOARD_RULE_VERSION},
-    }
-    checkpoint.write_text(json.dumps(checkpoint_data), encoding="utf-8")
+        }
+    )
+    save_value_network(network, checkpoint, metadata={"board_rule_version": BOARD_RULE_VERSION})
 
     # One mirrored pair with a shallow search and a short turn cap keeps the test fast.
     exit_code = main([
