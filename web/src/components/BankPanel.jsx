@@ -10,14 +10,17 @@ export default function BankPanel({ state }) {
     <div className="panel bank-panel">
       <h2>Bank</h2>
       <div className="bank-res">
-        {RESOURCE_ORDER.map((resource) => (
-          <div className="bank-cell" key={resource} title={RESOURCE_META[resource].label}>
-            <span className="bank-icon" style={{ "--res": RESOURCE_META[resource].color }}>
-              {RESOURCE_META[resource].icon}
-            </span>
-            <span className="bank-count">{bank?.[resource] ?? "–"}</span>
-          </div>
-        ))}
+        {RESOURCE_ORDER.map((resource) => {
+          const count = bank?.[resource];
+          return (
+            <div className="bank-cell" key={resource} title={RESOURCE_META[resource].label}>
+              <span className="bank-icon" style={{ "--res": RESOURCE_META[resource].color }}>
+                {RESOURCE_META[resource].icon}
+              </span>
+              <span className="bank-count">{count == null ? "–" : Math.max(0, count)}</span>
+            </div>
+          );
+        })}
       </div>
       <div className="bank-dev">
         <span>Dev card deck</span>

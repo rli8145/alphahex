@@ -1,6 +1,8 @@
 import json
 from types import SimpleNamespace
 
+import pytest
+
 from catan_api import dev_record_replay
 from catan_engine.chance import RollOutcome, SeededChance
 from catan_engine.replay import REPLAY_VERSION, StopReason, decode_replay, reconstruct
@@ -48,3 +50,9 @@ def test_recording_stops_on_agent_failure(monkeypatch):
     assert replay.result.failure.seat == replay.header.initial_state.current_player
     assert replay.result.failure.kind.value == "crash"
     assert replay.result.failure.detail == error
+
+
+def test_recording_requires_a_replay_from_the_runner(monkeypatch):
+    monkeypatch.setattr(dev_record_replay, "play_game", lambda *args, **kwargs: SimpleNamespace(replay=None))
+    with pytest.raises(RuntimeError, match="game runner returned no replay"):
+        dev_record_replay.record_game("random", "random", seed=3)

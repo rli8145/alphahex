@@ -39,11 +39,50 @@ function eventLine(event, names) {
   return { player: event.actor, text: `${names[event.actor]} · ${text}`, kind: steal?.resource ? "steal" : "action" };
 }
 
+function batchSlot(from) {
+  return (from / FRAME_BATCH) % 2;
+}
+
+function plyInBatch(ply, { from, to }) {
+  return Math.max(from, Math.min(ply, to));
+}
+
+function closestFrames(batches, ply) {
+  let closest;
+  let distance = Infinity;
+  for (const batch of Object.values(batches)) {
+    const frames = batch?.frames;
+    if (!frames) continue;
+    const offset = Math.abs(ply - plyInBatch(ply, frames));
+    if (offset < distance) {
+      closest = frames;
+      distance = offset;
+    }
+  }
+  return closest;
+}
+
+function FrameBatchRequest({ replayId, from, to, setBatches }) {
+  useEffect(() => {
+    const controller = new AbortController();
+    function finish(result) {
+      if (!controller.signal.aborted) {
+        setBatches((batches) => ({ ...batches, [batchSlot(from)]: { from, ...result } }));
+      }
+    }
+    getReplayStates(replayId, from, to, controller.signal).then(
+      (frames) => finish({ frames }),
+      (error) => finish({ error: error.message }),
+    );
+    return () => controller.abort();
+  }, [replayId, from, to, setBatches]);
+  return null;
+}
+
 function ReplayPlayback({ replayId }) {
   const [archive, setArchive] = useState(null);
   const [archiveError, setArchiveError] = useState(null);
-  const [frames, setFrames] = useState(null);
-  const [frameError, setFrameError] = useState(null);
+  const [batches, setBatches] = useState({});
   const [ply, setPly] = useState(0);
   const [playing, setPlaying] = useState(false);
   const [speed, setSpeed] = useState(1);
@@ -63,63 +102,76 @@ function ReplayPlayback({ replayId }) {
 
   const lastPly = archive?.events.length ?? 0;
   const firstInBatch = Math.floor(ply / FRAME_BATCH) * FRAME_BATCH;
-  const loadedFrom = frames?.from;
-  useEffect(() => {
-    if (!archive || firstInBatch === loadedFrom) return;
-    const controller = new AbortController();
-    const end = Math.min(lastPly, firstInBatch + FRAME_BATCH - 1);
-    setFrameError(null);
-    getReplayStates(replayId, firstInBatch, end, controller.signal).then(setFrames).catch((error) => {
-      if (!controller.signal.aborted) {
-        setFrameError({ from: firstInBatch, message: error.message });
-        setPlaying(false);
-      }
-    });
-    return () => controller.abort();
-  }, [replayId, archive, firstInBatch, lastPly, loadedFrom]);
+  const slot = batchSlot(firstInBatch);
+  const currentBatch = batches[slot]?.from === firstInBatch ? batches[slot] : null;
+  const frames = currentBatch?.frames ?? closestFrames(batches, ply);
+  const currentFrameError = currentBatch?.error;
+  const loadingFrame = !currentBatch?.frames && !currentFrameError;
+  const nextBatch = firstInBatch + FRAME_BATCH;
+  const batchStarts = currentBatch?.frames && nextBatch <= lastPly ? [firstInBatch, nextBatch] : [firstInBatch];
 
   // Every frame, including ply 0, comes from the states endpoint so it carries bank_counts.
-  const framePly = frames ? Math.max(frames.from, Math.min(ply, frames.to)) : 0;
+  const framePly = frames ? plyInBatch(ply, frames) : 0;
   const state = frames ? frames.states[framePly - frames.from] : null;
-  const currentFrameError = frameError?.from === firstInBatch ? frameError.message : null;
-  const loadingFrame = framePly !== ply && !currentFrameError;
 
   useEffect(() => {
-    if (!playing || loadingFrame || ply >= lastPly) return;
+    if (currentFrameError) setPlaying(false);
+  }, [currentFrameError]);
+
+  useEffect(() => {
+    if (!playing || loadingFrame || currentFrameError || ply >= lastPly) return;
     const timer = setTimeout(() => {
       setPly(ply + 1);
       if (ply + 1 === lastPly) setPlaying(false);
     }, PLY_MS / speed);
     return () => clearTimeout(timer);
-  }, [playing, loadingFrame, ply, lastPly, speed]);
+  }, [playing, loadingFrame, currentFrameError, ply, lastPly, speed]);
 
   const names = useMemo(() => seatNames(archive?.header.agents), [archive]);
   const entries = useMemo(() => archive?.events.map((event) => eventLine(event, names)) ?? [], [archive, names]);
 
   if (archiveError) return <p className="panel" role="alert">{archiveError}</p>;
   if (!archive) return <p className="panel" role="status">Loading replay…</p>;
-  if (!state) {
-    return frameError
-      ? <p className="panel" role="alert">{frameError.message}</p>
-      : <p className="panel" role="status">Loading replay…</p>;
-  }
 
   const event = archive.events[framePly - 1];
   const roll = event?.outcomes.find((outcome) => outcome.kind === "roll");
   const payout = roll ? { number: roll.total, fxId: framePly } : null;
 
   function seek(next) {
+    const from = Math.floor(next / FRAME_BATCH) * FRAME_BATCH;
+    if (from !== firstInBatch) retryBatch(from);
     setPlaying(false);
     setPly(next);
   }
 
+  function retryBatch(from) {
+    const index = batchSlot(from);
+    setBatches((previous) => {
+      const batch = previous[index];
+      return batch?.from === from && batch.error ? { ...previous, [index]: null } : previous;
+    });
+  }
+
   function togglePlayback() {
-    if (!playing && ply === lastPly) setPly(0);
+    if (!playing && ply === lastPly) {
+      retryBatch(0);
+      setPly(0);
+    }
     setPlaying(!playing);
   }
 
   return (
     <div className="replay-layout">
+      {/* A prefetch keeps its key when playback enters that batch. */}
+      {batchStarts.filter((from) => batches[batchSlot(from)]?.from !== from).map((from) => (
+        <FrameBatchRequest
+          key={from}
+          replayId={replayId}
+          from={from}
+          to={Math.min(lastPly, from + FRAME_BATCH - 1)}
+          setBatches={setBatches}
+        />
+      ))}
       <section className="replay-stage" aria-label="Replay playback">
         <div className="panel replay-controls">
           <div className="replay-position">
@@ -153,25 +205,39 @@ function ReplayPlayback({ replayId }) {
             </label>
           </div>
           {loadingFrame && <p role="status">Loading ply {ply}…</p>}
-          {currentFrameError && <p role="alert">{currentFrameError}</p>}
-          {framePly === lastPly && <p>{resultLabel(archive.result, names)}</p>}
+          {currentFrameError && (
+            <>
+              <p role="alert">{currentFrameError}</p>
+              <button
+                className="btn-secondary"
+                onClick={() => retryBatch(firstInBatch)}
+              >
+                Retry loading frame
+              </button>
+            </>
+          )}
+          {state && framePly === lastPly && <p>{resultLabel(archive.result, names)}</p>}
         </div>
-        <Board state={state} payout={payout} />
+        {state && <Board state={state} payout={payout} />}
       </section>
-      <aside className="replay-players" aria-label="Spectator hands">
-        {names.map((name, seat) => (
-          <PlayerPanel
-            key={seat}
-            state={state}
-            playerId={seat}
-            targetVp={state.config.target_vp}
-            playerName={name}
-            spectator
-          />
-        ))}
-        <BankPanel state={state} />
-      </aside>
-      <ActionLog entries={entries.slice(0, framePly)} emptyMessage="No actions yet." />
+      {state && (
+        <>
+          <aside className="replay-players" aria-label="Spectator hands">
+            {names.map((name, seat) => (
+              <PlayerPanel
+                key={seat}
+                state={state}
+                playerId={seat}
+                targetVp={state.config.target_vp}
+                playerName={name}
+                spectator
+              />
+            ))}
+            <BankPanel state={state} />
+          </aside>
+          <ActionLog entries={entries.slice(0, framePly)} emptyMessage="No actions yet." />
+        </>
+      )}
     </div>
   );
 }
@@ -185,7 +251,7 @@ export default function ReplayViewer({ onBack }) {
   useEffect(() => {
     const controller = new AbortController();
     listReplays(controller.signal).then(({ replays }) => setListing(replays)).catch((error) => {
-      if (!controller.signal.aborted) setListingError(error.message);
+      if (!controller.signal.aborted) setListingError(error);
     });
     return () => controller.abort();
   }, [refresh]);
@@ -209,7 +275,9 @@ export default function ReplayViewer({ onBack }) {
         <ReplayPlayback key={selected.id} replayId={selected.id} />
       ) : (
         <section className="panel replay-library" aria-label="Recorded games">
-          {listingError && <p role="alert">{listingError}</p>}
+          {listingError?.status === 404 ? (
+            <p role="alert">To watch replays, start the local API with <code>CATAN_LOCAL_REPLAYS=1</code>.</p>
+          ) : listingError && <p role="alert">{listingError.message}</p>}
           {!listing && !listingError && <p role="status">Loading replays…</p>}
           {listing?.length === 0 && <p>No recordings in <code>data/replays/</code> yet.</p>}
           {!!listing?.length && (
