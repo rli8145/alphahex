@@ -148,7 +148,7 @@ class MCTSBot(Bot):
         if value_network is not None:
             self.value_network = value_network
         elif use_value_network:
-            self.value_network = load_value_network(require_serving_ready=True)
+            self.value_network = load_value_network(require_serving_ready=True, fallback_on_error=True)
         else:
             self.value_network = None
         self._reload_value_network = value_network is None and use_value_network
@@ -273,7 +273,9 @@ class MCTSBot(Bot):
         mtime = _checkpoint_mtime(DEFAULT_VALUE_NETWORK_PATH)
         if mtime is None or mtime == self._value_network_mtime:
             return
-        self.value_network = load_value_network(DEFAULT_VALUE_NETWORK_PATH, require_serving_ready=True)
+        self.value_network = load_value_network(
+            DEFAULT_VALUE_NETWORK_PATH, require_serving_ready=True, fallback_on_error=True
+        )
         self._value_network_mtime = mtime
 
     def _active_root_temperature(self, state: GameState) -> float:
