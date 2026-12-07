@@ -526,6 +526,7 @@ def test_logged_dev_plays_determinize_without_fallback() -> None:
     bot = _bot()
     _choose(bot, state)  # strict mode (conftest) raises on any fallback
     assert bot.determinize_fallbacks == 0 and not bot.last_determinize_fallback
+    assert bot.last_decision_info()["determinize_fallback"] is False
 
 
 def test_hidden_allocation_does_not_change_the_search_after_logged_plays() -> None:

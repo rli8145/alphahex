@@ -174,6 +174,7 @@ class _Decision:
     iterations: int = 0
     stopped_by_deadline: bool = False
     proven_win: bool = False
+    determinize_fallback: bool = False
     policy: dict[str, float] | None = None
     root_evaluations: dict[Any, dict[str, Any]] | None = None
     search_root: _Node | None = None
@@ -293,8 +294,9 @@ class MCTSBot(Bot):
         One snapshot published when the decision returns. Keys: phase, mode ("fixed" or
         "deadline"), legal_actions, elapsed_s, budget_s, overshoot_s (None in fixed mode),
         iterations, stopped_by_deadline, proven_win (the action wins on the spot, so a
-        runner may accept it even past the deadline), policy_target and
-        policy_distribution. Times are ``time.perf_counter()`` seconds.
+        runner may accept it even past the deadline), determinize_fallback (the search
+        could not determinize the seat's observation; should never be true),
+        policy_target and policy_distribution. Times are ``time.perf_counter()`` seconds.
         """
         snapshot = self._last_decision_info
         if snapshot is None:
@@ -330,6 +332,7 @@ class MCTSBot(Bot):
             "iterations": decision.iterations,
             "stopped_by_deadline": decision.stopped_by_deadline,
             "proven_win": decision.proven_win,
+            "determinize_fallback": decision.determinize_fallback,
             "policy_target": max(decision.policy.items(), key=lambda item: item[1])[0] if decision.policy else None,
             "policy_distribution": dict(decision.policy) if decision.policy else None,
         }
@@ -337,6 +340,10 @@ class MCTSBot(Bot):
         self.last_root_evaluations = decision.root_evaluations
         self.last_search_root = decision.search_root
         self._last_decision_info = info  # single assignment: timing and policy together
+        self.last_determinize_fallback = decision.determinize_fallback
+        if decision.determinize_fallback:
+            with self._stats_lock:
+                self.determinize_fallbacks += 1
         if deadline is None:
             return
         with self._stats_lock:
@@ -388,9 +395,7 @@ class MCTSBot(Bot):
         # search plays in a world sampled from this seat's observation (deck and the
         # opponent's hidden dev cards drawn from the unseen pool).
         rng = _search_rng(rng)
-        state, fell_back = _search_root_state(state, player_id, rng)
-        self.last_determinize_fallback = fell_back
-        self.determinize_fallbacks += int(fell_back)
+        state, decision.determinize_fallback = _search_root_state(state, player_id, rng)
         # Stop at the first proven win and play it, whatever the clock says afterwards.
         winning_actions = _immediate_winning_actions(state, legal_actions, rng, first_only=True)
         if winning_actions:
