@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import random
+from collections.abc import Iterator
 from dataclasses import asdict, dataclass, field
 
 from catan_engine.actions import ActionType, Phase
@@ -28,6 +29,11 @@ RULES_VERSION = 4
 LEGACY_RULES_VERSION = 1
 # Optional public history carried by a determinized snapshot.
 _PLAYED_DEV_BASELINE_VERSION = 1
+_PUBLIC_DEV_PLAYS = {
+    ActionType.PLAY_ROAD_BUILDING: DevCard.ROAD_BUILDING,
+    ActionType.PLAY_YEAR_OF_PLENTY: DevCard.YEAR_OF_PLENTY,
+    ActionType.PLAY_MONOPOLY: DevCard.MONOPOLY,
+}
 
 
 class UnsupportedStateVersion(ValueError):
@@ -171,18 +177,18 @@ class PlayerState:
 
     def clone(self) -> PlayerState:
         return PlayerState(
-            resources=dict(self.resources),
-            dev_cards=dict(self.dev_cards),
-            new_dev_cards=dict(self.new_dev_cards),
+            resources=self.resources,
+            dev_cards=self.dev_cards,
+            new_dev_cards=self.new_dev_cards,
             played_dev_card_this_turn=self.played_dev_card_this_turn,
-            settlements=set(self.settlements),
-            cities=set(self.cities),
-            roads=set(self.roads),
+            settlements=self.settlements,
+            cities=self.cities,
+            roads=self.roads,
             played_knights=self.played_knights,
             roads_remaining=self.roads_remaining,
             settlements_remaining=self.settlements_remaining,
             cities_remaining=self.cities_remaining,
-            played_dev_cards_before_log=dict(self.played_dev_cards_before_log),
+            played_dev_cards_before_log=self.played_dev_cards_before_log or {},
         )
 
     def add_dev_card(self, card: DevCard, *, new: bool) -> None:
@@ -261,14 +267,46 @@ class GameState:
     chance_counters: ChanceCounters = field(default_factory=ChanceCounters)
 
     def clone(self) -> GameState:
-        board = Board(
-            hexes=self.board.hexes,
-            nodes=self.board.nodes,
-            edges=self.board.edges,
-            robber_hex_id=self.board.robber_hex_id,
-        )
+        return self._clone(list(self.action_log))
+
+    def clone_for_search(self) -> GameState:
+        """Copy the game position without the log or original game seed.
+
+        Retains the full chance context and public development-card totals.
+        Clone once at the search root and use history-free transitions to keep
+        hypothetical actions out of the log.
+        """
+        clone = self._clone([])
+        clone.rng_seed = 0
+        for player_id, card in self._logged_dev_card_plays():
+            baseline = clone.players[player_id].played_dev_cards_before_log
+            baseline[card] = baseline.get(card, 0) + 1
+        return clone
+
+    def _record_unlogged_dev_play(self, action_type: ActionType, player_id: int) -> None:
+        card = _PUBLIC_DEV_PLAYS.get(action_type)
+        if card is not None:
+            baseline = self.players[player_id].played_dev_cards_before_log
+            baseline[card] = baseline.get(card, 0) + 1
+
+    def public_dev_card_plays(self) -> list[dict[DevCard, int]]:
+        """Return lifetime public development-card counts by seat."""
+        played = [normalize_dev_cards(player.played_dev_cards_before_log) for player in self.players]
+        for counts, player in zip(played, self.players, strict=True):
+            counts[DevCard.KNIGHT] = player.played_knights
+        for player_id, card in self._logged_dev_card_plays():
+            played[player_id][card] += 1
+        return played
+
+    def _logged_dev_card_plays(self) -> Iterator[tuple[int, DevCard]]:
+        for entry in self.action_log:
+            card = _PUBLIC_DEV_PLAYS.get(entry.get("action_type", entry.get("type")))
+            if card is not None:
+                yield entry["player_id"], card
+
+    def _clone(self, action_log: list[dict]) -> GameState:
         return GameState(
-            board=board,
+            board=self.board.clone(),
             config=GameConfig.from_dict(self.config.to_dict()),
             players=[player.clone() for player in self.players],
             current_player=self.current_player,
@@ -283,7 +321,7 @@ class GameState:
             largest_army_owner=self.largest_army_owner,
             winner=self.winner,
             dev_card_deck=list(self.dev_card_deck),
-            action_log=list(self.action_log),
+            action_log=action_log,
             rng_seed=self.rng_seed,
             pending_setup_node=self.pending_setup_node,
             pending_road_building=self.pending_road_building,

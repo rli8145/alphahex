@@ -1,0 +1,194 @@
+from copy import deepcopy
+from dataclasses import replace
+from itertools import product
+from random import Random
+
+import pytest
+
+from catan_engine import rules
+from catan_engine.actions import ActionType, IllegalActionError, Phase
+from catan_engine.board import Board, create_standard_board
+from catan_engine.chance import RollOutcome, SeededChance, derive_seed
+from catan_engine.dev_cards import DevCard
+from catan_engine.observation import create_observation
+from catan_engine.replay import ReplayRecorder, StopReason, state_digest
+from catan_engine.resources import ALL_RESOURCES, HexType, Resource
+from catan_engine.state import GameConfig, GameState, initialize_game
+
+
+# Replay results recorded on the unmodified engine at 314e82f.
+FINAL_DIGESTS = {
+    0: "cb29b69ad87807ed757f027a040cbdd0058a40a26cba45a9759d1c9364bc4d41",
+    1: "e475c71129e20e3a384e9c113fc96eccc7052734b598933abf9ba491f2ac9f37",
+    2: "18bd336546895c502c8e844c6758cfa241dd28fe66ad3937e3dd093fb2d464a6",
+    3: "2a60c9cf0f5915529cf5c9be82254eb9cca21bc143b9003a286cc77c8b74cba2",
+    4: "e76b94a8a1a879adf250e52b7fecffa3789ed15cd95bdd15f01e08e93f750424",
+    5: "f7923285057648f6e4c16407df929374507071e7704802fa934f39a42901b2a9",
+    7: "e01877db04a5fd2573b1ce3affe3e21a2da80cf93360dd40c65fe29c0c3f2d32",
+    9: "532c826054bc0a43c051b0e6565cd62acd7c59fb42432ab53172e3f38624c97a",
+    13: "79e9c42eb143890bae0578cc74068aa50849b046e0ad9f4851f15f84a48ac352",
+    17: "8a77e505d30bf8ca298736fee6aa524d62c50f5e271f11fc236ecafa374a297f",
+    23: "1853b0fcab30cd7c1b54bb0309cb14cfb0b3bf9a109845c747cdd42c30b34e7c",
+    31: "36833293e74c8a9ac8da8c7e3214c595d814c94938063c0e4b614ae007385646",
+}
+
+
+def _assert_search_position(search, full):
+    assert search.action_log == []
+    assert search.rng_seed == 0
+    assert search.public_dev_card_plays() == full.public_dev_card_plays()
+    # Compare every other field with the full state after accounting for where
+    # each copy stores the public dev plays.
+    players = [
+        replace(player, played_dev_cards_before_log=original.played_dev_cards_before_log)
+        for player, original in zip(search.players, full.players, strict=True)
+    ]
+    assert replace(search, action_log=full.action_log, rng_seed=full.rng_seed, players=players) == full
+
+
+@pytest.mark.parametrize("seed", FINAL_DIGESTS)
+def test_checked_fast_and_search_play_match_baseline(seed):
+    config = GameConfig(
+        starting_player=seed % 2, target_vp=6, discard_limit=5,
+        friendly_robber=seed % 3 == 0, balanced_dice=seed % 2 == 0,
+    )
+    initial = initialize_game(config, seed=derive_seed(seed, "board"))
+    policies = [Random(derive_seed(seed, f"agent/{seat}")) for seat in (0, 1)]
+    chance = SeededChance(seed)
+    recorder = ReplayRecorder(initial, seed=seed)
+    checked = initial
+    fast = initial.clone()
+    search = initial.clone_for_search()
+    for _ in range(2500):
+        legal = rules.get_legal_actions(checked)
+        fast_legal = rules.get_legal_actions(fast)
+        search_legal = rules.get_legal_actions(search)
+        assert legal == fast_legal == search_legal
+        index = policies[checked.current_player].randrange(len(legal))
+        checked = rules.apply_action(checked, legal[index], chance=chance)
+        fast = rules.apply_legal_action(fast, fast_legal[index], chance=chance)
+        search = rules.apply_legal_action(search, search_legal[index], chance=chance, record_history=False)
+        assert fast == checked
+        assert state_digest(fast) == state_digest(checked)
+        _assert_search_position(search, checked)
+        assert checked.clone_for_search() == search
+        recorder.record(checked)
+        if checked.phase == Phase.GAME_OVER:
+            assert rules.get_legal_actions(checked) == rules.get_legal_actions(fast) == rules.get_legal_actions(search) == []
+            assert recorder.finish(StopReason.FINISHED).result.final_state_digest == FINAL_DIGESTS[seed]
+            break
+    else:
+        pytest.fail(f"seed {seed} did not finish within 2,500 actions")
+
+
+def test_fast_path_skips_legal_generation_and_preserves_roll_validation(monkeypatch):
+    state = initialize_game(seed=0)
+    state.phase = Phase.ROLL
+    roll, = rules.get_legal_actions(state)
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("the fast path regenerated legal actions")
+
+    with pytest.raises(IllegalActionError):
+        rules.apply_action(state, replace(roll, player_id=1 - roll.player_id), outcome=RollOutcome(8))
+
+    monkeypatch.setattr(rules, "get_legal_actions", forbidden)
+    after = rules.apply_legal_action(state, roll, outcome=RollOutcome(8))
+    assert after.dice_roll == 8
+    assert after.action_log[-1]["chance"] == {"kind": "roll", "total": 8}
+    with pytest.raises(ValueError, match="pass only one"):
+        rules.apply_legal_action(state, roll, chance=SeededChance(0), outcome=RollOutcome(8))
+
+
+def test_search_clone_detaches_dynamic_fields_and_keeps_public_dev_history():
+    state = initialize_game(GameConfig(starting_player=0), seed=4)
+    state.phase = Phase.MAIN
+    player = state.players[0]
+    player.played_knights = 1
+    player.played_dev_cards_before_log[DevCard.MONOPOLY] = 1
+    player.dev_cards[DevCard.YEAR_OF_PLENTY] = 1
+    play = next(action for action in rules.get_legal_actions(state) if action.type == ActionType.PLAY_YEAR_OF_PLENTY)
+    full = rules.apply_action(state, play)
+    search = full.clone_for_search()
+    original = full.to_dict()
+    _assert_search_position(search, full)
+    assert search.players[0].played_dev_cards_before_log == {DevCard.MONOPOLY: 1, DevCard.YEAR_OF_PLENTY: 1}
+    assert create_observation(search, 0) == create_observation(full, 0)
+    assert GameState.from_dict(search.to_dict()) == search
+
+    search.config.target_vp += 1
+    search.board.robber_hex_id = (search.board.robber_hex_id + 1) % len(search.board.hexes)
+    search.players[0].resources[Resource.WOOL] += 1
+    search.players[0].dev_cards[DevCard.KNIGHT] += 1
+    search.players[0].new_dev_cards[DevCard.KNIGHT] += 1
+    search.players[0].played_dev_cards_before_log.clear()
+    search.players[0].roads.add(0)
+    search.players[0].settlements.add(0)
+    search.players[0].cities.add(1)
+    search.pending_discards.add(1)
+    search.legal_steal_targets.append(1)
+    search.dev_card_deck.clear()
+    search.seven_roll_history.append(0)
+    search.chance_counters.roll += 1
+    assert full.to_dict() == original
+
+
+def test_board_layout_indexes_are_read_only_and_scoped_to_each_layout():
+    original = create_standard_board()
+    hexes = dict(original.hexes)
+    hexes[0] = replace(hexes[0], hex_type=HexType.ORE, number_token=12)
+    altered = Board(hexes, original.nodes, original.edges, original.robber_hex_id)
+    node = original.hexes[0].node_ids[0]
+
+    assert altered.get_adjacent_nodes(node) == original.get_adjacent_nodes(node)
+    assert (original.hexes[0], Resource.LUMBER) in original.production_for_roll(4)
+    assert (altered.hexes[0], Resource.ORE) in altered.production_for_roll(12)
+    assert all(tile.id != 0 for tile, _ in altered.production_for_roll(4))
+    assert dict(altered.starting_resources(node))[Resource.ORE] == dict(original.starting_resources(node)).get(Resource.ORE, 0) + 1
+
+    hexes.clear()
+    assert 0 in altered.hexes
+    with pytest.raises(TypeError):
+        altered.hexes[0] = original.hexes[0]
+    for clone in (altered.clone(), deepcopy(altered)):
+        clone.robber_hex_id = 0
+        assert altered.robber_hex_id != clone.robber_hex_id
+        assert clone.production_for_roll(12) is altered.production_for_roll(12)
+
+
+@pytest.mark.parametrize("roads_remaining", [1, 2])
+def test_compound_road_building_matches_sequential_road_checks(roads_remaining):
+    state = initialize_game(GameConfig(starting_player=0), seed=0)
+    state.phase = Phase.MAIN
+    state.players[0].roads.add(0)
+    state.players[0].roads_remaining = roads_remaining
+    state.players[0].dev_cards[DevCard.ROAD_BUILDING] = 1
+    state.players[1].settlements.add(state.board.edges[0].node_a)
+    edge_ids = sorted(state.board.edges)
+    first_roads = [edge_id for edge_id in edge_ids if rules.can_build_road(state, 0, edge_id)]
+    expected = [[edge_id] for edge_id in first_roads]
+    if roads_remaining > 1:
+        for first in first_roads:
+            after_first = state.clone()
+            after_first.players[0].roads.add(first)
+            expected.extend([first, edge_id] for edge_id in edge_ids if rules.can_build_road(after_first, 0, edge_id))
+    actual = [
+        action.payload["edge_ids"] for action in rules.get_legal_actions(state)
+        if action.type == ActionType.PLAY_ROAD_BUILDING
+    ]
+    assert first_roads
+    assert actual == expected
+
+
+@pytest.mark.parametrize("hand", [(4, 4, 4, 4, 4), (0, 2, 0, 3, 6)])
+def test_discard_enumerates_the_same_bundles_in_count_order(hand):
+    state = initialize_game(GameConfig(starting_player=0), seed=0)
+    state.phase = Phase.DISCARD
+    state.pending_discards = {0}
+    state.players[0].resources.update(zip(ALL_RESOURCES, hand, strict=True))
+    expected = [
+        {resource.name: count for resource, count in zip(ALL_RESOURCES, counts, strict=True) if count}
+        for counts in product(*(range(count + 1) for count in hand))
+        if sum(counts) == sum(hand) // 2
+    ]
+    assert [action.payload["resources"] for action in rules.get_legal_actions(state)] == expected
