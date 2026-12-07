@@ -1,4 +1,5 @@
 import json
+from dataclasses import replace
 
 import pytest
 
@@ -6,6 +7,7 @@ from catan_engine import replay as replay_module
 from catan_engine.actions import Action, ActionType, Phase
 from catan_engine.chance import DrawOutcome
 from catan_engine.dev_cards import DevCard
+from catan_engine.observation import OBSERVATION_VERSION
 from catan_engine.replay import (
     LegacyReplay,
     Replay,
@@ -54,16 +56,26 @@ def test_player_view_exposes_public_resources_and_keeps_private_fields_private(a
     initial = header["initial_state"]
     assert view["kind"] == "player_view"
     assert {"seed", "agents"}.isdisjoint(header)
-    assert {"rng_seed", "dev_card_deck", "action_log"}.isdisjoint(initial)
+    assert {"rng_seed", "dev_card_deck", "action_log", "chance_counters"}.isdisjoint(initial)
     assert initial["public_players"][0]["resources"]["WOOL"] == 1
     assert initial["public_players"][0]["visible_vp"] == 0
     assert initial["public_players"][0]["dev_card_count"] == 1
+    assert initial["dev_cards_remaining"] == len(archive.header.initial_state.dev_card_deck)
     assert view["events"][0]["outcomes"] == [{"kind": "draw"}]
     assert "telemetry" not in view["events"][0]
     assert view["result"]["final_vp"] == [None, 0]
     assert player_view(archive, 0)["events"][0]["outcomes"] == [{"kind": "draw", "card": "KNIGHT"}]
     for seat in (0, 1):
         assert "_private" not in json.dumps(player_view(archive, seat))
+
+
+@pytest.mark.parametrize("recorded_version", [None, 2])
+def test_player_view_preserves_recorded_observation_version(archive, recorded_version):
+    archive = replace(archive, header=replace(archive.header, observation_version=recorded_version))
+    header = player_view(archive, 0)["header"]
+
+    assert header["observation_version"] == recorded_version
+    assert header["initial_state"]["observation_version"] == OBSERVATION_VERSION
 
 
 @pytest.mark.parametrize(("section", "key", "value", "error"), [

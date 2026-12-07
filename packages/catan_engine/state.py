@@ -26,6 +26,8 @@ from catan_engine.resources import (
 # can be read for summaries. Active games require the current rules version.
 RULES_VERSION = 4
 LEGACY_RULES_VERSION = 1
+# Optional public history carried by a determinized snapshot.
+_PLAYED_DEV_BASELINE_VERSION = 1
 
 
 class UnsupportedStateVersion(ValueError):
@@ -38,6 +40,28 @@ class InvalidSavedState(UnsupportedStateVersion):
     It subclasses ``UnsupportedStateVersion`` so existing callers (the games API turns that
     into HTTP 400) reject it the same way as an old or newer save.
     """
+
+
+def _load_played_dev_baseline(player: dict) -> dict[DevCard, int]:
+    if "played_dev_cards_before_log" not in player:
+        return {}
+    baseline = player["played_dev_cards_before_log"]
+    if (
+        not isinstance(baseline, dict)
+        or type(baseline.get("version")) is not int
+        or baseline["version"] != _PLAYED_DEV_BASELINE_VERSION
+    ):
+        raise InvalidSavedState("unsupported played_dev_cards_before_log version")
+    counts = baseline.get("counts")
+    if (
+        not isinstance(counts, dict)
+        or counts.keys() != DevCard.__members__.keys()
+        or any(type(count) is not int or count < 0 for count in counts.values())
+        or counts["KNIGHT"] != 0
+        or counts["VICTORY_POINT"] != 0
+    ):
+        raise InvalidSavedState("invalid played_dev_cards_before_log counts")
+    return normalize_dev_cards(counts)
 
 
 def _load_chance_counters(data: object, rules_version: int, action_log: list[dict]) -> ChanceCounters:
@@ -109,6 +133,9 @@ class PlayerState:
     roads_remaining: int = 15
     settlements_remaining: int = 5
     cities_remaining: int = 4
+    # Observed public plays from before a synthetic world's local action log.
+    # Knights already have a lifetime counter in played_knights.
+    played_dev_cards_before_log: dict[DevCard, int] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         self.resources = normalize_resources(self.resources)
@@ -117,6 +144,14 @@ class PlayerState:
         self.settlements = set(self.settlements)
         self.cities = set(self.cities)
         self.roads = set(self.roads)
+        if self.played_dev_cards_before_log:
+            played = normalize_dev_cards(self.played_dev_cards_before_log)
+            if any(count < 0 for count in played.values()):
+                raise ValueError("public dev-card play counts must be nonnegative")
+            self.played_dev_cards_before_log = {
+                card: count for card, count in played.items()
+                if count and card not in (DevCard.KNIGHT, DevCard.VICTORY_POINT)
+            }
 
     def has_resources(self, cost: dict[Resource, int]) -> bool:
         return all(self.resources.get(resource, 0) >= amount for resource, amount in cost.items())
@@ -147,6 +182,7 @@ class PlayerState:
             roads_remaining=self.roads_remaining,
             settlements_remaining=self.settlements_remaining,
             cities_remaining=self.cities_remaining,
+            played_dev_cards_before_log=dict(self.played_dev_cards_before_log),
         )
 
     def add_dev_card(self, card: DevCard, *, new: bool) -> None:
@@ -162,7 +198,7 @@ class PlayerState:
         return self.dev_cards[DevCard.VICTORY_POINT] + self.new_dev_cards[DevCard.VICTORY_POINT]
 
     def to_dict(self) -> dict:
-        return {
+        data = {
             "resources": resource_dict_to_json(self.resources),
             "dev_cards": dev_cards_to_json(self.dev_cards),
             "new_dev_cards": dev_cards_to_json(self.new_dev_cards),
@@ -175,6 +211,12 @@ class PlayerState:
             "settlements_remaining": self.settlements_remaining,
             "cities_remaining": self.cities_remaining,
         }
+        if self.played_dev_cards_before_log:
+            data["played_dev_cards_before_log"] = {
+                "version": _PLAYED_DEV_BASELINE_VERSION,
+                "counts": dev_cards_to_json(self.played_dev_cards_before_log),
+            }
+        return data
 
     @classmethod
     def from_dict(cls, data: dict) -> PlayerState:
@@ -190,6 +232,7 @@ class PlayerState:
             roads_remaining=int(data.get("roads_remaining", 15)),
             settlements_remaining=int(data.get("settlements_remaining", 5)),
             cities_remaining=int(data.get("cities_remaining", 4)),
+            played_dev_cards_before_log=_load_played_dev_baseline(data),
         )
 
 

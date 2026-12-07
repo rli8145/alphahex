@@ -29,7 +29,7 @@ import json
 import subprocess
 from collections.abc import Iterator
 from copy import deepcopy
-from dataclasses import asdict, dataclass, field, replace
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from enum import Enum
 from functools import lru_cache
@@ -50,7 +50,6 @@ from catan_engine.chance import (
     outcome_to_dict,
 )
 from catan_engine.observation import OBSERVATION_VERSION, create_observation
-from catan_engine.resources import resource_dict_to_json
 from catan_engine.rules import apply_action
 from catan_engine.scoring import total_vp
 from catan_engine.state import RULES_VERSION, GameState
@@ -405,11 +404,7 @@ def player_view(replay: Replay, seat: int) -> dict:
     if not isinstance(replay, Replay):
         raise ReplayFormatError("player views require an archival replay")
     _seat(seat)
-    initial = replay.header.initial_state
-    observation = create_observation(initial, seat)
-    for public_player, player in zip(observation["public_players"], initial.players, strict=True):
-        public_player["resources"] = resource_dict_to_json(player.resources)
-        public_player["new_dev_card_count"] = sum(player.new_dev_cards.values())
+    observation = create_observation(replay.header.initial_state, seat)
     events = []
     for event in replay.events:
         encoded = _encode_event(event)
@@ -429,20 +424,7 @@ def player_view(replay: Replay, seat: int) -> dict:
         "seat": seat,
         "header": {
             **_public_header(replay.header),
-            "initial_state": {
-                **observation,
-                "config": initial.config.to_dict(),
-                "dev_cards_remaining": len(initial.dev_card_deck),
-                "turn_owner": initial.turn_owner(),
-                "chance_counters": asdict(initial.chance_counters),
-                "setup_step": initial.setup_step,
-                "pending_setup_node": initial.pending_setup_node,
-                "pending_discards": sorted(initial.pending_discards),
-                "pending_robber_player": initial.pending_robber_player,
-                "legal_steal_targets": list(initial.legal_steal_targets),
-                "pending_road_building": initial.pending_road_building,
-                "seven_roll_history": list(initial.seven_roll_history),
-            },
+            "initial_state": observation,
         },
         "events": events,
         "result": result,
