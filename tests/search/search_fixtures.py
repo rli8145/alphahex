@@ -234,3 +234,50 @@ def discard_state() -> GameState:
     state.turn_number = 10
     state.pending_discards = {0}
     return state
+
+
+def logged_dev_plays_state() -> GameState:
+    """A real mid-game position where Year of Plenty, Monopoly and Road Building were
+    played through the engine (so they live only in the action log).
+
+    Player 0 plays Year of Plenty and ends the turn; player 1 rolls, plays Monopoly and
+    ends the turn; player 0 rolls and plays Road Building. Player 0 is then in MAIN.
+    """
+    from catan_engine.actions import Action, ActionType
+    from catan_engine.chance import RollOutcome
+    from catan_engine.rules import apply_action, get_legal_actions
+
+    state = initialize_game(GameConfig(starting_player=0), seed=0)
+    _path_player(state, 3, 2)  # player 0: settlement + 2 roads, room for Road Building
+    far = max(state.board.nodes)
+    state.players[1].settlements = {far}
+    state.players[1].settlements_remaining -= 1
+    for player in state.players:
+        player.resources = {resource: 1 for resource in Resource}
+    set_dev_cards(state, 0, DevCard.YEAR_OF_PLENTY, 1)
+    set_dev_cards(state, 0, DevCard.ROAD_BUILDING, 1)
+    set_dev_cards(state, 1, DevCard.MONOPOLY, 1)
+    state.current_player = 0
+    state.phase = Phase.MAIN
+    state.setup_step = 99
+    state.turn_number = 10
+    update_awards(state)
+
+    def play(action_type: ActionType) -> None:
+        nonlocal state
+        action = next(a for a in get_legal_actions(state) if a.action_type == action_type)
+        state = apply_action(state, action)
+
+    def roll(player_id: int) -> None:
+        nonlocal state
+        state = apply_action(state, Action(ActionType.ROLL_DICE, player_id), outcome=RollOutcome(6))
+
+    play(ActionType.PLAY_YEAR_OF_PLENTY)
+    play(ActionType.END_TURN)
+    roll(1)
+    play(ActionType.PLAY_MONOPOLY)
+    play(ActionType.END_TURN)
+    roll(0)
+    play(ActionType.PLAY_ROAD_BUILDING)
+    assert state.phase == Phase.MAIN and state.current_player == 0
+    return state

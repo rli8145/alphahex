@@ -3,7 +3,9 @@ from __future__ import annotations
 import hashlib
 import logging
 import math
+import os
 import random
+import warnings
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from time import monotonic
@@ -154,6 +156,10 @@ class MCTSBot(Bot):
         self.last_policy_target: str | None = None
         self.last_policy_distribution: dict[str, float] | None = None
         self.last_root_evaluations: dict[str, dict[str, Any]] | None = None
+        # Times the search could not determinize the seat's observation and fell back to
+        # the true state (should stay 0; see _search_root_state).
+        self.determinize_fallbacks = 0
+        self.last_determinize_fallback = False
         self.weights = weights or load_trained_weights()
         self.value_network = value_network
         self._reload_value_network = value_network is None and use_value_network
@@ -181,8 +187,9 @@ class MCTSBot(Bot):
             return action
 
         player_id = observation["player_id"]
-        state = state.clone()
-        state.action_log = []
+        # History-free copy that keeps public dev-card totals (logged Year of Plenty,
+        # Monopoly and Road Building plays), so the seat's observation stays consistent.
+        state = state.clone_for_search()
         if state.phase == Phase.DISCARD:
             action = _least_valuable_discard(legal_actions)
             self._record_policy({action_policy_label(action): 1.0})
@@ -196,7 +203,9 @@ class MCTSBot(Bot):
         # search plays in a world sampled from this seat's observation (deck and the
         # opponent's hidden dev cards drawn from the unseen pool).
         rng = _search_rng(rng)
-        state = _search_root_state(state, player_id, rng)
+        state, fell_back = _search_root_state(state, player_id, rng)
+        self.last_determinize_fallback = fell_back
+        self.determinize_fallbacks += int(fell_back)
         winning_actions = _immediate_winning_actions(state, legal_actions, rng)
         if winning_actions:
             self._record_policy({action_policy_label(winning_actions[0]): 1.0})
@@ -479,23 +488,36 @@ def _search_rng(rng: random.Random) -> random.Random:
     return random.Random(int.from_bytes(digest[:16], "big"))
 
 
-def _search_root_state(state: GameState, player_id: int, rng: random.Random) -> GameState:
+# Set to "1" to make a failed determinization raise instead of falling back (tests).
+STRICT_DETERMINIZE_ENV = "CATAN_SEARCH_STRICT_DETERMINIZE"
+
+
+def _search_root_state(state: GameState, player_id: int, rng: random.Random) -> tuple[GameState, bool]:
     """The world the search plays in, built only from ``player_id``'s observation.
 
     ``determinize`` resamples the deck and the opponent's hidden development cards from
     the seat's unseen pool (observation v3), so neither the deck order nor its true
     composition, nor the opponent's actual cards, can influence the search. Full
     observation-only search (beliefs over many worlds) is T2.5.
+
+    ``state`` must keep public dev-card totals (``clone_for_search``, not a clone with the
+    log cleared). Returns ``(world, fell_back)``. Falling back means the observation was
+    inconsistent: it warns, is counted in the bot's telemetry, and raises when
+    ``CATAN_SEARCH_STRICT_DETERMINIZE=1`` (set for the search tests).
     """
     try:
-        return determinize(create_observation(state, player_id), rng)
-    except ValueError:
-        # Only hand-built states with inconsistent card totals end up here: keep the state
-        # but never its deck order.
-        world = state.clone()
-        world.action_log = []
+        return determinize(create_observation(state, player_id), rng), False
+    except ValueError as exc:
+        if os.environ.get(STRICT_DETERMINIZE_ENV) == "1":
+            raise
+        warnings.warn(
+            f"search could not determinize the observation ({exc}); falling back to the true state",
+            RuntimeWarning,
+            stacklevel=2,
+        )
+        world = state.clone_for_search()
         _determinize_dev_deck(world, rng)
-        return world
+        return world, True
 
 
 def _determinize_dev_deck(state: GameState, rng: random.Random) -> None:

@@ -505,3 +505,59 @@ def test_hidden_allocation_does_not_change_the_search() -> None:
     assert results[0] == results[1]
     buy = next(r for r in results[0][1].values() if r["label"] == "BUY_DEV_CARD")
     assert buy["initial_value"] is not None
+
+
+# --- Determinization on real logged games (review: the cleared log broke it) -----------------
+
+
+def test_logged_dev_plays_determinize_without_fallback() -> None:
+    from catan_engine.observation import create_observation, determinize
+    from search_fixtures import logged_dev_plays_state
+
+    state = logged_dev_plays_state()
+    played = {entry["action_type"] for entry in state.action_log}
+    assert {"PLAY_YEAR_OF_PLENTY", "PLAY_MONOPOLY", "PLAY_ROAD_BUILDING"} <= played
+    # The old pattern (clone, then clear the log) loses those plays and can't determinize.
+    stale = state.clone()
+    stale.action_log = []
+    with pytest.raises(ValueError):
+        determinize(create_observation(stale, 0), random.Random(0))
+    bot = _bot()
+    _choose(bot, state)  # strict mode (conftest) raises on any fallback
+    assert bot.determinize_fallbacks == 0 and not bot.last_determinize_fallback
+
+
+def test_hidden_allocation_does_not_change_the_search_after_logged_plays() -> None:
+    from catan_engine.dev_cards import DevCard
+    from catan_engine.observation import create_observation, observation_to_dict
+    from search_fixtures import logged_dev_plays_state
+
+    worlds = []
+    for opponent_card in (DevCard.KNIGHT, DevCard.VICTORY_POINT):
+        state = logged_dev_plays_state()
+        set_dev_cards(state, 1, opponent_card, 1)
+        worlds.append(state)
+    assert worlds[0].dev_card_deck != worlds[1].dev_card_deck
+    assert observation_to_dict(create_observation(worlds[0], 0)) == observation_to_dict(create_observation(worlds[1], 0))
+    results = []
+    for state in worlds:
+        bot = _bot(iterations=6)
+        action = bot.choose_action({"player_id": 0, "_state": state}, get_legal_actions(state), random.Random(3))
+        results.append((action_key(action), bot.last_root_evaluations))
+    assert results[0] == results[1]
+
+
+def test_no_determinize_fallback_in_real_self_play() -> None:
+    from catan_engine.state import GameConfig
+    from catan_eval.runner import play_game
+
+    public_plays = 0
+    for seed in (0, 1, 2):
+        # Strict mode makes any fallback an agent crash, which the runner reports.
+        game = play_game(("heuristic", "heuristic"), seed=seed, config=GameConfig(target_vp=8), max_turns=300)
+        assert game.failure is None, game.failure
+        public_plays += sum(
+            entry["action_type"] in {"PLAY_YEAR_OF_PLENTY", "PLAY_MONOPOLY", "PLAY_ROAD_BUILDING"}
+            for entry in game.state.action_log
+        )
+    assert public_plays > 0, "games should exercise logged public dev-card plays"
