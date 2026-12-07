@@ -259,7 +259,7 @@ class MCTSBot(Bot):
                     # now and roll out from it, like a newly expanded child.
                     node.pending_expansion = False
                     if search_state.phase != Phase.GAME_OVER:
-                        node.untried_actions, node.chooser = self._expansion_candidates(search_state, rng)
+                        node.untried_actions, node.chooser = self._expansion_candidates(search_state, player_id, rng)
                     fresh = True
                     break
 
@@ -267,7 +267,7 @@ class MCTSBot(Bot):
                 index = max(range(len(node.untried_actions)), key=lambda i: node.untried_actions[i][1])
                 action, prior = node.untried_actions.pop(index)
                 search_state = apply_action(search_state, action, rng)
-                child_candidates, child_chooser = self._expansion_candidates(search_state, rng)
+                child_candidates, child_chooser = self._expansion_candidates(search_state, player_id, rng)
                 node = node.add_child(action, prior, search_state, child_candidates, child_chooser)
 
             reward = _rollout(
@@ -348,7 +348,9 @@ class MCTSBot(Bot):
             )
         return root
 
-    def _expansion_candidates(self, state: GameState, rng: random.Random) -> tuple[list[tuple[Action, float]], int | None]:
+    def _expansion_candidates(
+        self, state: GameState, root_player: int, rng: random.Random
+    ) -> tuple[list[tuple[Action, float]], int | None]:
         """Candidates and priors for a new tree node, ranked for the node's actual chooser."""
         legal_actions = get_legal_actions(state)
         if not legal_actions:
@@ -361,6 +363,7 @@ class MCTSBot(Bot):
             iterations=self.iterations,
             rollout_depth=self.rollout_depth,
             branch_limit=self.branch_limit,
+            own_vp_hidden=chooser != root_player,
         )
         candidates = _candidates_with_priors(
             state,
@@ -722,6 +725,7 @@ def _effective_budget(
     iterations: int,
     rollout_depth: int,
     branch_limit: int,
+    own_vp_hidden: bool = False,
 ) -> _SearchBudget:
     base_iterations = max(1, int(iterations))
     base_depth = max(1, int(rollout_depth))
@@ -754,7 +758,7 @@ def _effective_budget(
                 _raised_budget(base_branch, multiplier=1.75, floor=10, cap=12),
             ),
         )
-    if state.phase == Phase.MAIN and _is_near_win_or_block_turn(state, player_id, legal_actions):
+    if state.phase == Phase.MAIN and _is_near_win_or_block_turn(state, player_id, legal_actions, own_vp_hidden):
         return _SearchBudget(
             iterations=_raised_budget(base_iterations, multiplier=3.0, floor=10, cap=18),
             rollout_depth=_raised_budget(base_depth, multiplier=1.25, floor=8, cap=10),
@@ -778,15 +782,27 @@ def _raised_budget(base: int, *, multiplier: float, floor: int, cap: int) -> int
     return base
 
 
-def _is_near_win_or_block_turn(state: GameState, player_id: int, legal_actions: list[Action]) -> bool:
+def _is_near_win_or_block_turn(
+    state: GameState,
+    player_id: int,
+    legal_actions: list[Action],
+    own_vp_hidden: bool = False,
+) -> bool:
+    """Widen the search near the end of the game.
+
+    ``player_id`` is the chooser. When the chooser is the searching seat's opponent
+    (``own_vp_hidden``), only its visible VP may be used: its hidden VP cards are not
+    known to the searcher. The searching seat may use its own true VP.
+    """
     opponent_id = state.opponent_id(player_id)
     pressure_line = max(0, state.config.target_vp - 3)
-    if total_vp(state, player_id) >= pressure_line:
+    own_vp = visible_vp(state, player_id) if own_vp_hidden else total_vp(state, player_id)
+    if own_vp >= pressure_line:
         return True
     if visible_vp(state, opponent_id) >= pressure_line:
         return True
     vp_action_types = {ActionType.BUILD_CITY, ActionType.BUILD_SETTLEMENT}
-    return total_vp(state, player_id) >= state.config.target_vp - 4 and any(
+    return own_vp >= state.config.target_vp - 4 and any(
         action.action_type in vp_action_types for action in legal_actions
     )
 

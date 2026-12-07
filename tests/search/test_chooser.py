@@ -219,3 +219,28 @@ def test_out_of_turn_discard_node_keeps_the_discarders_choice() -> None:
     assert len(candidates) == 6 and all(a.player_id == 0 for a, _prior in candidates)
     priors = [prior for _action, prior in candidates]
     assert priors[0] == max(priors) and priors[0] > priors[-1]
+
+
+def test_opponent_widening_ignores_its_hidden_vp_cards() -> None:
+    # Review case: a hidden VP card widened the opponent's node from 6 to 11 candidates.
+    # The searcher may only use the opponent's visible VP; its own true VP is fine.
+    from dataclasses import replace
+
+    from search_fixtures import set_dev_cards
+
+    from catan_engine.dev_cards import DevCard
+
+    def opponent_turn(hidden_vp: int):
+        state = contested_spot_state(to_move=1)
+        state.config = replace(state.config, target_vp=6)  # pressure line: 3 VP
+        _give(state, 1, lumber=4, wool=4, ore=4)  # trades only: no settlement or city
+        set_dev_cards(state, 1, DevCard.VICTORY_POINT, hidden_vp)
+        return state
+
+    bot = _bot()
+    plain, hidden = opponent_turn(0), opponent_turn(1)
+    assert len(get_legal_actions(hidden)) > 11
+    as_opponent = [len(bot._expansion_candidates(st, 0, random.Random(0))[0]) for st in (plain, hidden)]
+    assert as_opponent[0] == as_opponent[1] == 6
+    # When player 1 is the searching seat, its own hidden VP does count.
+    assert len(bot._expansion_candidates(hidden, 1, random.Random(0))[0]) > 6
