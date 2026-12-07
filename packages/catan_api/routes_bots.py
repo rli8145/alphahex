@@ -1,13 +1,13 @@
 from __future__ import annotations
 
 import hashlib
-import json
 from datetime import datetime, timezone
 
 from fastapi import APIRouter
 
 from catan_bots import available_bots
-from catan_bots.value_network import DEFAULT_VALUE_NETWORK_PATH, checkpoint_serving_ready
+from catan_bots.value_network import DEFAULT_VALUE_NETWORK_PATH, load_value_checkpoint
+from catan_ml.checkpoint import CheckpointError
 
 router = APIRouter()
 
@@ -27,21 +27,19 @@ def bot_version() -> dict:
             "version": "heuristic-baseline",
             "serving_ready": False,
             "checkpoint": None,
+            "checkpoint_error": None,
             "updated_at": None,
             "training": {},
         }
 
-    raw = checkpoint.read_bytes()
-    digest = hashlib.sha256(raw).hexdigest()[:12]
+    digest = hashlib.sha256(checkpoint.read_bytes()).hexdigest()[:12]
     try:
-        payload = json.loads(raw.decode("utf-8"))
-        training = payload.get("training", {}) if isinstance(payload, dict) else {}
-        if not isinstance(training, dict):
-            training = {}
-    except (UnicodeDecodeError, json.JSONDecodeError):
-        training = {}
+        _, metadata = load_value_checkpoint(checkpoint)
+        training, error = metadata["training"], None
+    except CheckpointError as exc:
+        training, error = {}, str(exc)
 
-    serving_ready = checkpoint_serving_ready(checkpoint)
+    serving_ready = training.get("serving_ready") is True
     updated_at = datetime.fromtimestamp(checkpoint.stat().st_mtime, timezone.utc).isoformat()
     return {
         "bot": "mcts",
@@ -50,6 +48,7 @@ def bot_version() -> dict:
         "checkpoint_version": digest,
         "serving_ready": serving_ready,
         "checkpoint": str(checkpoint),
+        "checkpoint_error": error,
         "updated_at": updated_at,
         "training": {
             "accepted": training.get("accepted"),

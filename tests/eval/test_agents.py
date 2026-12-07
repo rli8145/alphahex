@@ -38,6 +38,15 @@ def _play_short_game(agent):
     assert result["illegal_action_count"] == result["crash_count"] == 0
 
 
+@pytest.fixture
+def no_live_checkpoint(tmp_path, monkeypatch):
+    """Keep a developer's local checkpoint out of tests that expect none."""
+    path = tmp_path / "absent.json"
+    monkeypatch.setattr(value_network, "DEFAULT_VALUE_NETWORK_PATH", path)
+    monkeypatch.setattr(mcts_bot, "DEFAULT_VALUE_NETWORK_PATH", path)
+
+
+@pytest.mark.usefixtures("no_live_checkpoint")
 @pytest.mark.parametrize("spec", ["random", "greedy", "heuristic:it=1,d=1,b=2", "mcts", "optimal"])
 def test_agents_play_a_short_game(spec):
     _play_short_game(create_agent(spec))
@@ -215,6 +224,7 @@ def test_heuristic_specs_normalize_defaults_and_leading_zeroes():
     assert create_agent(" Heuristic:it=004 , d=06,b=006 ").describe() == default
 
 
+@pytest.mark.usefixtures("no_live_checkpoint")
 def test_mcts_aliases_match_existing_fixed_seed_decision():
     state = initialize_game(config=GameConfig(starting_player=0), seed=0)
     observation = {"_state": state, "player_id": 0}
@@ -259,6 +269,11 @@ def _network_data(output_bias=0.0):
     }
 
 
+def _save_serving_checkpoint(path, output_bias=0.0):
+    network = value_network.ValueNetwork.from_dict(_network_data(output_bias))
+    value_network.save_value_network(network, path, metadata={"serving_ready": True})
+
+
 def test_search_overrides_change_identity_and_pin_snapshot(monkeypatch):
     original_choose = mcts_bot.MCTSBot.choose_action
     weights_seen = []
@@ -294,13 +309,7 @@ def test_mcts_pins_the_loaded_model(tmp_path, monkeypatch):
     path = tmp_path / "value_network.json"
     monkeypatch.setattr(value_network, "DEFAULT_VALUE_NETWORK_PATH", path)
     monkeypatch.setattr(mcts_bot, "DEFAULT_VALUE_NETWORK_PATH", path)
-    data = {
-        "schema_version": 1,
-        "kind": "mcts_value_network",
-        "training": {"serving_ready": True},
-        "network": _network_data(),
-    }
-    path.write_text(json.dumps(data), encoding="utf-8")
+    _save_serving_checkpoint(path)
     agent = create_agent("mcts")
     identity = agent.describe()
     assert identity["config"]["use_value_network"] is True
@@ -308,8 +317,7 @@ def test_mcts_pins_the_loaded_model(tmp_path, monkeypatch):
     assert create_agent("optimal").describe()["model_digest"] == identity["model_digest"]
 
     original_mtime = path.stat().st_mtime_ns
-    data["network"]["output_bias"] = 1.0
-    path.write_text(json.dumps(data), encoding="utf-8")
+    _save_serving_checkpoint(path, output_bias=1.0)
     os.utime(path, ns=(original_mtime, original_mtime + 2_000_000_000))
     assert create_agent("mcts").describe()["model_digest"] != identity["model_digest"]
 
@@ -328,7 +336,7 @@ def test_serving_agent_reloads_promoted_checkpoint(tmp_path, monkeypatch):
     monkeypatch.setattr(mcts_bot, "DEFAULT_VALUE_NETWORK_PATH", path)
     agent = create_agent("mcts", reload=True)
     assert agent.config["use_value_network"] is False
-    path.write_text(json.dumps({"training": {"serving_ready": True}, "network": _network_data()}), encoding="utf-8")
+    _save_serving_checkpoint(path)
     action = Action(ActionType.ROLL_DICE, 0)
     assert agent.choose_action({}, [action], random.Random(0)) == action
     assert agent.config["use_value_network"] is True

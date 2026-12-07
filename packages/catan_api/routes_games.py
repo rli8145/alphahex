@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import os
 import random
 from collections import OrderedDict
@@ -20,8 +21,10 @@ from catan_engine.scoring import total_vp
 from catan_engine.simulator import run_many_games
 from catan_engine.state import GameState, initialize_game
 from catan_eval import create_agent
+from catan_ml.checkpoint import CheckpointError
 
 router = APIRouter()
+_LOGGER = logging.getLogger(__name__)
 
 _BOT = create_agent("mcts", reload=True)
 _HUMAN_SEAT = 0
@@ -94,6 +97,10 @@ def bot_step(request: BotStepRequest, user_id: str | None = Depends(current_user
 def bot_match(request: BotMatchRequest) -> dict:
     try:
         bot_a, bot_b = create_agent(request.bot_a), create_agent(request.bot_b)
+    except CheckpointError as exc:
+        # A server fault, and the message names server paths: keep it in the log.
+        _LOGGER.error("Bot match unavailable: %s", exc)
+        raise HTTPException(status_code=503, detail="bot checkpoint unavailable; see server log") from exc
     except (ValueError, NotImplementedError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return run_many_games(bot_a, bot_b, request.games, seed=request.seed)

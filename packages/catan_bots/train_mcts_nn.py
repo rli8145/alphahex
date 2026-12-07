@@ -156,10 +156,11 @@ def train(
     progress: bool = False,
 ) -> dict[str, Any]:
     rng = random.Random(seed)
-    compatible_incumbent = resume and _checkpoint_matches_board_rules(output)
-    if resume and not compatible_incumbent and output.is_file():
+    # An incompatible incumbent raises here, before it could be overwritten.
+    incumbent = load_value_network(output) if resume else None
+    if incumbent is not None and not _checkpoint_matches_board_rules(output):
         logging.getLogger(__name__).warning("Ignoring incumbent checkpoint %s with incompatible board rules", output)
-    incumbent = load_value_network(output) if compatible_incumbent else None
+        incumbent = None
     incumbent_serving_ready = incumbent is not None and checkpoint_serving_ready(output)
     base_network = incumbent or ValueNetwork.create(len(FEATURE_NAMES), hidden_size, rng)
     history_networks = _load_history_networks(history_dir, limit=history_opponents)
@@ -329,6 +330,8 @@ def train(
         "workers": workers,
         "randomized_boards": True,
         "board_rule_version": BOARD_RULE_VERSION,
+        "trainer": "catan_bots.train_mcts_nn",
+        "data_source": "selfplay_jsonl",
         "policy_head": True,
         "selfplay_sampling": {
             "root_temperature": SELFPLAY_ROOT_TEMPERATURE,
@@ -1139,7 +1142,7 @@ def _load_history_networks(history_dir: Path, *, limit: int) -> list[ValueNetwor
     for path in sorted(history_dir.glob("*.json"), reverse=True):
         if not _checkpoint_matches_board_rules(path):
             continue
-        network = load_value_network(path)
+        network = load_value_network(path, fallback_on_error=True)
         if network is not None:
             networks.append(network)
         if len(networks) >= limit:
