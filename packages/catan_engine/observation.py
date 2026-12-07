@@ -21,7 +21,7 @@ from random import Random
 from types import UnionType
 from typing import TypedDict, cast, get_args, get_origin, get_type_hints, is_typeddict
 
-from catan_engine.actions import ActionType, Phase
+from catan_engine.actions import Phase
 from catan_engine.board import Board
 from catan_engine.dev_cards import DevCard, default_dev_card_deck, dev_cards_to_json, normalize_dev_cards
 from catan_engine.resources import resource_dict_from_json, resource_dict_to_json
@@ -182,22 +182,6 @@ OBSERVATION_SCHEMA["properties"]["phase"]["enum"] = [phase.name for phase in Pha
 
 
 _STARTING_DEV_COUNTS = Counter(default_dev_card_deck())
-_PUBLIC_DEV_PLAYS = {
-    ActionType.PLAY_ROAD_BUILDING: DevCard.ROAD_BUILDING,
-    ActionType.PLAY_YEAR_OF_PLENTY: DevCard.YEAR_OF_PLENTY,
-    ActionType.PLAY_MONOPOLY: DevCard.MONOPOLY,
-}
-
-
-def _played_dev_cards(state: GameState) -> list[dict[DevCard, int]]:
-    played = [normalize_dev_cards(player.played_dev_cards_before_log) for player in state.players]
-    for counts, player in zip(played, state.players, strict=True):
-        counts[DevCard.KNIGHT] = player.played_knights
-    for entry in state.action_log:
-        card = _PUBLIC_DEV_PLAYS.get(entry.get("action_type", entry.get("type")))
-        if card is not None:
-            played[entry["player_id"]][card] += 1
-    return played
 
 
 def _unseen_dev_cards(
@@ -216,7 +200,7 @@ def create_observation(state: GameState, player_id: int) -> Observation:
         raise ValueError(f"invalid observation seat: {player_id!r}")
     opponent_id = state.opponent_id(player_id)
     player = state.players[player_id]
-    played = _played_dev_cards(state)
+    played = state.public_dev_card_plays()
     public_players: list[PublicPlayerObservation] = []
     for seat, (public_player, public_plays) in enumerate(zip(state.players, played, strict=True)):
         old_count = sum(public_player.dev_cards.values())

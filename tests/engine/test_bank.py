@@ -5,7 +5,7 @@ from random import Random
 import pytest
 
 from catan_engine.actions import Action, ActionType, IllegalActionError, Phase
-from catan_engine.board import hex_resource
+from catan_engine.board import Board, hex_resource
 from catan_engine.chance import DrawOutcome, RollOutcome, SeededChance, StealOutcome
 from catan_engine.dev_cards import DevCard
 from catan_engine.observation import create_observation
@@ -34,13 +34,15 @@ def _roll(state: GameState, total: int) -> GameState:
 def _production_state(*, friendly: bool = False) -> GameState:
     state = initialize_game(GameConfig(starting_player=0, friendly_robber=friendly), seed=0)
     state.phase = Phase.ROLL
-    for hex_id, tile in state.board.hexes.items():
+    hexes = dict(state.board.hexes)
+    for hex_id, tile in hexes.items():
         if hex_id in (0, 10):
-            state.board.hexes[hex_id] = replace(tile, hex_type=HexType.ORE, number_token=8)
+            hexes[hex_id] = replace(tile, hex_type=HexType.ORE, number_token=8)
         elif hex_id == 18:
-            state.board.hexes[hex_id] = replace(tile, hex_type=HexType.WOOL, number_token=8)
+            hexes[hex_id] = replace(tile, hex_type=HexType.WOOL, number_token=8)
         else:
-            state.board.hexes[hex_id] = replace(tile, number_token=None)
+            hexes[hex_id] = replace(tile, number_token=None)
+    state.board = Board(hexes, state.board.nodes, state.board.edges, state.board.robber_hex_id)
     state.players[0].cities = {state.board.hexes[0].node_ids[0]}
     state.players[1].settlements = {state.board.hexes[10].node_ids[0]}
     return state
