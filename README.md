@@ -4,7 +4,9 @@
 
 A standalone 1v1 version of *Settlers of Catan*, played against an AlphaZero-style MCTS bot.
 
-**Play it:** https://alphahex.vercel.app/
+**Play it locally** (see below). Live play is local-only for now: the deployed site at
+https://alphahex.vercel.app/ shows a notice instead of a game, because games are held in the
+local API process. See [docs/API.md](docs/API.md).
 
 ## Layout
 
@@ -17,7 +19,7 @@ A standalone 1v1 version of *Settlers of Catan*, played against an AlphaZero-sty
 - [`PLAN.md`](PLAN.md) - engine audit, benchmarks and the ranked improvement roadmap
 - [`ROADMAP.md`](ROADMAP.md) / [`TASKS.md`](TASKS.md) - milestones and the task breakdown
 
-> **Status:** the live site plays **heuristic-only MCTS**. No neural checkpoint compatible with
+> **Status:** the web bot plays **heuristic-only MCTS**. No neural checkpoint compatible with
 > the current 95-feature encoder has been trained yet, and the live NN file is excluded from the
 > Vercel bundle. See [PLAN.md](PLAN.md) for the path to an NN-only bot.
 
@@ -34,7 +36,7 @@ cd web && npm install && npm run dev   # http://localhost:5173, proxies /api -> 
 Supabase Postgres records completed games for `GET /games/history`.
 - Local: `docker compose up -d db`, then `export DATABASE_URL=postgresql://catan:catan@localhost:5432/catan`
 
-Sign in via [Supabase Auth](https://supabase.com/docs/guides/auth) (GitHub + Google OAuth) to accounts with game history. Otherwise, users can play as guest.
+Sign in via [Supabase Auth](https://supabase.com/docs/guides/auth) (GitHub + Google OAuth) to accounts with game history. Otherwise, users can play as guest (local play only for now).
 
 ## Train the agent
 

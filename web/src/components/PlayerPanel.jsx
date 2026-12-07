@@ -129,7 +129,7 @@ export default function PlayerPanel({
         <span className="vp-badge">{vp}/{targetVp} VP</span>
       </div>
 
-      {!showHand && <p className="bot-model-note">Web version: heuristic MCTS only. No neural network.</p>}
+      {!isHuman && !spectator && <p className="bot-model-note">Web version: heuristic MCTS only. No neural network.</p>}
 
       <div className="badges">
         {state.longest_road_owner === playerId && <span className="badge">Longest Road</span>}
