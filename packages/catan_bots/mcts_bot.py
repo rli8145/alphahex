@@ -1065,24 +1065,34 @@ def _scored_main_candidates(
     rng: random.Random,
     policy_probs: dict[str, float] | None = None,
 ) -> list[_ScoredAction]:
-    """Pick up to ``branch_limit`` MAIN-phase candidates, best score first.
+    """MAIN-phase candidates, best score first.
 
-    1. Guaranteed immediate wins, if any, are the only candidates (up to the cap).
-    2. Actions are ranked within their type by a cheap current-state score, and only the
-       top few per type get a full successor preview (evaluation + tactical score), so
-       large types (Year of Plenty, trades, knights, Road Building pairs) stay cheap.
-       Successors already built by the win scan are reused.
-    3. Selection: legal ``END_TURN`` is kept whenever ``branch_limit >= 2``. Each type's
-       best previewed action is reserved next (best score first, so with a cap of 1 the
-       single slot goes to the best of END_TURN and every type's top action). Remaining
-       slots fill by score with at most ``_per_type_cap`` per type while other types still
-       have previewed actions, then by score without the cap.
+    ``branch_limit`` caps only the *extra* variants; a reserved set is always kept and
+    may exceed it:
+
+    1. If guaranteed immediate wins exist, every proven win plus legal ``END_TURN``.
+    2. Otherwise legal ``END_TURN`` and the best previewed action of every available type.
+       Remaining slots up to ``branch_limit`` fill by score with at most
+       ``_per_type_cap`` per type while other types still have previewed actions, then by
+       score without the cap.
+
+    Actions are ranked within their type by a cheap current-state score, and only the top
+    few per type get a full successor preview (evaluation + tactical score), so large
+    types (Year of Plenty, trades, knights, Road Building pairs) stay cheap. Successors
+    already built by the win scan are reused.
     """
     limit = max(1, branch_limit)
     win_successors: dict[int, GameState] = {}
     wins = _immediate_winning_actions(state, legal_actions, rng, win_successors)
     if wins:
-        return [_ScoredAction(action, _WIN_SCORE) for action in wins[:limit]]
+        reserved = [_ScoredAction(action, _WIN_SCORE) for action in wins]
+        end_turns = [action for action in legal_actions if action.action_type == ActionType.END_TURN]
+        for action in end_turns[:1]:
+            successor = _successor(state, action, rng)
+            if successor is not None:
+                score = _score_successors(state, player_id, [action], [successor], weights, value_network, policy_probs)[0]
+                reserved.append(_ScoredAction(action, score, successor))
+        return reserved
 
     groups: dict[ActionType, list[int]] = {}
     for index, action in enumerate(legal_actions):
@@ -1141,21 +1151,9 @@ def _scored_main_candidates(
     if previewed <= limit:
         return sorted((item for items in by_type.values() for item in items), key=lambda item: item.score, reverse=True)
 
-    selected: list[_ScoredAction] = []
-    taken = {action_type: 0 for action_type in by_type}
-    if limit >= 2 and ActionType.END_TURN in by_type:
-        selected.append(by_type[ActionType.END_TURN][0])
-        taken[ActionType.END_TURN] = 1
-    representatives = sorted(
-        ((action_type, items[0]) for action_type, items in by_type.items() if taken[action_type] == 0),
-        key=lambda pair: pair[1].score,
-        reverse=True,
-    )
-    for action_type, item in representatives:
-        if len(selected) >= limit:
-            break
-        selected.append(item)
-        taken[action_type] = 1
+    # Reserved: END_TURN and every type's best action, whatever the cap.
+    selected = [items[0] for items in by_type.values()]
+    taken = {action_type: 1 for action_type in by_type}
 
     if len(selected) < limit:
         cap = _per_type_cap(limit)

@@ -89,7 +89,9 @@ def test_winning_actions_detected_and_kept_as_candidates() -> None:
     assert edge_id in {a.payload.get("edge_id") for a in wins}
     assert all(apply_action(state, a).winner == 0 for a in wins)
     _legal, candidates = _candidates(state)
-    assert candidates and all(a in wins for a in candidates)
+    # Every proven win plus END_TURN, nothing else.
+    end_turn = [a for a in legal if a.action_type == ActionType.END_TURN]
+    assert sorted(map(action_key, candidates)) == sorted(map(action_key, wins + end_turn))
 
 
 @pytest.mark.parametrize("seed", [0, 1, 2])
@@ -206,13 +208,17 @@ def test_hidden_vp_draw_is_not_a_guaranteed_win() -> None:
     assert {a.action_type for a in candidates} == {ActionType.BUY_DEV_CARD, ActionType.END_TURN}
 
 
-def test_wins_kept_up_to_cap_inside_the_tree() -> None:
+def test_all_proven_wins_and_end_turn_survive_any_cap() -> None:
     state = road_building_one_road_win_state()
     legal = get_legal_actions(state)
+    wins = _immediate_winning_actions(state, legal)
+    assert len(wins) > 3
     for limit in (1, 3):
         scored = _scored_main_candidates(state, 0, legal, limit, DEFAULT_WEIGHTS, None, random.Random(0))
-        assert len(scored) == limit
-        assert all(apply_action(state, item.action).winner == 0 for item in scored)
+        kept = [item.action for item in scored]
+        assert all(win in kept for win in wins)
+        assert sum(a.action_type == ActionType.END_TURN for a in kept) == 1
+        assert len(kept) == len(wins) + 1
 
 
 # --- END_TURN competes at the root -----------------------------------------------------------
@@ -271,19 +277,24 @@ def test_end_turn_wins_when_it_evaluates_best(branch_limit: int) -> None:
     assert action.action_type == ActionType.END_TURN
 
 
-def test_cap_of_one_picks_best_of_end_turn_and_top_build() -> None:
-    # A city is available: the single slot must not go to END_TURN.
-    state = trade_heavy_state()
+@pytest.mark.parametrize("fixture,branch_limit", [("trade_heavy", 1), ("many_actions", 6)])
+def test_reserved_set_survives_small_caps(fixture: str, branch_limit: int) -> None:
+    # END_TURN and one representative per available type are kept even when that
+    # exceeds the cap (review: cap 1 dropped END_TURN; cap 6 with 9 types lost 3).
+    state = trade_heavy_state() if fixture == "trade_heavy" else many_actions_state()
     legal = get_legal_actions(state)
-    only = _scored_main_candidates(state, 0, legal, 1, DEFAULT_WEIGHTS, None, random.Random(0))
-    assert len(only) == 1 and only[0].action.action_type != ActionType.END_TURN
-    wide = _scored_main_candidates(state, 0, legal, 6, DEFAULT_WEIGHTS, None, random.Random(0))
-    assert only[0].action == wide[0].action
+    legal_types = {a.action_type for a in legal}
+    assert len(legal_types) > branch_limit
+    scored = _scored_main_candidates(state, 0, legal, branch_limit, DEFAULT_WEIGHTS, None, random.Random(0))
+    assert {item.action.action_type for item in scored} == legal_types
+    assert len(scored) == len(legal_types)
+
+
+def test_cap_of_one_lets_the_search_pick_the_build() -> None:
+    # With the reserved set, a cap of 1 no longer forces END_TURN or a build: the search
+    # decides. The city is the best move in this position.
+    state = trade_heavy_state()
     assert _choose(_bot(iterations=1, branch_limit=1), state).action_type == ActionType.BUILD_CITY
-    # And where END_TURN is best, the single slot is END_TURN.
-    state = end_turn_best_state()
-    only = _scored_main_candidates(state, 0, get_legal_actions(state), 1, DEFAULT_WEIGHTS, None, random.Random(0))
-    assert only[0].action.action_type == ActionType.END_TURN
 
 
 # --- Cost ------------------------------------------------------------------------------------
