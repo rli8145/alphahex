@@ -1,9 +1,10 @@
 # HTTP API
 
-FastAPI app in `packages/catan_api`, served locally by `uvicorn app:app` and
-through `api/index.py` on Vercel. Live play sessions are designed for a single
-local API process. The process holds each game's private state, and the browser
-uses a game ID and ply number to advance it.
+Live play requires a single local API process and is unavailable on Vercel.
+Run it with `python -m uvicorn catan_api.app:app`. The process holds each game's
+private state, and the browser uses a game ID and ply number to advance it.
+If deployment returns to scope, the planned fix is a database-backed session
+store keyed by `game_id` with a compare-and-swap on `ply` for each move.
 
 ## Endpoints
 
@@ -12,7 +13,7 @@ uses a game ID and ply number to advance it.
 | `GET /health` | - | `{status}` | |
 | `POST /games/new` | `{}` | `{game_id, ply, observation, legal_actions, winner}` | The server chooses a private seed and generates the board |
 | `POST /games/action` | `{game_id, ply, action}` | Same live fields plus `action` | Applies a human action. Records the game in Postgres when it ends |
-| `POST /games/bot-step` | `{game_id, ply}` | Same live fields plus `action` | The bot moves for whoever is to move. A completed game returns `action: null` |
+| `POST /games/bot-step` | `{game_id, ply}` | Same live fields plus `action` | Advances the bot's seat. Returns HTTP 409 on a human move and `action: null` for a completed game |
 | `POST /games/bot-match` | `{bot_a, bot_b, games, seed}` | simulator summary + per-game results | **No upper bound on `games`**. Writes replay files (fails on read-only FS) |
 | `GET /games/history` | `limit` (1-100) | `{games[]}` | All users' recent games, **including `user_id`** |
 | `GET /games/history/me` | bearer token | `{games[]}` | Signed-in user's games |
@@ -26,10 +27,15 @@ uses a game ID and ply number to advance it.
 Always pick one of the `legal_actions` the server returned. Live responses carry
 the v3 observation for seat 0 and provide legal actions when seat 0 is the
 chooser. Move responses also carry the applied action's public log entry.
-A missing session returns HTTP 404. A ply that no longer matches the current
-position returns HTTP 409. Sessions are held in memory and disappear on restart
-or eviction. Old clients that post serialized state must start a new game with
-the updated client.
+Completed games also return `final_reveal` with each seat's held development
+cards and total VP. A missing session returns HTTP 404. A mismatched ply returns
+HTTP 409. Live endpoints return HTTP 503 on Vercel and reject unknown body
+fields with HTTP 422 in local play. Cross-origin requests to `/games/*` are
+allowed from `http://localhost:5173` and `http://127.0.0.1:5173`.
+
+The process keeps up to 128 sessions. Adding one beyond the cap evicts the
+least recently used session. Restarting the API, including a dev auto-reload,
+drops all sessions.
 
 ## Local replay viewer
 

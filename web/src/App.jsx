@@ -29,13 +29,15 @@ const PLACEMENT_PROMPT = {
   PLAY_ROAD_BUILDING: "Build road here?",
 };
 
-function liveGame({ observation, ...response }) {
+function liveGame({ observation, final_reveal, ...response }) {
   // The shared board and panels use a players array in both live play and replays.
-  const players = observation.public_players.map((player) => (
-    player.player_id === observation.player_id
-      ? { ...player, dev_cards: observation.own_dev_cards, new_dev_cards: observation.own_new_dev_cards }
-      : player
-  ));
+  const players = observation.public_players.map((player) => {
+    if (final_reveal) return { ...player, ...final_reveal[player.player_id] };
+    if (player.player_id === observation.player_id) {
+      return { ...player, dev_cards: observation.own_dev_cards, new_dev_cards: observation.own_new_dev_cards };
+    }
+    return player;
+  });
   return { ...response, state: { ...observation, players } };
 }
 
@@ -341,7 +343,7 @@ export default function App() {
   if (!game) {
     return (
       <div className="app loading">
-        <p>{error ? `Error: ${error}` : "Loading…"}</p>
+        <p role={error ? "alert" : "status"}>{error ?? "Loading…"}</p>
         {watchButton}
       </div>
     );
@@ -382,7 +384,7 @@ export default function App() {
         <aside className="left-col">
           <div className={import.meta.env.DEV ? "panel topbar game-topbar" : "panel topbar"}>
             <span className="turn-indicator">
-              <strong>{PLAYER_NAMES[state.current_player]}</strong> to move
+              {winner == null ? <><strong>{PLAYER_NAMES[state.current_player]}</strong> to move</> : "Game over"}
             </span>
             <div className="game-nav">
               <button className="btn-secondary" onClick={startNewGame} disabled={busy}>

@@ -14,6 +14,9 @@ class _ApiCors:
         self._replay = CORSMiddleware(
             app, allow_origins=REPLAY_ORIGINS, allow_methods=["GET"], allow_headers=["*"]
         )
+        self._games = CORSMiddleware(
+            app, allow_origins=REPLAY_ORIGINS, allow_methods=["GET", "POST"], allow_headers=["*"]
+        )
         self._public = CORSMiddleware(
             app, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"]
         )
@@ -26,6 +29,9 @@ class _ApiCors:
                 path = path[len(root):]
             if path == "/replays" or path.startswith("/replays/"):
                 await self._replay(scope, receive, send)
+                return
+            if path == "/games" or path.startswith("/games/"):
+                await self._games(scope, receive, send)
                 return
         await self._public(scope, receive, send)
 

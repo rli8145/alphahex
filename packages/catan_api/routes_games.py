@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import random
 from collections import OrderedDict
 from dataclasses import dataclass, field
@@ -10,10 +11,12 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 
 from catan_api.auth import current_user
 from catan_api.db import fetch_recent_games, record_finished_game
-from catan_api.schemas import BotMatchRequest, BotStepRequest, GameActionRequest
+from catan_api.schemas import BotMatchRequest, BotStepRequest, GameActionRequest, NewGameRequest
 from catan_engine.actions import Action, IllegalActionError, Phase
+from catan_engine.dev_cards import dev_cards_to_json
 from catan_engine.observation import create_observation
 from catan_engine.rules import apply_action, get_legal_actions
+from catan_engine.scoring import total_vp
 from catan_engine.simulator import run_many_games
 from catan_engine.state import GameState, initialize_game
 from catan_eval import create_agent
@@ -35,8 +38,16 @@ _games: OrderedDict[str, _LocalGame] = OrderedDict()
 _games_lock = Lock()
 
 
-@router.post("/games/new")
-def new_game() -> dict:
+def _require_local_play() -> None:
+    if os.getenv("VERCEL") == "1":
+        raise HTTPException(status_code=503, detail="Live play is local-only for now.")
+
+
+_live_routes = [Depends(_require_local_play)]
+
+
+@router.post("/games/new", dependencies=_live_routes)
+def new_game(request: NewGameRequest) -> dict:
     state = initialize_game(seed=randbits(63))
     game_id = token_urlsafe(24)
     with _games_lock:
@@ -46,7 +57,7 @@ def new_game() -> dict:
     return _game_payload(game_id, state)
 
 
-@router.post("/games/action")
+@router.post("/games/action", dependencies=_live_routes)
 def game_action(request: GameActionRequest, user_id: str | None = Depends(current_user)) -> dict:
     game = _local_game(request.game_id)
     with game.lock:
@@ -61,14 +72,16 @@ def game_action(request: GameActionRequest, user_id: str | None = Depends(curren
         return _advance_game(request.game_id, game, action, rng, user_id)
 
 
-@router.post("/games/bot-step")
+@router.post("/games/bot-step", dependencies=_live_routes)
 def bot_step(request: BotStepRequest, user_id: str | None = Depends(current_user)) -> dict:
-    """Let the bot choose and apply a single action for whoever is to move."""
+    """Let the bot choose and apply a single action for its seat."""
     game = _local_game(request.game_id)
     with game.lock:
         state = _state_at_ply(game, request.ply)
         if state.phase == Phase.GAME_OVER or state.winner is not None:
             return {**_game_payload(request.game_id, state), "action": None}
+        if state.current_player == _HUMAN_SEAT:
+            raise HTTPException(status_code=409, detail="it is the human's move")
 
         observation = create_observation(state, state.current_player)
         observation["_state"] = state
@@ -146,7 +159,7 @@ def _record_if_finished(state: GameState, new_state: GameState, user_id: str | N
 
 
 def _game_payload(game_id: str, state: GameState) -> dict:
-    return {
+    payload = {
         "game_id": game_id,
         "ply": len(state.action_log),
         "observation": create_observation(state, _HUMAN_SEAT),
@@ -155,3 +168,14 @@ def _game_payload(game_id: str, state: GameState) -> dict:
         ),
         "winner": state.winner,
     }
+    if state.phase == Phase.GAME_OVER:
+        payload["final_reveal"] = [
+            {
+                "player_id": seat,
+                "dev_cards": dev_cards_to_json(player.dev_cards),
+                "new_dev_cards": dev_cards_to_json(player.new_dev_cards),
+                "total_vp": total_vp(state, seat),
+            }
+            for seat, player in enumerate(state.players)
+        ]
+    return payload

@@ -56,15 +56,15 @@ export default function PlayerPanel({
 }) {
   const player = state.players[playerId];
   const isHuman = playerId === HUMAN_ID;
-  const isTurn = state.current_player === playerId && (!spectator || state.phase !== "GAME_OVER");
-  const showHand = isHuman || spectator;
+  const isTurn = state.current_player === playerId && state.phase !== "GAME_OVER";
+  const showHand = isHuman || spectator || player.total_vp != null;
   const resourceTotal = player.resource_count ?? totalResources(player.resources);
   const devTotal = player.dev_card_count ?? totalDev(player);
   const cardTotal = resourceTotal + devTotal;
   const discardRisk = resourceTotal > state.config.discard_limit;
-  const vp = spectator
+  const vp = player.total_vp ?? (spectator
     ? visibleVp(state, playerId) + victoryPointCards(player)
-    : (isHuman ? state.own_total_vp : player.visible_vp);
+    : (isHuman ? state.own_total_vp : player.visible_vp));
 
   const [picker, setPicker] = useState(null);
   const [yopPick, setYopPick] = useState([]);

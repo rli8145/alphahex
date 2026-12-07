@@ -15,8 +15,8 @@ export default function SummaryPanel({ state }) {
     const player = state.players[pid];
     return {
       pid,
-      vp: pid === state.player_id ? state.own_total_vp : player.visible_vp,
-      hiddenOpponent: pid !== HUMAN_ID,
+      vp: player.total_vp ?? (pid === state.player_id ? state.own_total_vp : player.visible_vp),
+      hiddenOpponent: pid !== state.player_id && player.total_vp == null,
       pips: productionPips(state, pid),
       road: longestRoadLength(state, pid),
       knights: player.played_knights ?? 0,
@@ -50,7 +50,7 @@ export default function SummaryPanel({ state }) {
         <thead>
           <tr>
             <th></th>
-            <th title="Victory points (opponent hidden dev cards not shown)">🏆<span className="summary-th-label">VP</span></th>
+            <th title="Victory points">🏆<span className="summary-th-label">VP</span></th>
             <th title="Expected production pips per roll (robber excluded)">🎲<span className="summary-th-label">Prod</span></th>
             <th title="Longest single road chain">🛣️<span className="summary-th-label">Road</span></th>
             <th title="Knights played">⚔️<span className="summary-th-label">Army</span></th>

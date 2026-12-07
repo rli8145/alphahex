@@ -22,8 +22,9 @@ async function post(path, body) {
     body: JSON.stringify(body ?? {}),
   });
   if (!res.ok) {
-    const text = await res.text();
-    throw new Error(`${path} failed (${res.status}): ${text}`);
+    const error = await res.json().catch(() => null);
+    const message = typeof error?.detail === "string" ? error.detail : `${path} failed (${res.status})`;
+    throw new Error(message);
   }
   return res.json();
 }
