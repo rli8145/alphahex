@@ -14,6 +14,8 @@ from search_fixtures import (
     many_actions_state,
     road_building_one_road_win_state,
     road_building_two_road_win_state,
+    set_dev_cards,
+    set_played_knights,
     trade_heavy_state,
     trade_only_state,
     two_road_near_win_state,
@@ -330,7 +332,7 @@ def test_search_does_not_consume_the_callers_rng() -> None:
 
 def test_knight_preview_does_not_replay_the_real_steal(monkeypatch) -> None:
     state = knight_win_state()
-    state.players[0].played_knights = 0  # no Largest Army: knights are ordinary moves here
+    set_played_knights(state, 0, 0)  # no Largest Army: knights are ordinary moves here
     legal = get_legal_actions(state)
     knight = next(a for a in legal if a.action_type == ActionType.PLAY_KNIGHT and a.payload.get("target_player") is not None)
     previews: list = []
@@ -383,7 +385,7 @@ def test_root_records_are_keyed_by_action() -> None:
     from catan_engine.dev_cards import DevCard
 
     state = road_building_two_road_win_state()
-    state.players[0].dev_cards[DevCard.VICTORY_POINT] = 0  # no win: the search must run
+    set_dev_cards(state, 0, DevCard.VICTORY_POINT, 0)  # no win: the search must run
     legal = get_legal_actions(state)
     assert _immediate_winning_actions(state, legal) == []
     bot = _bot(iterations=2, branch_limit=6)
@@ -469,3 +471,26 @@ def test_fixed_seed_decision_is_identical_across_processes() -> None:
         outputs.append(completed.stdout)
     assert outputs[0] == outputs[1]
     assert outputs[0].strip()
+
+
+def test_hidden_allocation_does_not_change_the_search() -> None:
+    # Review case: swapping the opponent's hidden card with a deck card leaves player 0's
+    # observation unchanged, so the search (fixed seed and budget) must not change.
+    from catan_engine.dev_cards import DevCard
+    from catan_engine.observation import create_observation, observation_to_dict
+
+    worlds = []
+    for opponent_card in (DevCard.KNIGHT, DevCard.VICTORY_POINT):
+        state = trade_heavy_state()
+        set_dev_cards(state, 1, opponent_card, 1)
+        worlds.append(state)
+    assert worlds[0].dev_card_deck != worlds[1].dev_card_deck
+    assert observation_to_dict(create_observation(worlds[0], 0)) == observation_to_dict(create_observation(worlds[1], 0))
+    results = []
+    for state in worlds:
+        bot = _bot(iterations=6)
+        action = bot.choose_action({"player_id": 0, "_state": state}, get_legal_actions(state), random.Random(3))
+        results.append((action_key(action), bot.last_root_evaluations))
+    assert results[0] == results[1]
+    buy = next(r for r in results[0][1].values() if r["label"] == "BUY_DEV_CARD")
+    assert buy["initial_value"] is not None

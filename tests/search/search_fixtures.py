@@ -10,6 +10,32 @@ from catan_engine.state import GameConfig, GameState, initialize_game
 from catan_engine.validation import _find_simple_path
 
 
+def set_dev_cards(state: GameState, player_id: int, card: DevCard, count: int) -> None:
+    """Set a player's playable count of ``card``, moving cards to/from the deck.
+
+    Keeps development-card totals consistent, so the seat's observation can be
+    determinized (the search builds its root world that way).
+    """
+    player = state.players[player_id]
+    delta = count - player.dev_cards[card]
+    for _ in range(delta):
+        state.dev_card_deck.remove(card)
+    for _ in range(-delta):
+        state.dev_card_deck.append(card)
+    player.dev_cards[card] = count
+
+
+def set_played_knights(state: GameState, player_id: int, count: int) -> None:
+    """Set a player's played knights, taking those knights out of the deck."""
+    player = state.players[player_id]
+    delta = count - player.played_knights
+    for _ in range(delta):
+        state.dev_card_deck.remove(DevCard.KNIGHT)
+    for _ in range(-delta):
+        state.dev_card_deck.append(DevCard.KNIGHT)
+    player.played_knights = count
+
+
 def winning_road_state() -> tuple[GameState, int]:
     """Target-4 game where player 0's fifth road wins (Longest Road +2 VP).
 
@@ -25,8 +51,8 @@ def winning_road_state() -> tuple[GameState, int]:
     player.settlements_remaining -= 1
     player.roads = set(edges[:4])
     player.roads_remaining -= 4
-    player.dev_cards[DevCard.VICTORY_POINT] = 1
-    player.dev_cards[DevCard.YEAR_OF_PLENTY] = 1
+    set_dev_cards(state, 0, DevCard.VICTORY_POINT, 1)
+    set_dev_cards(state, 0, DevCard.YEAR_OF_PLENTY, 1)
     player.resources = {resource: 0 for resource in Resource}
     player.resources[Resource.LUMBER] = 1
     player.resources[Resource.BRICK] = 1
@@ -41,7 +67,7 @@ def winning_road_state() -> tuple[GameState, int]:
 def year_of_plenty_heavy_state() -> GameState:
     """The winning-road position without the VP card: no win, 25 Year of Plenty variants."""
     state, _edge = winning_road_state()
-    state.players[0].dev_cards[DevCard.VICTORY_POINT] = 0
+    set_dev_cards(state, 0, DevCard.VICTORY_POINT, 0)
     return state
 
 
@@ -119,8 +145,8 @@ def road_building_one_road_win_state() -> GameState:
     """
     state = initialize_game(GameConfig(starting_player=0, target_vp=4), seed=0)
     _path_player(state, 5, 4)
-    state.players[0].dev_cards[DevCard.VICTORY_POINT] = 1
-    state.players[0].dev_cards[DevCard.ROAD_BUILDING] = 1
+    set_dev_cards(state, 0, DevCard.VICTORY_POINT, 1)
+    set_dev_cards(state, 0, DevCard.ROAD_BUILDING, 1)
     return _main_turn(state)
 
 
@@ -128,8 +154,8 @@ def road_building_two_road_win_state() -> GameState:
     """Target 4: 2 VP and 3 roads, so only a two-edge Road Building play reaches length 5."""
     state = initialize_game(GameConfig(starting_player=0, target_vp=4), seed=0)
     _path_player(state, 5, 3)
-    state.players[0].dev_cards[DevCard.VICTORY_POINT] = 1
-    state.players[0].dev_cards[DevCard.ROAD_BUILDING] = 1
+    set_dev_cards(state, 0, DevCard.VICTORY_POINT, 1)
+    set_dev_cards(state, 0, DevCard.ROAD_BUILDING, 1)
     return _main_turn(state)
 
 
@@ -141,7 +167,7 @@ def two_road_near_win_state() -> GameState:
     """
     state = initialize_game(GameConfig(starting_player=0, target_vp=4), seed=0)
     _path_player(state, 5, 3)
-    state.players[0].dev_cards[DevCard.VICTORY_POINT] = 1
+    set_dev_cards(state, 0, DevCard.VICTORY_POINT, 1)
     state.players[0].resources[Resource.LUMBER] = 1
     state.players[0].resources[Resource.BRICK] = 1
     return _main_turn(state)
@@ -156,9 +182,9 @@ def knight_win_state() -> GameState:
     state = initialize_game(GameConfig(starting_player=0, target_vp=4, friendly_robber=False), seed=0)
     nodes, _edges = _path_player(state, 1, 1)
     player = state.players[0]
-    player.dev_cards[DevCard.VICTORY_POINT] = 1
-    player.dev_cards[DevCard.KNIGHT] = 1
-    player.played_knights = 2
+    set_dev_cards(state, 0, DevCard.VICTORY_POINT, 1)
+    set_dev_cards(state, 0, DevCard.KNIGHT, 1)
+    set_played_knights(state, 0, 2)
     opponent = state.players[1]
     far_node = max(state.board.nodes)
     opponent.settlements = {far_node}
@@ -178,10 +204,11 @@ def hidden_vp_draw_state() -> GameState:
     state = initialize_game(GameConfig(starting_player=0, target_vp=4), seed=0)
     _path_player(state, 1, 1)
     player = state.players[0]
-    player.dev_cards[DevCard.VICTORY_POINT] = 2
+    set_dev_cards(state, 0, DevCard.VICTORY_POINT, 2)
     player.resources[Resource.WOOL] = 1
     player.resources[Resource.GRAIN] = 1
     player.resources[Resource.ORE] = 1
+    state.dev_card_deck.remove(DevCard.VICTORY_POINT)  # a VP card on top of the deck
     state.dev_card_deck.insert(0, DevCard.VICTORY_POINT)
     return _main_turn(state)
 
@@ -190,7 +217,7 @@ def many_actions_state() -> GameState:
     """Big hand plus every dev card: ~100 legal MAIN actions across all types."""
     state = trade_heavy_state()
     for card in (DevCard.KNIGHT, DevCard.YEAR_OF_PLENTY, DevCard.MONOPOLY, DevCard.ROAD_BUILDING):
-        state.players[0].dev_cards[card] = 1
+        set_dev_cards(state, 0, card, 1)
     state.players[1].settlements = {max(state.board.nodes)}
     state.players[1].resources = {resource: 2 for resource in Resource}
     return state

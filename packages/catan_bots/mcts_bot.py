@@ -18,6 +18,7 @@ from catan_bots.value_network import (
     load_value_network,
 )
 from catan_engine.actions import Action, ActionType, Phase, action_key
+from catan_engine.observation import create_observation, determinize
 from catan_engine.resources import Resource
 from catan_engine.rules import (
     CITY_COST,
@@ -191,10 +192,11 @@ class MCTSBot(Bot):
             return legal_actions[0]
         # Search draws all chance (previews, rollouts, tie-breaks) from its own stream,
         # derived from the caller's RNG state without consuming it, so a preview can't
-        # replay the real dice/steal/draw outcome. Hidden deck order is never read: the
-        # search runs on a canonically ordered, reshuffled copy of the remaining deck.
+        # replay the real dice/steal/draw outcome. Hidden information is never read: the
+        # search plays in a world sampled from this seat's observation (deck and the
+        # opponent's hidden dev cards drawn from the unseen pool).
         rng = _search_rng(rng)
-        _determinize_dev_deck(state, rng)
+        state = _search_root_state(state, player_id, rng)
         winning_actions = _immediate_winning_actions(state, legal_actions, rng)
         if winning_actions:
             self._record_policy({action_policy_label(winning_actions[0]): 1.0})
@@ -475,6 +477,25 @@ def _search_rng(rng: random.Random) -> random.Random:
     """
     digest = hashlib.sha256(b"catan-search-rng:" + repr(rng.getstate()).encode("ascii")).digest()
     return random.Random(int.from_bytes(digest[:16], "big"))
+
+
+def _search_root_state(state: GameState, player_id: int, rng: random.Random) -> GameState:
+    """The world the search plays in, built only from ``player_id``'s observation.
+
+    ``determinize`` resamples the deck and the opponent's hidden development cards from
+    the seat's unseen pool (observation v3), so neither the deck order nor its true
+    composition, nor the opponent's actual cards, can influence the search. Full
+    observation-only search (beliefs over many worlds) is T2.5.
+    """
+    try:
+        return determinize(create_observation(state, player_id), rng)
+    except ValueError:
+        # Only hand-built states with inconsistent card totals end up here: keep the state
+        # but never its deck order.
+        world = state.clone()
+        world.action_log = []
+        _determinize_dev_deck(world, rng)
+        return world
 
 
 def _determinize_dev_deck(state: GameState, rng: random.Random) -> None:
