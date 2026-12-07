@@ -4,7 +4,15 @@ from pathlib import Path
 import pytest
 
 from catan_eval.arena import ARENA_REPORT_VERSION, _summarize
-from catan_eval.pilot import INDEPENDENT_PAIR_VARIANCE, build_summary, pairs_required, sample_sizes
+from catan_eval.pilot import (
+    INDEPENDENT_PAIR_VARIANCE,
+    PILOT_SUMMARY_VERSION,
+    build_summary,
+    main,
+    pairs_required,
+    render_tables,
+    sample_sizes,
+)
 
 
 def test_sample_sizes_match_normal_approximation():
@@ -55,7 +63,15 @@ def _write_run(directory: Path, agents, pairs, *, suite="dev"):
         "workers": 1,
     }
     (directory / "summary.json").write_text(json.dumps({**metadata, **_summarize(pairs)}), encoding="utf-8")
-    games = "".join(json.dumps(game) + "\n" for pair in pairs for game in pair)
+    (directory / "replays").mkdir()
+    games = ""
+    for pair in pairs:
+        for game in pair:
+            replay_path = f"replays/{game['seed']}-a{game['a_seat']}.json"
+            action = game.get("trace", [directory.name, game["seed"], game["a_seat"]])
+            replay = {"events": [{"action": action, "outcomes": []}], "result": {"final_state_digest": "x"}}
+            (directory / replay_path).write_text(json.dumps(replay), encoding="utf-8")
+            games += json.dumps({**game, "replay_path": replay_path}) + "\n"
     (directory / "games.jsonl").write_text(games, encoding="utf-8")
     return directory
 
@@ -109,6 +125,49 @@ def test_sizing_excludes_random_and_pools_by_degrees_of_freedom(tmp_path):
     assert sizing["pooled_degrees_of_freedom"] == 3
     assert sizing["pooled_pair_variance"] == 0.125 / 3
     assert sizing["largest_pair_variance"] == 0.125
+
+
+def test_sizing_skips_mirrored_and_repeated_games(tmp_path):
+    def pairs(trace_of, winners):
+        return [
+            tuple({**_game(seed, a_seat, winner), "trace": trace_of(seed, a_seat)}
+                  for a_seat, winner in enumerate(seats))
+            for seed, seats in enumerate(winners, start=1)
+        ]
+
+    results = [(0, 1), (0, 0)]
+    shared = lambda seed, a_seat: [seed, a_seat]
+    original = _write_run(tmp_path / "original", ["heuristic", "greedy"], pairs(shared, results))
+    repeat = _write_run(tmp_path / "repeat", ["legacy", "greedy"], pairs(shared, results))
+    mirror = _write_run(tmp_path / "mirror", ["heuristic", "legacy"], pairs(lambda seed, _: [seed], [(0, 0)] * 2))
+
+    report = build_summary([original, repeat, mirror])
+    rows = report["pass1"]["matchups"]
+    assert [row["duplicate_of"] for row in rows] == [None, ["heuristic", "greedy"], None]
+    assert [row["identical_seatings"] for row in rows] == [False, False, True]
+    assert report["sizing"]["pooled_matchups"] == [["heuristic", "greedy"]]
+    assert report["sizing"]["pooled_degrees_of_freedom"] == 1
+    assert [entry["reason"] for entry in report["sizing"]["excluded_matchups"]] == [
+        "same games as an earlier matchup", "identical play in both seatings",
+    ]
+
+
+def test_cli_writes_summary_and_tables(tmp_path):
+    run = _write_run(tmp_path / "run", ["heuristic:b=6,d=6,it=4", "greedy"], [
+        (_game(1, 0, 0), _game(1, 1, 1)),
+        (_game(2, 0, 1), _game(2, 1, 1)),
+    ])
+    output, tables = tmp_path / "out" / "summary.json", tmp_path / "out" / "tables.md"
+
+    assert main([str(run), "--follow-up", str(run), "--output", str(output), "--tables", str(tables)]) == 0
+
+    summary = json.loads(output.read_text(encoding="utf-8"))
+    assert summary["pilot_summary_version"] == PILOT_SUMMARY_VERSION
+    text = tables.read_text(encoding="utf-8")
+    assert text == render_tables(summary)
+    assert "| heuristic@4 vs greedy | 2/2 | 75.0% | n/a | 3-0-1 | 0 | 0 | 1/4 |" in text
+    assert "| Pooled, 1 distinct matchups | 0.1250 | 0.3536 | 393 | 99 | 44 |" in text
+    assert "| greedy | MAIN | 4 |" in text
 
 
 def test_summary_rejects_duplicate_seating(tmp_path):

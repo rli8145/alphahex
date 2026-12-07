@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import math
 from collections import Counter, defaultdict
@@ -56,6 +57,14 @@ def _pair_scores(games: list[dict], seeds: list[int]) -> dict[int, float]:
     return scores
 
 
+def _trace_digest(replay_path: Path) -> str:
+    """Hash what happened in a game, leaving out agent identities and timings."""
+    replay = json.loads(replay_path.read_text(encoding="utf-8"))
+    trace = [[event["action"], event["outcomes"]] for event in replay["events"]]
+    payload = json.dumps([trace, replay["result"]["final_state_digest"]], sort_keys=True)
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
 def _load_run(run_dir: Path) -> tuple[dict, list[dict]]:
     summary = json.loads((run_dir / "summary.json").read_text(encoding="utf-8"))
     if summary["report_version"] != ARENA_REPORT_VERSION:
@@ -64,7 +73,17 @@ def _load_run(run_dir: Path) -> tuple[dict, list[dict]]:
         games = [json.loads(line) for line in stream if line.strip()]
     if len(games) != summary["games"]:
         raise ValueError(f"arena summary and game records disagree on game count in {run_dir}")
+    for game in games:
+        game["trace_digest"] = _trace_digest(run_dir / game["replay_path"])
     return summary, games
+
+
+def _seed_traces(summary: dict, games: list[dict]) -> tuple:
+    """Identify a run by its games, whichever names the agents were given."""
+    traces = defaultdict(list)
+    for game in games:
+        traces[game["seed"]].append(game["trace_digest"])
+    return (summary["suite"], *((seed, tuple(sorted(traces[seed]))) for seed in summary["seeds"]))
 
 
 def _matchup(summary: dict, games: list[dict]) -> dict:
@@ -77,7 +96,7 @@ def _matchup(summary: dict, games: list[dict]) -> dict:
         **{key: summary[key] for key in (
             "run_dir", "suite", "suite_version", "seeds", "requested_specs", "agents", "versions", "config",
             "max_turns", "max_actions", "workers", "games", "finished_games", "truncated_games", "stop_reasons",
-            "wins", "draws", "losses", "mean_vp_margin", "errors", "errors_by_agent",
+            "wins", "draws", "losses", "mean_vp_margin", "starting_seat_wins", "errors", "errors_by_agent",
         )},
         "complete_pairs": len(scores),
         "score_a": paired["score"],
@@ -87,6 +106,9 @@ def _matchup(summary: dict, games: list[dict]) -> dict:
         "pair_scores": scores,
         "pairs_required": sample_sizes(pair_variance),
         "mean_turns": mean(game["turn_count"] for game in games),
+        # Both seatings played out identically, so each decisive pair scores 0.5
+        # by construction and its variance says nothing about distinct agents.
+        "identical_seatings": all(len(set(traces)) == 1 for _, traces in _seed_traces(summary, games)[1:]),
     }
 
 
@@ -146,19 +168,32 @@ def _agent_stats(runs: list[tuple[dict, list[dict]]]) -> dict:
 
 def _pass_summary(run_dirs: list[Path]) -> dict:
     runs = [_load_run(path) for path in run_dirs]
-    return {
-        "matchups": [_matchup(summary, games) for summary, games in runs],
-        "agents": _agent_stats(runs),
-    }
+    matchups, seen = [], {}
+    for summary, games in runs:
+        row = _matchup(summary, games)
+        specs = [agent["spec"] for agent in row["agents"]]
+        original = seen.setdefault(_seed_traces(summary, games), specs)
+        row["duplicate_of"] = None if original is specs else original
+        matchups.append(row)
+    return {"matchups": matchups, "agents": _agent_stats(runs)}
+
+
+def _exclusion_reason(row: dict) -> str | None:
+    if any(agent["name"] == "random" for agent in row["agents"]):
+        return "random is a strength floor"
+    if row["identical_seatings"]:
+        return "identical play in both seatings"
+    if row["duplicate_of"] is not None:
+        return "same games as an earlier matchup"
+    if row["pair_variance"] is None:
+        return "fewer than two complete pairs"
+    return None
 
 
 def _sizing(matchups: list[dict]) -> dict:
-    # Random is a strength floor. Pool within-matchup variation among the other
-    # contenders with one degree of freedom spent on each matchup mean.
-    eligible = [
-        row for row in matchups
-        if row["pair_variance"] is not None and all(agent["name"] != "random" for agent in row["agents"])
-    ]
+    # Pool within-matchup variation among distinct contenders, with one degree
+    # of freedom spent on each matchup mean.
+    eligible = [row for row in matchups if _exclusion_reason(row) is None]
     degrees = sum(row["complete_pairs"] - 1 for row in eligible)
     pooled = (
         sum((row["complete_pairs"] - 1) * row["pair_variance"] for row in eligible) / degrees
@@ -168,6 +203,10 @@ def _sizing(matchups: list[dict]) -> dict:
     return {
         "method": "ceil(((z_(1-alpha/2) + z_power) * pair_sd / (target_score - 0.5))^2)",
         "pooled_matchups": [[agent["spec"] for agent in row["agents"]] for row in eligible],
+        "excluded_matchups": [
+            {"agents": [agent["spec"] for agent in row["agents"]], "reason": reason}
+            for row in matchups if (reason := _exclusion_reason(row)) is not None
+        ],
         "pooled_degrees_of_freedom": degrees,
         "pooled_pair_variance": pooled,
         "pairs_at_pooled_variance": sample_sizes(pooled),
@@ -190,15 +229,119 @@ def build_summary(run_dirs: list[Path], follow_up_dirs: list[Path] | None = None
     }
 
 
+def _label(spec: str) -> str:
+    name, _, options = spec.partition(":")
+    settings = dict(option.split("=") for option in options.split(",") if option)
+    return f"{name}@{settings['it']}" if "it" in settings else spec
+
+
+def _percent(value: float | None) -> str:
+    return "n/a" if value is None else f"{value:.1%}"
+
+
+def _table(header: list[str], rows: list[list]) -> list[str]:
+    lines = [header, ["---"] * len(header), *rows]
+    return ["| " + " | ".join(map(str, line)) + " |" for line in lines] + [""]
+
+
+def _matchup_table(matchups: list[dict]) -> list[str]:
+    rows = []
+    for row in matchups:
+        interval = row["score_ci95"]
+        ci = f"{_percent(interval[0])} to {_percent(interval[1])}" if interval else "n/a"
+        spread = row["pair_variance"]
+        rows.append([
+            " vs ".join(_label(agent["spec"]) for agent in row["agents"]),
+            f"{row['complete_pairs']}/{len(row['seeds'])}",
+            _percent(row["score_a"]),
+            ci,
+            f"{row['wins']:.0f}-{row['draws']:.0f}-{row['losses']:.0f}",
+            row["truncated_games"],
+            sum(row["errors"].values()),
+            f"{row['starting_seat_wins']}/{row['finished_games']}",
+            "n/a" if row["mean_vp_margin"] is None else f"{row['mean_vp_margin']:+.2f}",
+            "n/a" if spread is None else f"{spread:.4f}",
+        ])
+    return _table([
+        "A vs B", "Pairs", "A score", "95% CI", "A W-D-L", "Caps", "Failures", "First-seat wins",
+        "A VP margin", "Pair variance",
+    ], rows)
+
+
+def _agent_table(agents: dict) -> list[str]:
+    return _table(["Agent", "Games", "Caps", "Failures", "Win rate when starting"], [
+        [
+            _label(spec), row["games"], row["capped_games"], sum(row["failures"].values()),
+            f"{row['wins_when_starting']}/{row['finished_games_started']} ({_percent(row['first_seat_win_rate'])})",
+        ]
+        for spec, row in agents.items()
+    ])
+
+
+def _latency_table(agents: dict) -> list[str]:
+    return _table(["Agent", "Phase", "Decisions", "Mean ms", "p50 ms", "p95 ms", "Max ms"], [
+        [
+            _label(spec), phase, stats["count"],
+            *(f"{stats[key] * 1000:.1f}" for key in ("mean_s", "p50_s", "p95_s", "max_s")),
+        ]
+        for spec, row in agents.items()
+        for phase, stats in row["latency_by_phase"].items()
+    ])
+
+
+def render_tables(summary: dict) -> str:
+    """Render the pilot summary's numbers as Markdown tables."""
+    lines = []
+    passes = [("Pass 1", summary["pass1"]), ("Pass 2", summary["pass2"])]
+    for title, data in passes:
+        if data:
+            lines += [f"### {title} matchups", "", *_matchup_table(data["matchups"])]
+            lines += [f"### {title} agents", "", *_agent_table(data["agents"])]
+    sizing = summary["sizing"]
+    sources = [
+        (f"Pooled, {len(sizing['pooled_matchups'])} distinct matchups", "pooled_pair_variance",
+         "pairs_at_pooled_variance"),
+        ("Largest of those matchups", "largest_pair_variance", "pairs_at_largest_variance"),
+        ("Reference: independent fair games", "independent_fair_games_pair_variance",
+         "pairs_at_independent_reference"),
+    ]
+    rows = [(name, sizing[variance_key], sizing[sizes_key]) for name, variance_key, sizes_key in sources]
+    for title, data in passes[1:]:
+        for row in (data or {}).get("matchups", []):
+            name = " vs ".join(_label(agent["spec"]) for agent in row["agents"])
+            rows.append((f"{title}: {name}", row["pair_variance"], row["pairs_required"]))
+    targets = [f"{target:.2f}" for target in TARGET_SCORES]
+    lines += ["### Pairs needed", "", *_table(
+        ["Variance source", "Pair variance", "Pair SD", *(f"{float(t):.0%} score" for t in targets)],
+        [
+            [
+                name,
+                "n/a" if spread is None else f"{spread:.4f}",
+                "n/a" if spread is None else f"{math.sqrt(spread):.4f}",
+                *(["n/a"] * len(targets) if sizes is None else [sizes[t] for t in targets]),
+            ]
+            for name, spread, sizes in rows
+        ],
+    )]
+    for title, data in passes:
+        if data:
+            lines += [f"### {title} decision latency", "", *_latency_table(data["agents"])]
+    return "\n".join(lines).rstrip() + "\n"
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("runs", nargs="+", type=Path, help="pass 1 arena run directories")
     parser.add_argument("--follow-up", action="append", type=Path, help="pass 2 arena run directory")
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--tables", type=Path, help="also write the numbers as Markdown tables")
     args = parser.parse_args(argv)
     summary = build_summary(args.runs, args.follow_up)
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(summary, indent=2, allow_nan=False) + "\n", encoding="utf-8")
+    if args.tables is not None:
+        args.tables.parent.mkdir(parents=True, exist_ok=True)
+        args.tables.write_text(render_tables(summary), encoding="utf-8")
     return 0
 
 
