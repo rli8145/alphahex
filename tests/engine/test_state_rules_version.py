@@ -8,6 +8,7 @@ from catan_engine.state import (
     LEGACY_RULES_VERSION,
     RULES_VERSION,
     GameState,
+    InvalidSavedState,
     UnsupportedStateVersion,
     initialize_game,
 )
@@ -80,8 +81,23 @@ def test_current_active_save_rejects_impossible_bank_holdings(holdings):
     state = _stale_award_state()
     for player, amount in zip(state.players, holdings, strict=True):
         player.resources[Resource.WOOL] = amount
-    with pytest.raises(ValueError, match="19-card bank"):
+    with pytest.raises(InvalidSavedState, match="19-card bank") as raised:
         GameState.from_dict(state.to_dict())
+    assert isinstance(raised.value, UnsupportedStateVersion)  # the games API maps this to HTTP 400
+
+
+def test_games_api_returns_bad_request_for_impossible_v4_save():
+    pytest.importorskip("httpx")
+    from fastapi.testclient import TestClient
+
+    from catan_api.app import app
+
+    state = _stale_award_state()
+    state.players[0].resources[Resource.WOOL] = 20
+    with TestClient(app) as client:
+        response = client.post("/games/bot-step", json={"state": state.to_dict()})
+    assert response.status_code == 400
+    assert "19-card bank" in response.json()["detail"]
 
 
 @pytest.mark.parametrize("phase", [Phase.MAIN, Phase.GAME_OVER])

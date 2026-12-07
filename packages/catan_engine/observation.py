@@ -19,7 +19,8 @@ def create_observation(state: GameState, player_id: int) -> dict:
         "dice_roll": state.dice_roll,
         "robber_hex_id": state.board.robber_hex_id,
         "own_resources": {resource.name: amount for resource, amount in player.resources.items()},
-        "bank_counts": {resource.name: amount for resource, amount in state.bank_counts().items()},
+        # Finished legacy saves can hold more than 19 of a resource; clamp the derived stock.
+        "bank_counts": {resource.name: max(amount, 0) for resource, amount in state.bank_counts().items()},
         "own_dev_cards": {card.name: amount for card, amount in player.dev_cards.items()},
         "own_new_dev_cards": {card.name: amount for card, amount in player.new_dev_cards.items()},
         "own_settlements": sorted(player.settlements),
