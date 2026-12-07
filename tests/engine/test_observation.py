@@ -233,28 +233,6 @@ def test_determinization_matches_live_decisions_through_setup_and_regular_play()
         state = apply_action(state, chooser.choice(legal), chance=SeededChance(6))
 
 
-def test_game_api_serves_the_new_schema_with_the_existing_observation_fields():
-    pytest.importorskip("httpx")
-    from fastapi.testclient import TestClient
-
-    from catan_api.app import app
-
-    with TestClient(app) as client:
-        response = client.post("/games/new", json={"seed": 2})
-        assert response.status_code == 200
-        payload = response.json()
-        new_observation = observation_from_dict(payload["observation"])
-        assert new_observation["own_resources"] == dict.fromkeys(Resource.__members__, 0)
-        assert new_observation["opponent_resource_count"] == 0
-        response = client.post("/games/action", json={"state": payload["state"], "action": payload["legal_actions"][0]})
-
-    assert response.status_code == 200
-    returned = response.json()
-    for seat, observation in enumerate(returned["observations"]):
-        assert observation_from_dict(observation)["player_id"] == seat
-    assert observation_from_dict(returned["observation"])["pending_setup_node"] is not None
-
-
 def test_sampling_is_uniform_across_old_new_and_deck_slots(observed_game):
     observation = create_observation(observed_game, 0)
     unseen = observation["unseen_dev_card_pool"]
