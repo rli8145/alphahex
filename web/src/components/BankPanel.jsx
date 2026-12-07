@@ -1,13 +1,9 @@
 import React from "react";
 import { RESOURCE_META, RESOURCE_ORDER } from "../format.js";
 
-const BANK_TOTAL = 19;
-
+// Bank stock comes from the engine (state.bank_counts), never from client arithmetic.
 export default function BankPanel({ state }) {
-  const held = Object.fromEntries(RESOURCE_ORDER.map((resource) => [resource, 0]));
-  for (const player of state.players) {
-    for (const resource of RESOURCE_ORDER) held[resource] += player.resources[resource] || 0;
-  }
+  const bank = state.bank_counts;
   const devLeft = state.dev_card_deck?.length ?? 0;
 
   return (
@@ -19,7 +15,7 @@ export default function BankPanel({ state }) {
             <span className="bank-icon" style={{ "--res": RESOURCE_META[resource].color }}>
               {RESOURCE_META[resource].icon}
             </span>
-            <span className="bank-count">{Math.max(0, BANK_TOTAL - held[resource])}</span>
+            <span className="bank-count">{bank?.[resource] ?? "–"}</span>
           </div>
         ))}
       </div>

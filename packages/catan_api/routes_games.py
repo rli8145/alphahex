@@ -7,6 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from catan_api.auth import current_user
 from catan_api.db import fetch_recent_games, record_finished_game
 from catan_api.schemas import BotMatchRequest, BotStepRequest, GameActionRequest, NewGameRequest
+from catan_api.state_payload import state_payload
 from catan_engine.actions import Action, IllegalActionError, Phase
 from catan_engine.observation import create_observation
 from catan_engine.rules import apply_action, get_legal_actions
@@ -113,7 +114,7 @@ def _record_if_finished(state: GameState, new_state: GameState, user_id: str | N
 
 def _game_payload(state: GameState, player_id: int) -> dict:
     return {
-        "state": state.to_dict(),
+        "state": state_payload(state),
         "observation": create_observation(state, player_id),
         "legal_actions": [action.to_dict() for action in get_legal_actions(state)],
         "winner": state.winner,

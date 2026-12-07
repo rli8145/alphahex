@@ -28,8 +28,8 @@ async function post(path, body) {
   return res.json();
 }
 
-async function get(path) {
-  const res = await fetch(`${BASE}${path}`, { headers: authHeaders() });
+async function get(path, signal) {
+  const res = await fetch(`${BASE}${path}`, { headers: authHeaders(), signal });
   if (!res.ok) {
     const text = await res.text();
     throw new Error(`${path} failed (${res.status}): ${text}`);
@@ -40,6 +40,10 @@ async function get(path) {
 export const newGame = (seed = 0) => post("/games/new", { seed });
 export const applyAction = (state, action) => post("/games/action", { state, action });
 export const botStep = (state) => post("/games/bot-step", { state });
+export const listReplays = (signal) => get("/replays", signal);
+export const getReplay = (id, signal) => get(`/replays/${encodeURIComponent(id)}`, signal);
+export const getReplayStates = (id, from, to, signal) =>
+  get(`/replays/${encodeURIComponent(id)}/states?from=${from}&to=${to}`, signal);
 
 // Recent completed games for the signed-in user (requires an auth token, see
 // setAuthToken above); returns { games: [] } if signed out or unconfigured.

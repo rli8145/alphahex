@@ -50,25 +50,29 @@ function CardStats({ player, resourceTotal, devTotal, cardTotal, discardRisk }) 
   );
 }
 
-export default function PlayerPanel({ state, playerId, targetVp, byType = {}, onAction, onToggleMode, actionMode }) {
+export default function PlayerPanel({
+  state, playerId, targetVp, byType = {}, onAction, onToggleMode, actionMode,
+  spectator = false, playerName = PLAYER_NAMES[playerId],
+}) {
   const player = state.players[playerId];
   const isHuman = playerId === HUMAN_ID;
-  const isTurn = state.current_player === playerId;
+  const isTurn = state.current_player === playerId && (!spectator || state.phase !== "GAME_OVER");
+  const showHand = isHuman || spectator;
   const resourceTotal = totalResources(player.resources);
   const devTotal = totalDev(player);
   const cardTotal = resourceTotal + devTotal;
   const discardRisk = resourceTotal >= 10;
-  const vp = visibleVp(state, playerId) + (isHuman ? victoryPointCards(player) : 0);
+  const vp = visibleVp(state, playerId) + (showHand ? victoryPointCards(player) : 0);
 
   const [picker, setPicker] = useState(null);
   const [yopPick, setYopPick] = useState([]);
 
-  if (!isHuman) {
+  if (!showHand) {
     return (
       <div className={`panel player-panel ${isTurn ? "active-turn" : ""}`}>
         <div className="player-head">
           <span className="player-chip" style={{ background: PLAYER_COLORS[playerId] }} />
-          <h2>{PLAYER_NAMES[playerId]}</h2>
+          <h2>{playerName}</h2>
           {isTurn && <span className="turn-tag">to move</span>}
           <span className="vp-badge">{vp}/{targetVp} VP</span>
         </div>
@@ -86,7 +90,7 @@ export default function PlayerPanel({ state, playerId, targetVp, byType = {}, on
     );
   }
 
-  const playable = (c) => !!PLAY_TYPE[c] && (byType[PLAY_TYPE[c]]?.length ?? 0) > 0;
+  const playable = (c) => !spectator && !!PLAY_TYPE[c] && (byType[PLAY_TYPE[c]]?.length ?? 0) > 0;
   const cardActive = (c) =>
     (c === "KNIGHT" && actionMode === "KNIGHT") ||
     (c === "ROAD_BUILDING" && actionMode === "ROAD_BUILDING") ||
@@ -138,7 +142,7 @@ export default function PlayerPanel({ state, playerId, targetVp, byType = {}, on
     <div className={`panel player-panel ${isTurn ? "active-turn" : ""}`}>
       <div className="player-head">
         <span className="player-chip" style={{ background: PLAYER_COLORS[playerId] }} />
-        <h2>{PLAYER_NAMES[playerId]}</h2>
+        <h2>{playerName}</h2>
         {isTurn && <span className="turn-tag">to move</span>}
         <span className="vp-badge">{vp}/{targetVp} VP</span>
       </div>
