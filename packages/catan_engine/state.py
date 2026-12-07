@@ -32,6 +32,14 @@ class UnsupportedStateVersion(ValueError):
     """The saved state's rules version is unsupported for loading."""
 
 
+class InvalidSavedState(UnsupportedStateVersion):
+    """A saved state claims the current rules version but breaks a rules invariant.
+
+    It subclasses ``UnsupportedStateVersion`` so existing callers (the games API turns that
+    into HTTP 400) reject it the same way as an old or newer save.
+    """
+
+
 def _load_chance_counters(data: object, rules_version: int, action_log: list[dict]) -> ChanceCounters:
     if rules_version >= 3:
         if not isinstance(data, dict) or data.keys() != {"roll", "steal", "draw"} or any(
@@ -350,7 +358,7 @@ class GameState:
             any(count < 0 for player in state.players for count in player.resources.values())
             or any(count < 0 for count in state.bank_counts().values())
         ):
-            raise ValueError("active game resource holdings violate the 19-card bank")
+            raise InvalidSavedState("active game resource holdings violate the 19-card bank")
         return state
 
 

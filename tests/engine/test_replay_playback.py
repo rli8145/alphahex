@@ -6,7 +6,15 @@ import pytest
 
 from catan_engine import replay as replay_module
 from catan_engine.actions import Action, ActionType, Phase
-from catan_engine.chance import ChanceCounters, ChanceKind, DrawOutcome, RollOutcome, ScriptedChance, StealOutcome
+from catan_engine.chance import (
+    ChanceCounters,
+    ChanceKind,
+    DrawOutcome,
+    RollOutcome,
+    ScriptedChance,
+    SeededChance,
+    StealOutcome,
+)
 from catan_engine.dev_cards import DevCard
 from catan_engine.observation import OBSERVATION_VERSION
 from catan_engine.replay import (
@@ -27,7 +35,7 @@ from catan_engine.replay import (
     state_digest,
 )
 from catan_engine.resources import Resource
-from catan_engine.rules import apply_action
+from catan_engine.rules import apply_action, get_legal_actions
 from catan_engine.state import GameConfig, initialize_game
 
 
@@ -195,3 +203,73 @@ def test_recorder_defaults_to_current_observation_version_and_git_dirty_flag(mon
     assert replay.header.observation_version == OBSERVATION_VERSION
     assert replay.header.engine_git_sha == "test-sha"
     assert replay.header.engine_git_dirty is True
+
+
+def _recorded_prefix(plies=60):
+    initial = initialize_game(GameConfig(starting_player=0), seed=5)
+    chance = SeededChance(5)
+    recorder = ReplayRecorder(initial, seed=5, engine_git_sha="test-sha")
+    state = initial
+    for _ in range(plies):
+        state = apply_action(state, get_legal_actions(state)[0], chance=chance)
+        recorder.record(state)
+    return recorder, state
+
+
+def test_final_state_digest_is_pinned_for_a_short_seeded_game():
+    """A change here means the state schema, chance sampling, or rules changed: bump versions."""
+    recorder, state = _recorded_prefix()
+    replay = decode_replay(encode_replay(recorder.finish(StopReason.ACTION_CAP)))
+    assert replay.header.replay_version == 2
+    assert replay.result.final_state_digest == state_digest(state)
+    assert replay.result.final_state_digest == "364d36ef5abd0b9afb7d1287c839cd4ab3e2649d5f53f7ad475721f2be78d50e"
+
+
+def test_agents_and_telemetry_are_stored_as_normalized_json():
+    initial = initialize_game(GameConfig(starting_player=0))
+    initial.phase = Phase.MAIN
+    recorder = ReplayRecorder(initial, seed=0, agents=({"seeds": (1, 2)}, None))
+    after = apply_action(initial, Action(ActionType.END_TURN, 0))
+    recorder.record(after, telemetry={"latency_ms": 2, "path": (1, 2), "nested": {"k": [(3, 4)]}})
+    replay = recorder.finish(StopReason.ACTION_CAP)
+    assert replay.header.agents == ({"seeds": [1, 2]}, None)
+    assert replay.events[0].telemetry == {"latency_ms": 2, "path": [1, 2], "nested": {"k": [[3, 4]]}}
+    assert decode_replay(json.loads(json.dumps(encode_replay(replay)))) == replay
+
+
+@pytest.mark.parametrize("bad", [{1: "x"}, {"a": {2: "x"}}, {"a": [{None: 1}]}, {True: 1}])
+def test_non_string_keys_are_rejected_in_agents_and_telemetry(bad):
+    initial = initialize_game(GameConfig(starting_player=0))
+    initial.phase = Phase.MAIN
+    with pytest.raises(ReplayFormatError, match="agents must use string keys"):
+        ReplayRecorder(initial, seed=0, agents=(bad, None))
+    recorder = ReplayRecorder(initial, seed=0)
+    after = apply_action(initial, Action(ActionType.END_TURN, 0))
+    with pytest.raises(ReplayFormatError, match="telemetry must use string keys"):
+        recorder.record(after, telemetry=bad)
+
+
+@pytest.mark.parametrize(("key", "value", "error"), [
+    ("latency_ms", True, "latency_ms must be a non-negative number"),
+    ("latency_ms", -0.5, "latency_ms must be a non-negative number"),
+    ("latency_ms", "5", "latency_ms must be a non-negative number"),
+    ("phase", 3, "phase must be a string"),
+    ("fallback", 1, "fallback must be a boolean"),
+])
+def test_reserved_telemetry_keys_are_type_checked(key, value, error):
+    initial = initialize_game(GameConfig(starting_player=0))
+    initial.phase = Phase.MAIN
+    recorder = ReplayRecorder(initial, seed=0)
+    after = apply_action(initial, Action(ActionType.END_TURN, 0))
+    with pytest.raises(ReplayFormatError, match=error):
+        recorder.record(after, telemetry={key: value})
+    data = encode_replay(_one_event_replay(initial, after))
+    data["events"][0]["telemetry"] = {key: value}
+    with pytest.raises(ReplayFormatError, match=error):
+        decode_replay(data)
+
+
+def _one_event_replay(initial, after):
+    recorder = ReplayRecorder(initial, seed=0)
+    recorder.record(after)
+    return recorder.finish(StopReason.ACTION_CAP)

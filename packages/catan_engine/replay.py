@@ -55,7 +55,12 @@ from catan_engine.rules import apply_action
 from catan_engine.scoring import total_vp
 from catan_engine.state import RULES_VERSION, GameState
 
-REPLAY_VERSION = 1
+# Replay archive format versions:
+#   1: telemetry and agent descriptors were stored as supplied (non-string keys and tuples
+#      could survive in memory but not in JSON); reserved telemetry keys were unchecked.
+#   2: telemetry and agents are stored as normalized JSON; non-string keys are rejected and
+#      the reserved telemetry keys (latency_ms, phase, fallback) are type-checked.
+REPLAY_VERSION = 2
 DEFAULT_REPLAY_DIR = Path("data/replays")
 
 
@@ -100,9 +105,10 @@ class ReplayHeader:
 
 @dataclass(frozen=True)
 class ReplayEvent:
-    """Telemetry reserves latency_ms (float), phase (string), and fallback (bool).
+    """Telemetry reserves latency_ms (non-negative number), phase (string), and fallback (bool).
 
-    The search lane's telemetry contract owns the remaining keys.
+    Telemetry is a JSON object with string keys; the decoder checks the reserved keys'
+    types. The search lane's telemetry contract owns the remaining keys.
     """
 
     ply: int
@@ -216,17 +222,48 @@ def _object(value: object, name: str) -> dict:
     return value
 
 
-def _require_json(value: object, name: str) -> None:
+def _check_string_keys(value: object, name: str) -> None:
+    """``json.dumps`` silently turns int/bool/None keys into strings, so reject them first."""
+    if isinstance(value, dict):
+        for key, item in value.items():
+            if not isinstance(key, str):
+                raise ReplayFormatError(f"{name} must use string keys: {key!r}")
+            _check_string_keys(item, name)
+    elif isinstance(value, (list, tuple)):
+        for item in value:
+            _check_string_keys(item, name)
+
+
+def _normalized_json(value: object, name: str) -> object:
+    """Return the JSON round trip of ``value``, so memory matches what a file would hold."""
     try:
-        json.dumps(value, allow_nan=False)
-    except (TypeError, ValueError) as exc:
+        _check_string_keys(value, name)
+        return json.loads(json.dumps(value, allow_nan=False))
+    except ReplayFormatError:
+        raise
+    except (TypeError, ValueError, RecursionError) as exc:
         raise ReplayFormatError(f"{name} must be JSON-serializable: {exc}") from exc
 
 
+def _check_telemetry(telemetry: dict) -> None:
+    latency = telemetry.get("latency_ms")
+    if "latency_ms" in telemetry and (type(latency) not in (int, float) or latency < 0):
+        raise ReplayFormatError(f"telemetry latency_ms must be a non-negative number: {latency!r}")
+    if "phase" in telemetry and not isinstance(telemetry["phase"], str):
+        raise ReplayFormatError(f"telemetry phase must be a string: {telemetry['phase']!r}")
+    if "fallback" in telemetry and type(telemetry["fallback"]) is not bool:
+        raise ReplayFormatError(f"telemetry fallback must be a boolean: {telemetry['fallback']!r}")
+
+
 def _decode_header(data: dict) -> ReplayHeader:
-    for field_name, version in (
-        ("replay_version", REPLAY_VERSION), ("rules_version", RULES_VERSION), ("chance_version", CHANCE_VERSION),
-    ):
+    replay_version = _integer(data["replay_version"], "replay_version")
+    if replay_version == 1:
+        raise ReplayFormatError(
+            f"replay_version 1 archives are no longer supported (current is {REPLAY_VERSION}); re-record the game"
+        )
+    if replay_version != REPLAY_VERSION:
+        raise ReplayFormatError(f"unsupported replay_version: {replay_version}")
+    for field_name, version in (("rules_version", RULES_VERSION), ("chance_version", CHANCE_VERSION)):
         if _integer(data[field_name], field_name) != version:
             raise ReplayFormatError(f"unsupported {field_name}: {data[field_name]}")
     agents = data["agents"]
@@ -234,7 +271,7 @@ def _decode_header(data: dict) -> ReplayHeader:
         agent is not None and not isinstance(agent, dict) for agent in agents
     ):
         raise ReplayFormatError("agents must contain two seat descriptors or nulls")
-    _require_json(agents, "agents")
+    agents = _normalized_json(agents, "agents")
     created_at = data["created_at"]
     if not isinstance(created_at, str) or datetime.fromisoformat(created_at).utcoffset() is None:
         raise ReplayFormatError("created_at must be an ISO 8601 timestamp with a UTC offset")
@@ -259,7 +296,7 @@ def _decode_header(data: dict) -> ReplayHeader:
     return ReplayHeader(
         seed=_integer(data["seed"], "seed"),
         initial_state=state,
-        agents=(deepcopy(agents[0]), deepcopy(agents[1])),
+        agents=(agents[0], agents[1]),
         created_at=created_at,
         engine_git_sha=sha,
         engine_git_dirty=dirty,
@@ -281,8 +318,9 @@ def _decode_event(data: dict, ply: int) -> ReplayEvent:
     telemetry = data.get("telemetry")
     if telemetry is not None:
         _object(telemetry, "telemetry")
-        _require_json(telemetry, "telemetry")
-    event = ReplayEvent(data["ply"], action, data["actor"], resolved, deepcopy(telemetry))
+        telemetry = _normalized_json(telemetry, "telemetry")
+        _check_telemetry(telemetry)
+    event = ReplayEvent(data["ply"], action, data["actor"], resolved, telemetry)
     _validate_event(event, ply)
     return event
 
@@ -478,7 +516,6 @@ class ReplayRecorder:
         observation_version: int | None = OBSERVATION_VERSION,
         engine_git_dirty: bool | None = None,
     ) -> None:
-        _require_json(agents, "agents")
         local_sha, local_dirty = _engine_git_info()
         revision = local_sha if engine_git_sha is None else engine_git_sha
         if engine_git_dirty is None and revision == local_sha:
@@ -566,8 +603,10 @@ def reconstruct(replay: Replay) -> Iterator[GameState]:
         if Action.from_dict(entry).to_dict() != decision.to_dict():
             raise ReplayFormatError(f"noncanonical action at ply {ply}")
         if decision is not event.action:
-            # Older archives stored the requested pair order in the state log.
-            # Preserve that order for the exact historical state and digest.
+            # Year of Plenty used to log the requested pair order. Rules v4 canonicalizes it,
+            # and replay v2 archives are recorded under v4 (the recorder reads the canonical
+            # log entry), so only a hand-built v4 archive can carry a noncanonical pair.
+            # Preserve its order for the exact historical state and digest.
             entry["payload"] = event.action.to_dict()["payload"]
         if ply == len(replay.events):
             _verify_result(state, result)
