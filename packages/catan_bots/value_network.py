@@ -524,11 +524,13 @@ def load_value_network(
     *,
     require_serving_ready: bool = False,
     fallback_on_error: bool = False,
+    fallback: ValueNetwork | None = None,
 ) -> ValueNetwork | None:
     """Return None for a missing file, or one not serving-ready when that is required.
 
-    An incompatible file raises ``CheckpointError``. Callers that can run
-    without a network pass ``fallback_on_error`` to log it and get None.
+    An incompatible file raises ``CheckpointError``. Callers that can carry on
+    pass ``fallback_on_error`` to log it and get ``fallback``: None, or the
+    network already in use during a hot reload.
     """
     target = Path(path) if path is not None else DEFAULT_VALUE_NETWORK_PATH
     if not target.exists():
@@ -538,8 +540,9 @@ def load_value_network(
     except CheckpointError as exc:
         if not fallback_on_error:
             raise
-        _LOGGER.error("Rejected value network checkpoint, continuing without it: %s", exc)
-        return None
+        outcome = "continuing without it" if fallback is None else "keeping the current network"
+        _LOGGER.error("Rejected value network checkpoint, %s: %s", outcome, exc)
+        return fallback
     if require_serving_ready and metadata["training"].get("serving_ready") is not True:
         return None
     return network

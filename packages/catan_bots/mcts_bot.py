@@ -274,7 +274,7 @@ class MCTSBot(Bot):
         if mtime is None or mtime == self._value_network_mtime:
             return
         self.value_network = load_value_network(
-            DEFAULT_VALUE_NETWORK_PATH, require_serving_ready=True, fallback_on_error=True
+            DEFAULT_VALUE_NETWORK_PATH, require_serving_ready=True, fallback_on_error=True, fallback=self.value_network
         )
         self._value_network_mtime = mtime
 

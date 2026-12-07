@@ -104,7 +104,9 @@ checkpoints) have no converter.
   rejected, `train_mcts_nn` stops without overwriting it; pass `--fresh` to
   replace it.
 - The web server's playing bot and default `MCTSBot()`: log the error and play
-  heuristic-only. `/bots/version` reports it as `checkpoint_error`.
+  heuristic-only. A rejected publish during hot reload keeps the network already
+  loaded. `/bots/version` describes the file on disk and reports the error as
+  `checkpoint_error`.
 - `/games/bot-match` with an `mcts` bot (the default): no fallback. It logs the
   error and returns 503 without the details.
 - Historical-opponent pool: log the error and skip the file.

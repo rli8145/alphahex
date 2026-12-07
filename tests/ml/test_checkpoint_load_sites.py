@@ -1,10 +1,13 @@
 import json
 import logging
+import os
+import random
 
 import pytest
 
 from catan_api import routes_bots
 from catan_bots import mcts_bot, value_network
+from catan_engine.actions import Action, ActionType
 from catan_eval import create_agent
 from catan_ml.checkpoint import CheckpointError
 
@@ -33,6 +36,30 @@ def test_serving_agent_logs_and_plays_without_the_network(legacy_live_checkpoint
     assert "legacy checkpoint" in caplog.text
 
 
+def test_hot_reload_keeps_the_good_network_when_a_publish_is_rejected(legacy_live_checkpoint, caplog):
+    path = legacy_live_checkpoint
+    legacy = path.read_bytes()
+    path.unlink()
+    agent = create_agent("mcts", reload=True)
+    only_action = Action(ActionType.ROLL_DICE, 0)
+
+    def publish_and_move(write, step):
+        write()
+        os.utime(path, ns=(step * 10**9, step * 10**9))
+        agent.choose_action({}, [only_action], random.Random(0))
+        return agent.config["value_network_digest"]
+
+    good = publish_and_move(lambda: _save_compatible(path, serving_ready=True), 1)
+    assert good is not None
+
+    with caplog.at_level(logging.ERROR):
+        assert publish_and_move(lambda: path.write_bytes(legacy), 2) == good
+    assert "keeping the current network" in caplog.text
+
+    # A compatible file that is not serving-ready still withdraws the network.
+    assert publish_and_move(lambda: _save_compatible(path, serving_ready=False), 3) is None
+
+
 def test_bot_version_reports_the_rejection(legacy_live_checkpoint):
     version = routes_bots.bot_version()
     assert version["serving_ready"] is False
@@ -40,7 +67,7 @@ def test_bot_version_reports_the_rejection(legacy_live_checkpoint):
     assert "legacy checkpoint" in version["checkpoint_error"]
 
 
-def test_bot_version_reads_a_compatible_checkpoint(legacy_live_checkpoint):
+def _save_compatible(path, **training):
     size = len(value_network.FEATURE_NAMES)
     network = value_network.ValueNetwork.from_dict({
         "input_size": size,
@@ -50,7 +77,11 @@ def test_bot_version_reads_a_compatible_checkpoint(legacy_live_checkpoint):
         "output_weights": [0.0],
         "output_bias": 0.0,
     })
-    value_network.save_value_network(network, legacy_live_checkpoint, metadata={"serving_ready": True, "seed": 7})
+    value_network.save_value_network(network, path, metadata=training)
+
+
+def test_bot_version_reads_a_compatible_checkpoint(legacy_live_checkpoint):
+    _save_compatible(legacy_live_checkpoint, serving_ready=True, seed=7)
 
     version = routes_bots.bot_version()
     assert version["serving_ready"] is True and version["checkpoint_error"] is None
