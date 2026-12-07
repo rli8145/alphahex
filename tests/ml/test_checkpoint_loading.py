@@ -169,6 +169,43 @@ def test_mismatched_checkpoint_fails_naming_the_problem(saved, change, message):
     assert not checkpoint_serving_ready(saved)
 
 
+@pytest.mark.parametrize("value", ["false", "true", 1, None])
+def test_only_the_boolean_true_is_serving_ready(tmp_path, value):
+    path = save_value_network(_network(), tmp_path / "model.json", metadata={"serving_ready": value})
+    assert not checkpoint_serving_ready(path)
+    assert load_value_network(path, require_serving_ready=True) is None
+
+
+@pytest.mark.parametrize("key", ["rules_version", "hidden_bias"])
+def test_duplicate_json_keys_are_rejected(saved, key):
+    text = saved.read_text(encoding="utf-8")
+    saved.write_text(text.replace(f'"{key}":', f'"{key}": 0, "{key}":', 1), encoding="utf-8")
+    with pytest.raises(CheckpointError, match=f"duplicate JSON key '{key}'"):
+        load_value_network(saved)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        lambda d, long: d.update(kind=long),
+        lambda d, long: d.update(rules_version=long),
+        lambda d, long: d.update({long: 0}),
+        lambda d, long: d["features"]["names"].__setitem__(0, long),
+        lambda d, long: d["features"].update(digest=long),
+        lambda d, long: d["inference"].update(dtype=long),
+        lambda d, long: d["architecture"].update(model_type=long),
+        lambda d, long: d["weights"].update({long: 0}),
+        lambda d, long: d.update(weights_digest=long),
+    ],
+)
+def test_error_messages_truncate_values_from_the_file(saved, change):
+    _rewrite(saved, lambda data: change(data, "x" * 10_000))
+    with pytest.raises(CheckpointError) as error:
+        load_value_network(saved)
+    assert "..." in str(error.value)
+    assert len(str(error.value)) < len(str(saved)) + 700
+
+
 def test_unreadable_checkpoint_is_rejected(tmp_path):
     path = tmp_path / "model.json"
     path.write_text('{"format_version": 2', encoding="utf-8")

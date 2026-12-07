@@ -14,6 +14,7 @@ import json
 import math
 import os
 import struct
+import tempfile
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from time import sleep
@@ -23,6 +24,7 @@ from catan_engine.actions import Action, ActionType
 from catan_engine.observation import OBSERVATION_VERSION
 from catan_engine.state import RULES_VERSION
 
+from ._validation import _unique_keys
 from .schema import TRAINING_DATA_VERSION, canonical_action_id
 
 CHECKPOINT_FORMAT_VERSION = 2
@@ -32,6 +34,7 @@ DTYPE = "float32"
 RETRAIN_HINT = "Retrain with `python -m catan_bots.train_mcts_nn --fresh`."
 # Windows can refuse to replace a file while a reader holds it.
 _REPLACE_DELAYS_S = (0.01, 0.02, 0.04, 0.08, 0.16, 0.32, 0.64)
+_MAX_SHOWN = 200
 
 # "full_state" encoders read the simulator state, including hidden information.
 FeatureSource = Literal["full_state", "observation"]
@@ -211,15 +214,24 @@ def _float32_values(value: object, shape: Sequence[int], name: str) -> Any:
     return _nest(struct.unpack(f"<{len(packed) // 4}f", packed), shape)
 
 
+def _clip(text: str) -> str:
+    """Bound text taken from a file before it goes into an error message."""
+    return text if len(text) <= _MAX_SHOWN else text[: _MAX_SHOWN - 3] + "..."
+
+
+def _shown(value: object) -> str:
+    return _clip(repr(value))
+
+
 def _check_tensor_names(found: object, shapes: Mapping[str, object]) -> None:
     if not isinstance(found, Mapping) or set(found) != set(shapes):
         names = sorted(found) if isinstance(found, Mapping) else found
-        raise CheckpointError(f"shape mismatch: expected tensors {sorted(shapes)}, got {names}")
+        raise CheckpointError(f"shape mismatch: expected tensors {sorted(shapes)}, got {_shown(names)}")
 
 
 def _architecture(features: FeatureSchema, actions: ActionSchema | None, hidden_size: object) -> Architecture:
     if type(hidden_size) is not int or hidden_size < 1:
-        raise CheckpointError(f"shape mismatch: hidden_size must be a positive integer, got {hidden_size!r}")
+        raise CheckpointError(f"shape mismatch: hidden_size must be a positive integer, got {_shown(hidden_size)}")
     input_size = len(features["names"])
     policy_size = len(actions["names"]) if actions is not None else 0
     return {
@@ -267,9 +279,12 @@ def save_checkpoint(
 
     target = Path(path)
     target.parent.mkdir(parents=True, exist_ok=True)
-    temp = target.with_name(f".{target.name}.{os.getpid()}.tmp")
+    descriptor, temp_name = tempfile.mkstemp(dir=target.parent, prefix=f".{target.name}.", suffix=".tmp")
+    temp = Path(temp_name)
     try:
-        with temp.open("w", encoding="utf-8") as handle:
+        with open(descriptor, "w", encoding="utf-8") as handle:
+            # mkstemp is owner-only, but the server may run as another user than the trainer.
+            os.chmod(temp, 0o644)
             handle.write(payload)
             handle.flush()
             os.fsync(handle.fileno())
@@ -289,7 +304,7 @@ def save_checkpoint(
 def _check_version(data: Mapping[str, object], field: str, expected: int) -> None:
     found = data.get(field)
     if type(found) is not int or found != expected:
-        raise CheckpointError(f"{field} mismatch: checkpoint has {found!r}, this code requires {expected}")
+        raise CheckpointError(f"{field} mismatch: checkpoint has {_shown(found)}, this code requires {expected}")
 
 
 def _check_schema(found: object, expected: Mapping[str, object] | None, label: str) -> None:
@@ -307,11 +322,11 @@ def _check_schema(found: object, expected: Mapping[str, object] | None, label: s
                 detail = f"checkpoint has {len(actual)}, this code has {len(value)}"
             else:
                 index = next(i for i, pair in enumerate(zip(actual, value)) if pair[0] != pair[1])
-                detail = f"index {index} is {actual[index]!r} in the checkpoint and {value[index]!r} in this code"
+                detail = f"index {index} is {_shown(actual[index])} in the checkpoint and {value[index]!r} in this code"
         else:
-            detail = f"checkpoint has {actual!r}, this code requires {value!r}"
+            detail = f"checkpoint has {_shown(actual)}, this code requires {_shown(value)}"
         raise CheckpointError(f"{label} schema mismatch in {field}: {detail}")
-    raise CheckpointError(f"{label} schema mismatch: unexpected fields {sorted(set(found) - set(expected))}")
+    raise CheckpointError(f"{label} schema mismatch: unexpected fields {_shown(sorted(set(found) - set(expected)))}")
 
 
 def _verify(
@@ -319,7 +334,7 @@ def _verify(
 ) -> tuple[CheckpointMetadata, dict[str, Any]]:
     if not isinstance(data, dict) or "format_version" not in data:
         network = data.get("network") if isinstance(data, dict) else None
-        size = f" ({network.get('input_size')!r} inputs)" if isinstance(network, dict) else ""
+        size = f" ({_shown(network.get('input_size'))} inputs)" if isinstance(network, dict) else ""
         raise CheckpointError(
             f"legacy checkpoint without compatibility metadata{size}. It cannot be converted because it "
             f"does not record the features or rules it was trained with. {RETRAIN_HINT}"
@@ -329,10 +344,10 @@ def _verify(
     if set(data) != keys:
         raise CheckpointError(
             f"malformed checkpoint: missing fields {sorted(keys - set(data))}, "
-            f"unexpected fields {sorted(set(data) - keys)}"
+            f"unexpected fields {_shown(sorted(set(data) - keys))}"
         )
     if data["kind"] != CHECKPOINT_KIND:
-        raise CheckpointError(f"kind mismatch: checkpoint has {data['kind']!r}, expected {CHECKPOINT_KIND!r}")
+        raise CheckpointError(f"kind mismatch: checkpoint has {_shown(data['kind'])}, expected {CHECKPOINT_KIND!r}")
     _check_version(data, "rules_version", RULES_VERSION)
     _check_version(data, "observation_version", OBSERVATION_VERSION)
     _check_version(data, "training_data_version", TRAINING_DATA_VERSION)
@@ -341,13 +356,19 @@ def _verify(
 
     inference = data["inference"]
     if not isinstance(inference, dict) or (inference.get("dtype"), inference.get("device")) != (DTYPE, "any"):
-        raise CheckpointError(f"inference backend mismatch: need {DTYPE} on any device, got {inference!r}")
+        raise CheckpointError(f"inference backend mismatch: need {DTYPE} on any device, got {_shown(inference)}")
     declared = data["architecture"]
     if not isinstance(declared, dict):
         raise CheckpointError("shape mismatch: architecture is not an object")
     architecture = _architecture(features, actions, declared.get("hidden_size"))
     if declared != architecture:
-        raise CheckpointError(f"shape mismatch: declared architecture {declared!r}, expected {architecture!r}")
+        differing = sorted(
+            key for key in declared.keys() | architecture.keys() if declared.get(key) != architecture.get(key)
+        )
+        raise CheckpointError(
+            f"shape mismatch: declared architecture differs in {_shown(differing)}: "
+            f"checkpoint has {_shown(declared.get(differing[0]))}, expected {_shown(architecture.get(differing[0]))}"
+        )
 
     shapes = architecture["tensors"]
     _check_tensor_names(data["weights"], shapes)
@@ -355,7 +376,7 @@ def _verify(
     digest = weights_digest(weights, shapes)
     if data["weights_digest"] != digest:
         raise CheckpointError(
-            f"weights digest mismatch: metadata has {data['weights_digest']!r}, tensors hash to {digest!r}"
+            f"weights digest mismatch: metadata has {_shown(data['weights_digest'])}, tensors hash to {digest!r}"
         )
     if not isinstance(data["training"], dict):
         raise CheckpointError("malformed checkpoint: training provenance is not an object")
@@ -373,9 +394,9 @@ def load_checkpoint(
     Torch is not required.
     """
     try:
-        data = json.loads(Path(path).read_bytes().decode("utf-8"))
+        data = json.loads(Path(path).read_bytes().decode("utf-8"), object_pairs_hook=_unique_keys)
         return _verify(data, features, actions)
     except CheckpointError as exc:
         raise CheckpointError(f"{path}: {exc}") from exc
     except (OSError, ValueError, RecursionError) as exc:
-        raise CheckpointError(f"{path}: unreadable checkpoint: {exc}") from exc
+        raise CheckpointError(f"{path}: unreadable checkpoint: {_clip(str(exc))}") from exc

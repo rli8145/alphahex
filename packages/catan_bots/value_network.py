@@ -540,7 +540,7 @@ def load_value_network(
             raise
         _LOGGER.error("Rejected value network checkpoint, continuing without it: %s", exc)
         return None
-    if require_serving_ready and not metadata["training"].get("serving_ready"):
+    if require_serving_ready and metadata["training"].get("serving_ready") is not True:
         return None
     return network
 
@@ -551,7 +551,7 @@ def checkpoint_serving_ready(path: str | Path | None = None) -> bool:
         _, metadata = load_value_checkpoint(target)
     except CheckpointError:
         return False
-    return bool(metadata["training"].get("serving_ready"))
+    return metadata["training"].get("serving_ready") is True
 
 
 def save_value_network(
