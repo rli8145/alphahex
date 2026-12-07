@@ -12,18 +12,26 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import os
 import struct
 from collections.abc import Mapping, Sequence
-from typing import Any, Literal, TypedDict
+from pathlib import Path
+from time import sleep
+from typing import Any, Literal, TypedDict, cast
 
 from catan_engine.actions import Action, ActionType
+from catan_engine.observation import OBSERVATION_VERSION
+from catan_engine.state import RULES_VERSION
 
-from .schema import canonical_action_id
+from .schema import TRAINING_DATA_VERSION, canonical_action_id
 
 CHECKPOINT_FORMAT_VERSION = 2
 CHECKPOINT_KIND = "mcts_value_network"
 MODEL_TYPE = "mlp_value_policy"
 DTYPE = "float32"
+RETRAIN_HINT = "Retrain with `python -m catan_bots.train_mcts_nn --fresh`."
+# Windows can refuse to replace a file while a reader holds it.
+_REPLACE_DELAYS_S = (0.01, 0.02, 0.04, 0.08, 0.16, 0.32, 0.64)
 
 # "full_state" encoders read the simulator state, including hidden information.
 FeatureSource = Literal["full_state", "observation"]
@@ -173,3 +181,196 @@ def weights_digest(weights: Mapping[str, object], shapes: Mapping[str, Sequence[
         digest.update(header.encode("ascii") + b"\n")
         digest.update(tensor_bytes(weights[name], shapes[name], name))
     return digest.hexdigest()
+
+
+def _torch_version() -> str | None:
+    try:
+        import torch
+    except ImportError:
+        return None
+    return str(torch.__version__)
+
+
+def _nest(numbers: Sequence[float], shape: Sequence[int]) -> Any:
+    if not shape:
+        return numbers[0]
+    if len(shape) == 1:
+        return list(numbers)
+    step = len(numbers) // shape[0]
+    return [_nest(numbers[start : start + step], shape[1:]) for start in range(0, len(numbers), step)]
+
+
+def _float32_values(value: object, shape: Sequence[int], name: str) -> Any:
+    """The nested values exactly as float32 holds them, the form the digest covers."""
+    packed = tensor_bytes(value, shape, name)
+    return _nest(struct.unpack(f"<{len(packed) // 4}f", packed), shape)
+
+
+def _check_tensor_names(found: object, shapes: Mapping[str, object]) -> None:
+    if not isinstance(found, Mapping) or set(found) != set(shapes):
+        names = sorted(found) if isinstance(found, Mapping) else found
+        raise CheckpointError(f"shape mismatch: expected tensors {sorted(shapes)}, got {names}")
+
+
+def _architecture(features: FeatureSchema, actions: ActionSchema | None, hidden_size: object) -> Architecture:
+    if type(hidden_size) is not int or hidden_size < 1:
+        raise CheckpointError(f"shape mismatch: hidden_size must be a positive integer, got {hidden_size!r}")
+    input_size = len(features["names"])
+    policy_size = len(actions["names"]) if actions is not None else 0
+    return {
+        "model_type": MODEL_TYPE,
+        "input_size": input_size,
+        "hidden_size": hidden_size,
+        "policy_size": policy_size,
+        "tensors": mlp_tensor_shapes(input_size, hidden_size, policy_size),
+    }
+
+
+def save_checkpoint(
+    path: str | Path,
+    weights: Mapping[str, Any],
+    *,
+    features: FeatureSchema,
+    actions: ActionSchema | None,
+    hidden_size: int,
+    training: Mapping[str, Any] | None = None,
+) -> Path:
+    """Validate and atomically publish a checkpoint. Weights may be lists or tensors."""
+    architecture = _architecture(features, actions, hidden_size)
+    shapes = architecture["tensors"]
+    _check_tensor_names(weights, shapes)
+    stored = {}
+    for name, shape in shapes.items():
+        value = weights[name]
+        if hasattr(value, "detach"):
+            value = value.detach().cpu().tolist()
+        stored[name] = _float32_values(value, shape, name)
+    metadata: CheckpointMetadata = {
+        "format_version": CHECKPOINT_FORMAT_VERSION,
+        "kind": CHECKPOINT_KIND,
+        "features": features,
+        "actions": actions,
+        "rules_version": RULES_VERSION,
+        "observation_version": OBSERVATION_VERSION,
+        "training_data_version": TRAINING_DATA_VERSION,
+        "architecture": architecture,
+        "inference": {"torch_version": _torch_version(), "dtype": DTYPE, "device": "any"},
+        "weights_digest": weights_digest(stored, shapes),
+        "training": dict(training or {}),
+    }
+    payload = json.dumps({**metadata, "weights": stored}, indent=2, sort_keys=True) + "\n"
+
+    target = Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    temp = target.with_name(f".{target.name}.{os.getpid()}.tmp")
+    try:
+        with temp.open("w", encoding="utf-8") as handle:
+            handle.write(payload)
+            handle.flush()
+            os.fsync(handle.fileno())
+        for delay in _REPLACE_DELAYS_S:
+            try:
+                os.replace(temp, target)
+                break
+            except PermissionError:
+                sleep(delay)
+        else:
+            os.replace(temp, target)
+    finally:
+        temp.unlink(missing_ok=True)
+    return target
+
+
+def _check_version(data: Mapping[str, object], field: str, expected: int) -> None:
+    found = data.get(field)
+    if type(found) is not int or found != expected:
+        raise CheckpointError(f"{field} mismatch: checkpoint has {found!r}, this code requires {expected}")
+
+
+def _check_schema(found: object, expected: Mapping[str, object] | None, label: str) -> None:
+    if found == expected:
+        return
+    if not isinstance(found, dict) or expected is None:
+        presence = "has none" if found is None else "has one"
+        raise CheckpointError(f"{label} schema mismatch: checkpoint {presence}, which this code does not expect")
+    for field, value in expected.items():
+        actual = found.get(field)
+        if actual == value:
+            continue
+        if field == "names" and isinstance(actual, list):
+            if len(actual) != len(value):
+                detail = f"checkpoint has {len(actual)}, this code has {len(value)}"
+            else:
+                index = next(i for i, pair in enumerate(zip(actual, value)) if pair[0] != pair[1])
+                detail = f"index {index} is {actual[index]!r} in the checkpoint and {value[index]!r} in this code"
+        else:
+            detail = f"checkpoint has {actual!r}, this code requires {value!r}"
+        raise CheckpointError(f"{label} schema mismatch in {field}: {detail}")
+    raise CheckpointError(f"{label} schema mismatch: unexpected fields {sorted(set(found) - set(expected))}")
+
+
+def _verify(
+    data: object, features: FeatureSchema, actions: ActionSchema | None
+) -> tuple[CheckpointMetadata, dict[str, Any]]:
+    if not isinstance(data, dict) or "format_version" not in data:
+        network = data.get("network") if isinstance(data, dict) else None
+        size = f" ({network.get('input_size')!r} inputs)" if isinstance(network, dict) else ""
+        raise CheckpointError(
+            f"legacy checkpoint without compatibility metadata{size}. It cannot be converted because it "
+            f"does not record the features or rules it was trained with. {RETRAIN_HINT}"
+        )
+    _check_version(data, "format_version", CHECKPOINT_FORMAT_VERSION)
+    keys = CheckpointMetadata.__required_keys__ | {"weights"}
+    if set(data) != keys:
+        raise CheckpointError(
+            f"malformed checkpoint: missing fields {sorted(keys - set(data))}, "
+            f"unexpected fields {sorted(set(data) - keys)}"
+        )
+    if data["kind"] != CHECKPOINT_KIND:
+        raise CheckpointError(f"kind mismatch: checkpoint has {data['kind']!r}, expected {CHECKPOINT_KIND!r}")
+    _check_version(data, "rules_version", RULES_VERSION)
+    _check_version(data, "observation_version", OBSERVATION_VERSION)
+    _check_version(data, "training_data_version", TRAINING_DATA_VERSION)
+    _check_schema(data["features"], features, "feature")
+    _check_schema(data["actions"], actions, "action")
+
+    inference = data["inference"]
+    if not isinstance(inference, dict) or (inference.get("dtype"), inference.get("device")) != (DTYPE, "any"):
+        raise CheckpointError(f"inference backend mismatch: need {DTYPE} on any device, got {inference!r}")
+    declared = data["architecture"]
+    if not isinstance(declared, dict):
+        raise CheckpointError("shape mismatch: architecture is not an object")
+    architecture = _architecture(features, actions, declared.get("hidden_size"))
+    if declared != architecture:
+        raise CheckpointError(f"shape mismatch: declared architecture {declared!r}, expected {architecture!r}")
+
+    shapes = architecture["tensors"]
+    _check_tensor_names(data["weights"], shapes)
+    weights = {name: _float32_values(data["weights"][name], shape, name) for name, shape in shapes.items()}
+    digest = weights_digest(weights, shapes)
+    if data["weights_digest"] != digest:
+        raise CheckpointError(
+            f"weights digest mismatch: metadata has {data['weights_digest']!r}, tensors hash to {digest!r}"
+        )
+    if not isinstance(data["training"], dict):
+        raise CheckpointError("malformed checkpoint: training provenance is not an object")
+    metadata = {key: value for key, value in data.items() if key != "weights"}
+    return cast(CheckpointMetadata, metadata), weights
+
+
+def load_checkpoint(
+    path: str | Path, *, features: FeatureSchema, actions: ActionSchema | None
+) -> tuple[CheckpointMetadata, dict[str, Any]]:
+    """Return verified metadata and float32 weights as nested lists.
+
+    ``features`` and ``actions`` describe what the running code expects. Any
+    difference raises ``CheckpointError`` naming the file and the mismatch.
+    Torch is not required.
+    """
+    try:
+        data = json.loads(Path(path).read_bytes().decode("utf-8"))
+        return _verify(data, features, actions)
+    except CheckpointError as exc:
+        raise CheckpointError(f"{path}: {exc}") from exc
+    except (OSError, ValueError, RecursionError) as exc:
+        raise CheckpointError(f"{path}: unreadable checkpoint: {exc}") from exc

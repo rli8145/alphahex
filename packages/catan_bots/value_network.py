@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-import json
+import logging
 import math
 import random
 from dataclasses import dataclass
@@ -19,7 +19,20 @@ from catan_engine.resources import ALL_RESOURCES, HEX_TO_RESOURCE, Resource, par
 from catan_engine.rules import CITY_COST, SETTLEMENT_COST, can_build_road, can_place_settlement, maritime_trade_ratio
 from catan_engine.scoring import calculate_longest_road, total_vp, visible_vp
 from catan_engine.state import GameState
+from catan_ml.checkpoint import (
+    ActionSchema,
+    CheckpointError,
+    CheckpointMetadata,
+    FeatureSchema,
+    action_schema,
+    feature_schema,
+    load_checkpoint,
+    save_checkpoint,
+)
 
+_LOGGER = logging.getLogger(__name__)
+# Bump when a feature keeps its name but changes meaning or scaling.
+FEATURE_SCHEMA_VERSION = 1
 DEFAULT_VALUE_NETWORK_PATH = Path(__file__).with_name("mcts_value_network.json")
 PHASES = tuple(Phase)
 ACTION_TYPES = tuple(ActionType)
@@ -208,6 +221,16 @@ FEATURE_NAMES.extend(f"own_{resource.name.lower()}" for resource in Resource)
 FEATURE_NAMES.extend(f"opp_{resource.name.lower()}" for resource in Resource)
 
 TrainingExample = tuple[list[float], float] | tuple[list[float], float, str | None]
+
+
+_TENSOR_NAMES = (
+    "hidden_weights",
+    "hidden_bias",
+    "output_weights",
+    "output_bias",
+    "policy_weights",
+    "policy_bias",
+)
 
 
 @dataclass
@@ -474,34 +497,59 @@ else:
             raise RuntimeError("PyTorch is required for model training")
 
 
-def load_value_network(path: str | Path | None = None, *, require_serving_ready: bool = False) -> ValueNetwork | None:
+def checkpoint_feature_schema() -> FeatureSchema:
+    """The encoder's inputs. ``extract_state_features`` reads the full state."""
+    return feature_schema(FEATURE_NAMES, version=FEATURE_SCHEMA_VERSION, source="full_state")
+
+
+def checkpoint_action_schema() -> ActionSchema:
+    """The policy head's coarse labels, which are lossier than canonical action IDs."""
+    return action_schema("policy_label", POLICY_NAMES)
+
+
+def load_value_checkpoint(path: str | Path) -> tuple[ValueNetwork, CheckpointMetadata]:
+    """Load a checkpoint that matches this code, or raise ``CheckpointError``."""
+    metadata, weights = load_checkpoint(path, features=checkpoint_feature_schema(), actions=checkpoint_action_schema())
+    architecture = metadata["architecture"]
+    network = ValueNetwork.from_dict(
+        {"input_size": architecture["input_size"], "hidden_size": architecture["hidden_size"], **weights}
+    )
+    return network, metadata
+
+
+def load_value_network(
+    path: str | Path | None = None,
+    *,
+    require_serving_ready: bool = False,
+    fallback_on_error: bool = False,
+) -> ValueNetwork | None:
+    """Return None for a missing file, or one not serving-ready when that is required.
+
+    An incompatible file raises ``CheckpointError``. Callers that can run
+    without a network pass ``fallback_on_error`` to log it and get None.
+    """
     target = Path(path) if path is not None else DEFAULT_VALUE_NETWORK_PATH
     if not target.exists():
         return None
     try:
-        data = json.loads(target.read_text(encoding="utf-8"))
-        if require_serving_ready and not _checkpoint_data_serving_ready(data):
-            return None
-        network = ValueNetwork.from_dict(data["network"])
-        if network.input_size != len(FEATURE_NAMES):
-            return None
-        return network
-    except (KeyError, OSError, TypeError, ValueError, json.JSONDecodeError):
+        network, metadata = load_value_checkpoint(target)
+    except CheckpointError as exc:
+        if not fallback_on_error:
+            raise
+        _LOGGER.error("Rejected value network checkpoint, continuing without it: %s", exc)
         return None
+    if require_serving_ready and not metadata["training"].get("serving_ready"):
+        return None
+    return network
 
 
 def checkpoint_serving_ready(path: str | Path | None = None) -> bool:
     target = Path(path) if path is not None else DEFAULT_VALUE_NETWORK_PATH
     try:
-        data = json.loads(target.read_text(encoding="utf-8"))
-    except (OSError, TypeError, json.JSONDecodeError):
+        _, metadata = load_value_checkpoint(target)
+    except CheckpointError:
         return False
-    return _checkpoint_data_serving_ready(data)
-
-
-def _checkpoint_data_serving_ready(data: dict[str, Any]) -> bool:
-    training = data.get("training", {})
-    return isinstance(training, dict) and bool(training.get("serving_ready"))
+    return bool(metadata["training"].get("serving_ready"))
 
 
 def save_value_network(
@@ -509,19 +557,21 @@ def save_value_network(
     path: str | Path | None = None,
     metadata: dict[str, Any] | None = None,
 ) -> Path:
-    target = Path(path) if path is not None else DEFAULT_VALUE_NETWORK_PATH
-    target.parent.mkdir(parents=True, exist_ok=True)
-    payload: dict[str, Any] = {
-        "schema_version": 1,
-        "kind": "mcts_value_network",
-        "network": network.to_dict(),
-    }
-    if metadata:
-        payload["training"] = metadata
-    temp_target = target.with_name(f".{target.name}.tmp")
-    temp_target.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-    temp_target.replace(target)
-    return target
+    """Publish the network with its compatibility metadata. ``metadata`` is training provenance."""
+    features = checkpoint_feature_schema()
+    actions = checkpoint_action_schema()
+    if network.input_size != len(features["names"]):
+        raise CheckpointError(
+            f"shape mismatch: network has {network.input_size} inputs, the encoder has {len(features['names'])}"
+        )
+    return save_checkpoint(
+        path if path is not None else DEFAULT_VALUE_NETWORK_PATH,
+        {name: getattr(network, name) for name in _TENSOR_NAMES},
+        features=features,
+        actions=actions,
+        hidden_size=network.hidden_size,
+        training=metadata,
+    )
 
 
 def extract_state_features(state: GameState, player_id: int) -> list[float]:

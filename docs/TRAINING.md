@@ -88,8 +88,27 @@ candidate --gate 1: beats incumbent (wins > losses over <= 20 mirrored games)
 ```
 
 The web server polls the live file's mtime on every bot move. It hot-reloads
-only when `training.serving_ready` is true and `input_size` matches the current
-encoder.
+only when `training.serving_ready` is true and the checkpoint loads.
+
+## Checkpoint compatibility
+
+Checkpoints use format 2 (`catan_ml/checkpoint.py`). Besides the weights they
+record the ordered feature and policy-label names, rules, observation and
+training-data versions, tensor shapes, a SHA-256 digest of the weights, the
+inference dtype and the training metadata. A file that differs from the running
+code in any of these, or has non-finite weights, is rejected with a
+`CheckpointError` naming the mismatch. Files without this metadata (all earlier
+checkpoints) have no converter.
+
+- Trainer and agent registry (`mcts` without reload): raise. If the live file is
+  rejected, `train_mcts_nn` stops without overwriting it; pass `--fresh` to
+  replace it.
+- Web server and default `MCTSBot()`: log the error and play heuristic-only.
+  `/bots/version` reports it as `checkpoint_error`.
+- Historical-opponent pool: log the error and skip the file.
+
+Bump `FEATURE_SCHEMA_VERSION` in `value_network.py` when a feature keeps its
+name but changes meaning or scaling.
 
 ## Measured throughput (this machine, 12 logical CPUs, 11 workers)
 
