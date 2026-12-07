@@ -1,18 +1,18 @@
 # HTTP API
 
 FastAPI app in `packages/catan_api`, served locally by `uvicorn app:app` and
-on Vercel through `api/index.py`, which strips the `/api` prefix. All game
-endpoints are **stateless**: the client posts the full serialized `GameState`
-and gets the next one back.
+through `api/index.py` on Vercel. Live play sessions are designed for a single
+local API process. The process holds each game's private state, and the browser
+uses a game ID and ply number to advance it.
 
 ## Endpoints
 
 | Method & path | Body / query | Returns | Notes |
 | --- | --- | --- | --- |
 | `GET /health` | - | `{status}` | |
-| `POST /games/new` | `{seed}` | `{state, observation, legal_actions, winner}` | Board generation is rejection-sampled: 0.1-0.8 s CPU |
-| `POST /games/action` | `{state, action}` | `{state, observation, observations[2], legal_actions, winner}` | Applies a human action. Records the game in Postgres when it ends |
-| `POST /games/bot-step` | `{state}` | `{state, observation, action, legal_actions, winner}` | The bot moves for **whoever is to move**, so it already supports bot-vs-bot |
+| `POST /games/new` | `{}` | `{game_id, ply, observation, legal_actions, winner}` | The server chooses a private seed and generates the board |
+| `POST /games/action` | `{game_id, ply, action}` | Same live fields plus `action` | Applies a human action. Records the game in Postgres when it ends |
+| `POST /games/bot-step` | `{game_id, ply}` | Same live fields plus `action` | The bot moves for whoever is to move. A completed game returns `action: null` |
 | `POST /games/bot-match` | `{bot_a, bot_b, games, seed}` | simulator summary + per-game results | **No upper bound on `games`**. Writes replay files (fails on read-only FS) |
 | `GET /games/history` | `limit` (1-100) | `{games[]}` | All users' recent games, **including `user_id`** |
 | `GET /games/history/me` | bearer token | `{games[]}` | Signed-in user's games |
@@ -23,7 +23,13 @@ and gets the next one back.
 | `GET /replays/{file}/states` | `from`, `to` | `{from, to, states[]}` with game states without `action_log` | Inclusive range with `to - from <= 64`. Either bound on its own selects one ply. Omit both for ply 0 |
 
 `Action` JSON: `{"action_type": "BUILD_ROAD", "player_id": 0, "payload": {"edge_id": 17}}`.
-Always pick one of the `legal_actions` the server returned.
+Always pick one of the `legal_actions` the server returned. Live responses carry
+the v3 observation for seat 0 and provide legal actions when seat 0 is the
+chooser. Move responses also carry the applied action's public log entry.
+A missing session returns HTTP 404. A ply that no longer matches the current
+position returns HTTP 409. Sessions are held in memory and disappear on restart
+or eviction. Old clients that post serialized state must start a new game with
+the updated client.
 
 ## Local replay viewer
 
@@ -58,19 +64,11 @@ versions and invalid ply ranges return HTTP 422.
 
 ## Trust model
 
-The server trusts the client today. Verified with `fastapi.testclient` and
-direct engine calls:
-
-| Issue | Evidence | Consequence |
-| --- | --- | --- |
-| Client-supplied state is accepted as-is | Posting a state with `players[0].resources.ORE = 50` returns 200 with 50 ore | Any resource count, VP or board is possible. Game history can be forged |
-| Client can choose the dice | `ROLL_DICE` with `{"roll": 8}` passes `is_legal_action`, a special case that ignores the payload, and `_apply_roll_dice` uses it | Pick every roll |
-| RNG is predictable | `rng = Random(rng_seed + len(action_log))`, and the seed and log are in the client's state | Next roll and steal outcome can be computed in advance. Inserting no-op-ish actions (e.g. trades) shifts the roll |
-| Hidden information is in the payload | `state` contains the bot's hand, dev cards, and the ordered `dev_card_deck` | A curious player sees everything in devtools. The UI hides it, but the data is there |
-| `bot-match` is unbounded | `games` has `ge=1` but no `le` | One request can burn a whole serverless timeout. Replay writes hit a read-only FS |
-
-These are fine for a hobby project but break any notion of a fair or
-recorded game. PLAN.md's server-side session item fixes all of them together.
+The live game ID grants access to that session. The live observation, legal
+actions and public log entry follow seat 0's view. Completed-game history omits
+the seed. Local replay routes and the separate bot-match endpoint are for
+spectating and evaluation. The latter accepts an unbounded positive match count
+and can write replay files.
 
 ## Latency
 

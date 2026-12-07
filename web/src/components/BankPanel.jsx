@@ -4,7 +4,7 @@ import { RESOURCE_META, RESOURCE_ORDER } from "../format.js";
 // Bank stock comes from the engine (state.bank_counts), never from client arithmetic.
 export default function BankPanel({ state }) {
   const bank = state.bank_counts;
-  const devLeft = state.dev_card_deck?.length ?? 0;
+  const devLeft = state.dev_cards_remaining ?? state.dev_card_deck?.length ?? 0;
 
   return (
     <div className="panel bank-panel">

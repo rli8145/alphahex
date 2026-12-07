@@ -71,7 +71,7 @@ def fetch_recent_games(limit: int = 20, *, user_id: str | None = None) -> list[d
     try:
         with _connect() as conn:
             conn.execute(_SCHEMA)
-            query = "SELECT id, seed, winner, turn_count, move_count, user_id, finished_at FROM games "
+            query = "SELECT id, winner, turn_count, move_count, user_id, finished_at FROM games "
             params: tuple[Any, ...] = ()
             if user_id is not None:
                 query += "WHERE user_id = %s "
@@ -81,12 +81,11 @@ def fetch_recent_games(limit: int = 20, *, user_id: str | None = None) -> list[d
         return [
             {
                 "id": row[0],
-                "seed": row[1],
-                "winner": row[2],
-                "turn_count": row[3],
-                "move_count": row[4],
-                "user_id": row[5],
-                "finished_at": row[6].isoformat(),
+                "winner": row[1],
+                "turn_count": row[2],
+                "move_count": row[3],
+                "user_id": row[4],
+                "finished_at": row[5].isoformat(),
             }
             for row in rows
         ]

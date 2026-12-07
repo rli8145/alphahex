@@ -1,64 +1,80 @@
 from __future__ import annotations
 
 import random
+from collections import OrderedDict
+from dataclasses import dataclass, field
+from secrets import randbits, token_urlsafe
+from threading import Lock
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 
 from catan_api.auth import current_user
 from catan_api.db import fetch_recent_games, record_finished_game
-from catan_api.schemas import BotMatchRequest, BotStepRequest, GameActionRequest, NewGameRequest
-from catan_api.state_payload import state_payload
+from catan_api.schemas import BotMatchRequest, BotStepRequest, GameActionRequest
 from catan_engine.actions import Action, IllegalActionError, Phase
 from catan_engine.observation import create_observation
 from catan_engine.rules import apply_action, get_legal_actions
 from catan_engine.simulator import run_many_games
-from catan_engine.state import GameState, UnsupportedStateVersion, initialize_game
+from catan_engine.state import GameState, initialize_game
 from catan_eval import create_agent
 
 router = APIRouter()
 
 _BOT = create_agent("mcts", reload=True)
+_HUMAN_SEAT = 0
+_MAX_LOCAL_GAMES = 128
+
+
+@dataclass
+class _LocalGame:
+    state: GameState
+    lock: Lock = field(default_factory=Lock)
+
+
+_games: OrderedDict[str, _LocalGame] = OrderedDict()
+_games_lock = Lock()
 
 
 @router.post("/games/new")
-def new_game(request: NewGameRequest) -> dict:
-    state = initialize_game(seed=request.seed)
-    return _game_payload(state, player_id=0)
+def new_game() -> dict:
+    state = initialize_game(seed=randbits(63))
+    game_id = token_urlsafe(24)
+    with _games_lock:
+        _games[game_id] = _LocalGame(state)
+        if len(_games) > _MAX_LOCAL_GAMES:
+            _games.popitem(last=False)
+    return _game_payload(game_id, state)
 
 
 @router.post("/games/action")
 def game_action(request: GameActionRequest, user_id: str | None = Depends(current_user)) -> dict:
-    state = _load_game_state(request.state)
-    action = Action.from_dict(request.action)
-    rng = random.Random(state.rng_seed + len(state.action_log))
-    new_state = _apply_game_action(state, action, rng)
-    _record_if_finished(state, new_state, user_id)
-    payload = _game_payload(new_state, player_id=new_state.current_player)
-    payload["observations"] = [create_observation(new_state, 0), create_observation(new_state, 1)]
-    payload["winner"] = new_state.winner
-    return payload
+    game = _local_game(request.game_id)
+    with game.lock:
+        state = _state_at_ply(game, request.ply)
+        if state.current_player != _HUMAN_SEAT:
+            raise HTTPException(status_code=400, detail="it is not the human's move")
+        try:
+            action = Action.from_dict(request.action)
+        except (KeyError, TypeError, ValueError) as exc:
+            raise HTTPException(status_code=400, detail="invalid action") from exc
+        rng = random.Random(state.rng_seed + len(state.action_log))
+        return _advance_game(request.game_id, game, action, rng, user_id)
 
 
 @router.post("/games/bot-step")
 def bot_step(request: BotStepRequest, user_id: str | None = Depends(current_user)) -> dict:
     """Let the bot choose and apply a single action for whoever is to move."""
-    state = _load_game_state(request.state)
-    if state.phase == Phase.GAME_OVER or state.winner is not None:
-        payload = _game_payload(state, player_id=state.current_player)
-        payload["action"] = None
-        return payload
+    game = _local_game(request.game_id)
+    with game.lock:
+        state = _state_at_ply(game, request.ply)
+        if state.phase == Phase.GAME_OVER or state.winner is not None:
+            return {**_game_payload(request.game_id, state), "action": None}
 
-    player_id = state.current_player
-    legal_actions = get_legal_actions(state)
-    observation = create_observation(state, player_id)
-    observation["_state"] = state
-    rng = random.Random(state.rng_seed + len(state.action_log))
-    action = _BOT.choose_action(observation, legal_actions, rng)
-    new_state = _apply_game_action(state, action, rng)
-    _record_if_finished(state, new_state, user_id)
-    payload = _game_payload(new_state, player_id=new_state.current_player)
-    payload["action"] = new_state.action_log[-1] if new_state.action_log else action.to_dict()
-    return payload
+        observation = create_observation(state, state.current_player)
+        observation["_state"] = state
+        rng = random.Random(state.rng_seed + len(state.action_log))
+        action = _BOT.choose_action(observation, get_legal_actions(state), rng)
+        return _advance_game(request.game_id, game, action, rng, user_id)
 
 
 @router.post("/games/bot-match")
@@ -86,18 +102,35 @@ def my_game_history(
     return {"games": fetch_recent_games(limit, user_id=user_id)}
 
 
-def _load_game_state(data: dict) -> GameState:
-    try:
-        return GameState.from_dict(data)
-    except UnsupportedStateVersion as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+def _local_game(game_id: str) -> _LocalGame:
+    with _games_lock:
+        game = _games.get(game_id)
+        if game is None:
+            raise HTTPException(status_code=404, detail="game session unavailable; start a new game")
+        _games.move_to_end(game_id)
+        return game
 
 
-def _apply_game_action(state: GameState, action: Action, rng: random.Random) -> GameState:
+def _state_at_ply(game: _LocalGame, ply: int) -> GameState:
+    if ply != len(game.state.action_log):
+        raise HTTPException(status_code=409, detail="game has advanced past this position")
+    return game.state
+
+
+def _advance_game(
+    game_id: str, game: _LocalGame, action: Action, rng: random.Random, user_id: str | None,
+) -> dict:
+    state = game.state
     try:
-        return apply_action(state, action, rng)
+        new_state = apply_action(state, action, rng)
     except IllegalActionError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    game.state = new_state
+    _record_if_finished(state, new_state, user_id)
+    # The log entry's _private field can include a newly bought card's identity.
+    entry = new_state.action_log[-1]
+    public_action = {key: entry[key] for key in ("action_type", "player_id", "payload", "chance") if key in entry}
+    return {**_game_payload(game_id, new_state), "action": public_action}
 
 
 def _record_if_finished(state: GameState, new_state: GameState, user_id: str | None) -> None:
@@ -112,10 +145,13 @@ def _record_if_finished(state: GameState, new_state: GameState, user_id: str | N
         )
 
 
-def _game_payload(state: GameState, player_id: int) -> dict:
+def _game_payload(game_id: str, state: GameState) -> dict:
     return {
-        "state": state_payload(state),
-        "observation": create_observation(state, player_id),
-        "legal_actions": [action.to_dict() for action in get_legal_actions(state)],
+        "game_id": game_id,
+        "ply": len(state.action_log),
+        "observation": create_observation(state, _HUMAN_SEAT),
+        "legal_actions": (
+            [action.to_dict() for action in get_legal_actions(state)] if state.current_player == _HUMAN_SEAT else []
+        ),
         "winner": state.winner,
     }

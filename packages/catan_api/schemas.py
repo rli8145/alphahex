@@ -5,17 +5,13 @@ from typing import Any
 from pydantic import BaseModel, Field
 
 
-class NewGameRequest(BaseModel):
-    seed: int = 0
-
-
-class GameActionRequest(BaseModel):
-    state: dict[str, Any]
-    action: dict[str, Any]
-
-
 class BotStepRequest(BaseModel):
-    state: dict[str, Any]
+    game_id: str
+    ply: int = Field(ge=0)
+
+
+class GameActionRequest(BotStepRequest):
+    action: dict[str, Any]
 
 
 class BotMatchRequest(BaseModel):

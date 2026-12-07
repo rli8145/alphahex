@@ -6,8 +6,6 @@ import {
   PLAYER_NAMES,
   longestRoadLength,
   productionPips,
-  victoryPointCards,
-  visibleVp,
 } from "../format.js";
 
 // Compact at-a-glance summary: victory points, expected production, and
@@ -15,10 +13,9 @@ import {
 export default function SummaryPanel({ state }) {
   const rows = [HUMAN_ID, BOT_ID].map((pid) => {
     const player = state.players[pid];
-    const hiddenVp = pid === HUMAN_ID ? victoryPointCards(player) : 0;
     return {
       pid,
-      vp: visibleVp(state, pid) + hiddenVp,
+      vp: pid === state.player_id ? state.own_total_vp : player.visible_vp,
       hiddenOpponent: pid !== HUMAN_ID,
       pips: productionPips(state, pid),
       road: longestRoadLength(state, pid),

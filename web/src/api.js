@@ -37,9 +37,9 @@ async function get(path, signal) {
   return res.json();
 }
 
-export const newGame = (seed = 0) => post("/games/new", { seed });
-export const applyAction = (state, action) => post("/games/action", { state, action });
-export const botStep = (state) => post("/games/bot-step", { state });
+export const newGame = () => post("/games/new");
+export const applyAction = ({ game_id, ply }, action) => post("/games/action", { game_id, ply, action });
+export const botStep = ({ game_id, ply }) => post("/games/bot-step", { game_id, ply });
 export const listReplays = (signal) => get("/replays", signal);
 export const getReplay = (id, signal) => get(`/replays/${encodeURIComponent(id)}`, signal);
 export const getReplayStates = (id, from, to, signal) =>
