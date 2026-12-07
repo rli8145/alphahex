@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import random
 from collections import Counter
 from collections.abc import Iterator, Mapping
@@ -39,6 +40,31 @@ SETUP_PHASES = [
     Phase.SETUP_SETTLEMENT,
     Phase.SETUP_ROAD,
 ]
+# Every action type get_legal_actions can return in each phase.
+_PHASE_ACTION_TYPES = {
+    Phase.SETUP_SETTLEMENT: frozenset({ActionType.PLACE_SETTLEMENT}),
+    Phase.SETUP_ROAD: frozenset({ActionType.PLACE_ROAD}),
+    Phase.ROLL: frozenset({ActionType.ROLL_DICE}),
+    Phase.DISCARD: frozenset({ActionType.DISCARD}),
+    Phase.MOVE_ROBBER: frozenset({ActionType.MOVE_ROBBER}),
+    Phase.STEAL: frozenset({ActionType.STEAL_RESOURCE}),
+    Phase.MAIN: frozenset({
+        ActionType.BUILD_ROAD,
+        ActionType.BUILD_SETTLEMENT,
+        ActionType.BUILD_CITY,
+        ActionType.BUY_DEV_CARD,
+        ActionType.PLAY_KNIGHT,
+        ActionType.PLAY_ROAD_BUILDING,
+        ActionType.PLAY_YEAR_OF_PLENTY,
+        ActionType.PLAY_MONOPOLY,
+        ActionType.MARITIME_TRADE,
+        ActionType.END_TURN,
+    }),
+    Phase.GAME_OVER: frozenset(),
+}
+# Debug switch: make apply_legal_action run is_legal_action too. Set the environment
+# variable before this module is imported, or assign the flag at runtime.
+CHECK_FAST_PATH = os.environ.get("CATAN_ENGINE_CHECK_FAST") == "1"
 
 
 def get_legal_actions(state: GameState) -> list[Action]:
@@ -150,6 +176,13 @@ def apply_legal_action(
     The caller must use an unchanged generated action and position. Chance
     resolution is the same as for ``apply_action``. With ``record_history=False``,
     the successor has an empty action log and retains the public dev-card totals.
+
+    This path always raises ``IllegalActionError`` (a ``ValueError``) when the
+    actor is not ``state.current_player`` or the action type does not belong to
+    ``state.phase``. It checks nothing else: any other illegal action is undefined
+    behaviour and can silently corrupt the successor. Use ``apply_action`` for
+    untrusted input. To debug a caller, set ``CATAN_ENGINE_CHECK_FAST=1`` or
+    ``rules.CHECK_FAST_PATH = True`` to run the full ``is_legal_action`` check here.
     """
     return _apply_action(state, action, rng, chance=chance, outcome=outcome, checked=False, record_history=record_history)
 
@@ -169,6 +202,13 @@ def _apply_action(
     if checked:
         action = canonicalize_action(action)
         if not is_legal_action(state, action):
+            raise IllegalActionError(f"illegal action: {action}")
+    else:
+        if action.player_id != state.current_player or action.action_type not in _PHASE_ACTION_TYPES[state.phase]:
+            raise IllegalActionError(
+                f"illegal action for player {state.current_player} in {state.phase.name}: {action}"
+            )
+        if CHECK_FAST_PATH and not is_legal_action(state, action):
             raise IllegalActionError(f"illegal action: {action}")
     if rng is not None:
         top_card = state.dev_card_deck[0] if state.dev_card_deck else None
