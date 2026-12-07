@@ -75,8 +75,13 @@ class GameResult:
 ActionObserver = Callable[[GameState, Action, dict | None], None]
 
 
-def _reports_proven_win(bot) -> bool:
-    """Whether the agent marked its last action as a proven immediate win."""
+def _is_verified_proven_win(bot, state: GameState, action: Action, seat: int) -> bool:
+    """Whether the agent claims its last action is a proven immediate win *and* it is.
+
+    The claim is checked on the true state: the action must win for ``seat`` on the spot.
+    A proven win never depends on chance (the search only proves deterministic wins), so
+    a throwaway RNG resolves any incidental draw such as a knight's steal.
+    """
     read_info = getattr(bot, "last_decision_info", None)
     if read_info is None:
         return False
@@ -84,7 +89,12 @@ def _reports_proven_win(bot) -> bool:
         info = read_info()
     except Exception:
         return False
-    return isinstance(info, dict) and info.get("proven_win") is True
+    if not (isinstance(info, dict) and info.get("proven_win") is True):
+        return False
+    try:
+        return apply_action(state, action, random.Random(0)).winner == seat
+    except Exception:
+        return False
 
 
 def play_game(
@@ -212,7 +222,7 @@ def play_game(
             failure = GameFailure("illegal_action", seat, phase, f"agent returned {action!r}")
             break
         expired = deadline is not None and ended >= deadline
-        late_proven_win = expired and _reports_proven_win(bot)
+        late_proven_win = expired and _is_verified_proven_win(bot, state, action, seat)
         if late_proven_win:
             expired = False
         decisions.append(
