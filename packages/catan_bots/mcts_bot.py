@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import hashlib
+import heapq
 import logging
 import math
 import os
 import random
+import threading
 import time
 import warnings
 from contextvars import ContextVar
@@ -171,6 +173,7 @@ class _Decision:
     root: _Node | None = None
     iterations: int = 0
     stopped_by_deadline: bool = False
+    proven_win: bool = False
     policy: dict[str, float] | None = None
     root_evaluations: dict[Any, dict[str, Any]] | None = None
     search_root: _Node | None = None
@@ -214,6 +217,7 @@ class MCTSBot(Bot):
         self.time_budget_s = None if time_budget_s is None else max(0.0, float(time_budget_s))
         self._last_decision_info: dict[str, Any] | None = None
         self.deadline_stats: dict[str, dict[str, float]] = {}
+        self._stats_lock = threading.Lock()
         self.rollout_depth = rollout_depth
         self.exploration = exploration
         self.branch_limit = branch_limit
@@ -257,13 +261,16 @@ class MCTSBot(Bot):
         and ``last_decision_info()`` are published together when the call returns, so
         concurrent calls on one bot can't hand each other their actions.
         """
-        # Model hot-reload happens between moves, outside the timed decision.
-        self._refresh_value_network()
+        timed = deadline is not None or self.time_budget_s is not None
+        if not timed:
+            # Fixed-iteration mode may hot-reload the serving model before deciding. Timed
+            # calls keep the model pinned, so a reload can never eat into a deadline.
+            self._refresh_value_network()
         start = time.perf_counter()
+        decision = _Decision(fallback=legal_actions[0])  # a legal answer from the start
         if deadline is None and self.time_budget_s is not None:
             deadline = start + self.time_budget_s
         deadline_mode = deadline is not None
-        decision = _Decision(fallback=legal_actions[0])
         if deadline_mode and start >= deadline:
             decision.record_policy({action_policy_label(legal_actions[0]): 1.0})
             decision.stopped_by_deadline = True
@@ -283,14 +290,23 @@ class MCTSBot(Bot):
     def last_decision_info(self) -> dict[str, Any] | None:
         """JSON-serializable timing/search info for the most recent decision (T1.1 protocol).
 
-        Keys: phase, mode ("fixed" or "deadline"), legal_actions, elapsed_s, budget_s,
-        overshoot_s (None in fixed mode), iterations, stopped_by_deadline. Times are
-        ``time.perf_counter()`` seconds.
+        One snapshot published when the decision returns. Keys: phase, mode ("fixed" or
+        "deadline"), legal_actions, elapsed_s, budget_s, overshoot_s (None in fixed mode),
+        iterations, stopped_by_deadline, proven_win (the action wins on the spot, so a
+        runner may accept it even past the deadline), policy_target and
+        policy_distribution. Times are ``time.perf_counter()`` seconds.
         """
-        return None if self._last_decision_info is None else dict(self._last_decision_info)
+        snapshot = self._last_decision_info
+        if snapshot is None:
+            return None
+        info = dict(snapshot)
+        if info.get("policy_distribution") is not None:
+            info["policy_distribution"] = dict(info["policy_distribution"])
+        return info
 
     def reset_deadline_stats(self) -> None:
-        self.deadline_stats = {}
+        with self._stats_lock:
+            self.deadline_stats = {}
 
     def _publish(
         self,
@@ -313,22 +329,27 @@ class MCTSBot(Bot):
             "overshoot_s": overshoot,
             "iterations": decision.iterations,
             "stopped_by_deadline": decision.stopped_by_deadline,
+            "proven_win": decision.proven_win,
+            "policy_target": max(decision.policy.items(), key=lambda item: item[1])[0] if decision.policy else None,
+            "policy_distribution": dict(decision.policy) if decision.policy else None,
         }
         self._record_policy(decision.policy)
         self.last_root_evaluations = decision.root_evaluations
         self.last_search_root = decision.search_root
-        self._last_decision_info = info
+        self._last_decision_info = info  # single assignment: timing and policy together
         if deadline is None:
             return
-        stats = self.deadline_stats.setdefault(
-            phase, {"decisions": 0, "overshoots": 0, "max_overshoot_s": 0.0, "total_overshoot_s": 0.0, "max_elapsed_s": 0.0}
-        )
-        stats["decisions"] += 1
-        stats["max_elapsed_s"] = max(stats["max_elapsed_s"], end - start)
-        if overshoot and overshoot > 0.0:
-            stats["overshoots"] += 1
-            stats["total_overshoot_s"] += overshoot
-            stats["max_overshoot_s"] = max(stats["max_overshoot_s"], overshoot)
+        with self._stats_lock:
+            stats = self.deadline_stats.setdefault(
+                phase,
+                {"decisions": 0, "overshoots": 0, "max_overshoot_s": 0.0, "total_overshoot_s": 0.0, "max_elapsed_s": 0.0},
+            )
+            stats["decisions"] += 1
+            stats["max_elapsed_s"] = max(stats["max_elapsed_s"], end - start)
+            if overshoot and overshoot > 0.0:
+                stats["overshoots"] += 1
+                stats["total_overshoot_s"] += overshoot
+                stats["max_overshoot_s"] = max(stats["max_overshoot_s"], overshoot)
 
     def _decide(
         self,
@@ -373,6 +394,7 @@ class MCTSBot(Bot):
         # Stop at the first proven win and play it, whatever the clock says afterwards.
         winning_actions = _immediate_winning_actions(state, legal_actions, rng, first_only=True)
         if winning_actions:
+            decision.proven_win = True
             decision.record_policy({action_policy_label(winning_actions[0]): 1.0})
             return winning_actions[0]
 
@@ -1083,18 +1105,20 @@ def _reward(
 
 
 _DEADLINE_CHECK_STRIDE = 256
+_CHEAP_CHECK_STRIDE = 16
 
 
 def _top_by(actions: list[Action], key, limit: int, *, reverse: bool = False) -> list[Action]:
     """``sorted(actions, key=key, reverse=reverse)[:limit]`` with periodic deadline checks
-    (discard lists can hold tens of thousands of actions)."""
+    and a bounded top-k (discard lists can hold tens of thousands of actions)."""
     keys = []
     for index, action in enumerate(actions):
         if index % _DEADLINE_CHECK_STRIDE == 0:
             _check_deadline()
         keys.append(key(action))
-    order = sorted(range(len(actions)), key=keys.__getitem__, reverse=reverse)
-    return [actions[index] for index in order[:limit]]
+    # Bounded top-k; heapq.nlargest/nsmallest match sorted(...)[:limit], ties included.
+    select = heapq.nlargest if reverse else heapq.nsmallest
+    return [actions[index] for index in select(limit, range(len(actions)), key=keys.__getitem__)]
 
 
 def _candidate_actions(
@@ -1387,7 +1411,11 @@ def _scored_main_candidates(
         indexes = groups[action_type]
         _check_deadline()
         if len(indexes) > 1:
-            cheap = {index: _cheap_action_score(state, legal_actions[index]) for index in indexes}
+            cheap = {}
+            for position, index in enumerate(indexes):
+                if position % _CHEAP_CHECK_STRIDE == 0:
+                    _check_deadline()
+                cheap[index] = _cheap_action_score(state, legal_actions[index])
             indexes.sort(key=lambda index: cheap[index], reverse=True)
 
     # Preview budget: enough to fill the cap, at least the top _MIN_PREVIEWS_PER_TYPE of
@@ -1481,6 +1509,7 @@ def _action_values(
     next_states: list[GameState] = []
     next_indexes: list[int] = []
     for index, action in enumerate(actions):
+        _check_deadline()
         try:
             rng.setstate(rng_state)
             next_state = apply_action(state, action, rng)

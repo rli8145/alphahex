@@ -18,7 +18,7 @@ class Bot(ABC):
         *,
         deadline: float | None = None,
     ) -> Action:
-        """Pick one legal action. ``deadline`` is an absolute ``time.monotonic()`` time in
+        """Pick one legal action. ``deadline`` is an absolute ``time.perf_counter()`` time in
         seconds (T1.1 protocol); bots without time control may ignore it."""
         raise NotImplementedError
 

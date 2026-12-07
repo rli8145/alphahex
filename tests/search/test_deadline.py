@@ -151,11 +151,79 @@ def test_proven_root_win_is_played_under_a_tight_deadline() -> None:
     assert apply_action(state, action).winner == 0
 
 
-def test_model_reload_is_outside_the_timed_decision() -> None:
+def test_timed_calls_never_reload_the_model() -> None:
+    # Review case: a 200 ms reload inside a 50 ms move took 242 ms with 0 overshoot
+    # reported. Timed calls pin the model; the caller-observed time stays in budget.
     state = trade_heavy_state()
-    bot = _bot(time_budget_s=0.1)
-    bot._refresh_value_network = lambda: time.sleep(0.2)  # a slow hot-reload check
+    for kwargs in ({"time_budget_s": 0.05}, {}):
+        bot = _bot(**kwargs)
+        reloads = []
+        bot._refresh_value_network = lambda: (reloads.append(1), time.sleep(0.2))
+        legal = get_legal_actions(state)
+        started = time.perf_counter()
+        deadline = None if kwargs else started + 0.05
+        action = bot.choose_action({"player_id": 0, "_state": state}, legal, random.Random(0), deadline=deadline)
+        elapsed = time.perf_counter() - started
+        assert action in legal
+        assert reloads == []
+        assert elapsed <= 0.05 + _TOLERANCE_S
+    # Fixed-iteration mode still hot-reloads before deciding.
+    fixed = _bot()
+    reloads = []
+    fixed._refresh_value_network = lambda: reloads.append(1)
+    _choose(fixed, state)
+    assert reloads == [1]
+
+
+def test_decision_info_marks_proven_wins() -> None:
+    state, _edge = winning_road_state()
+    bot = _bot(time_budget_s=0.05)
     _choose(bot, state)
-    info = bot.last_decision_info()
-    assert info["elapsed_s"] <= 0.1 + _TOLERANCE_S
-    assert info["overshoot_s"] <= 0.02
+    assert bot.last_decision_info()["proven_win"] is True
+    _choose(bot, trade_heavy_state())
+    assert bot.last_decision_info()["proven_win"] is False
+
+
+def test_decision_info_is_one_consistent_snapshot_under_concurrency() -> None:
+    import threading
+
+    from catan_engine.state import initialize_game
+
+    bot = _bot(time_budget_s=0.08)
+    states = {"SETUP_SETTLEMENT": initialize_game(seed=0), "MAIN": many_actions_state()}
+    problems: list = []
+    barrier = threading.Barrier(len(states))
+
+    def play(state) -> None:
+        legal = get_legal_actions(state)
+        barrier.wait()
+        for seed in range(4):
+            bot.choose_action({"player_id": state.current_player, "_state": state}, legal, random.Random(seed))
+            info = bot.last_decision_info()
+            labels = list(info["policy_distribution"] or {})
+            placing = [label.startswith("PLACE_SETTLEMENT") for label in labels]
+            if info["phase"] == "SETUP_SETTLEMENT" and not all(placing):
+                problems.append(info)
+            if info["phase"] == "MAIN" and any(placing):
+                problems.append(info)
+            if info["policy_target"] is not None and info["policy_target"] not in labels:
+                problems.append(info)
+
+    threads = [threading.Thread(target=play, args=(state,)) for state in states.values()]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert problems == []
+    assert sum(stats["decisions"] for stats in bot.deadline_stats.values()) == 8
+
+
+def test_bounded_top_k_matches_a_full_sort() -> None:
+    from search_fixtures import discard_state
+
+    from catan_bots.mcts_bot import _discard_cost, _top_by
+
+    legal = get_legal_actions(discard_state())
+    for limit in (1, 6, 40):
+        assert _top_by(legal, _discard_cost, limit) == sorted(legal, key=_discard_cost)[:limit]
+        assert _top_by(legal, _discard_cost, limit, reverse=True) == sorted(legal, key=_discard_cost, reverse=True)[:limit]
