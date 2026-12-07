@@ -403,13 +403,7 @@ def _opposite_node(edge: Edge, node_id: int) -> int:
 
 def create_standard_board(seed: int | None = None) -> Board:
     rng = random.Random(seed)
-    coords = [
-        (q, r)
-        for q in range(-2, 3)
-        for r in range(-2, 3)
-        if max(abs(q), abs(r), abs(-q - r)) <= 2
-    ]
-    coords.sort(key=lambda item: (item[1], item[0]))
+    coords = _standard_hex_coords()
 
     fixed_resource_types = [
         HexType.LUMBER,
@@ -442,14 +436,10 @@ def create_standard_board(seed: int | None = None) -> Board:
     corner_keys: dict[tuple[float, float], int] = {}
     hex_corner_keys: list[tuple[tuple[float, float], ...]] = []
     for q, r, _hex_type, _number in hex_specs:
-        cx, cy = _hex_center(q, r)
-        keys: list[tuple[float, float]] = []
-        for corner in range(6):
-            angle = math.radians(60 * corner - 30)
-            key = (round(cx + math.cos(angle), 6), round(cy + math.sin(angle), 6))
-            keys.append(key)
+        keys = _hex_corner_positions(q, r)
+        for key in keys:
             corner_keys.setdefault(key, -1)
-        hex_corner_keys.append(tuple(keys))
+        hex_corner_keys.append(keys)
 
     sorted_corners = sorted(corner_keys)
     node_id_by_key = {key: index for index, key in enumerate(sorted_corners)}
@@ -494,6 +484,39 @@ def create_standard_board(seed: int | None = None) -> Board:
     board = Board(hexes=hexes, nodes=nodes, edges=edges, robber_hex_id=robber_hex_id)
     board.validate()
     return board
+
+
+def standard_geometry() -> tuple[tuple[tuple[float, float], ...], tuple[tuple[float, float], ...]]:
+    """Positions of the standard topology as ``(hex_centers, node_positions)``.
+
+    Entry ``i`` belongs to hex or node ID ``i``. The board is centred on the
+    origin, hexes have circumradius 1, and node positions are rounded to six
+    decimals. Every standard board shares these IDs, whatever its seed.
+    """
+    coords = _standard_hex_coords()
+    corners = {position for q, r in coords for position in _hex_corner_positions(q, r)}
+    return tuple(_hex_center(q, r) for q, r in coords), tuple(sorted(corners))
+
+
+def _standard_hex_coords() -> list[tuple[int, int]]:
+    """Axial coordinates of the 19 hexes, in hex ID order."""
+    coords = [
+        (q, r)
+        for q in range(-2, 3)
+        for r in range(-2, 3)
+        if max(abs(q), abs(r), abs(-q - r)) <= 2
+    ]
+    coords.sort(key=lambda item: (item[1], item[0]))
+    return coords
+
+
+def _hex_corner_positions(q: int, r: int) -> tuple[tuple[float, float], ...]:
+    cx, cy = _hex_center(q, r)
+    corners: list[tuple[float, float]] = []
+    for corner in range(6):
+        angle = math.radians(60 * corner - 30)
+        corners.append((round(cx + math.cos(angle), 6), round(cy + math.sin(angle), 6)))
+    return tuple(corners)
 
 
 def _hex_specs_from_layout(
