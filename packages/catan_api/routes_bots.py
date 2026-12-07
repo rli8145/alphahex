@@ -39,7 +39,7 @@ def bot_version() -> dict:
     except CheckpointError as exc:
         training, error = {}, str(exc)
 
-    serving_ready = bool(training.get("serving_ready"))
+    serving_ready = training.get("serving_ready") is True
     updated_at = datetime.fromtimestamp(checkpoint.stat().st_mtime, timezone.utc).isoformat()
     return {
         "bot": "mcts",

@@ -103,8 +103,10 @@ checkpoints) have no converter.
 - Trainer and agent registry (`mcts` without reload): raise. If the live file is
   rejected, `train_mcts_nn` stops without overwriting it; pass `--fresh` to
   replace it.
-- Web server and default `MCTSBot()`: log the error and play heuristic-only.
-  `/bots/version` reports it as `checkpoint_error`.
+- The web server's playing bot and default `MCTSBot()`: log the error and play
+  heuristic-only. `/bots/version` reports it as `checkpoint_error`.
+- `/games/bot-match` with an `mcts` bot (the default): no fallback. It logs the
+  error and returns 503 without the details.
 - Historical-opponent pool: log the error and skip the file.
 
 Names alone don't show a change of meaning. In `value_network.py`, bump
