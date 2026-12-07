@@ -20,7 +20,7 @@ def test_metadata_and_weights_digest_survive_a_json_round_trip():
         "format_version": checkpoint.CHECKPOINT_FORMAT_VERSION,
         "kind": checkpoint.CHECKPOINT_KIND,
         "features": checkpoint.feature_schema(["a", "b"], version=1, source="full_state"),
-        "actions": checkpoint.action_schema("policy_label", ["END_TURN"]),
+        "actions": checkpoint.action_schema("policy_label", ["END_TURN"], version=1),
         "rules_version": RULES_VERSION,
         "observation_version": OBSERVATION_VERSION,
         "training_data_version": TRAINING_DATA_VERSION,

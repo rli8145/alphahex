@@ -107,8 +107,11 @@ checkpoints) have no converter.
   `/bots/version` reports it as `checkpoint_error`.
 - Historical-opponent pool: log the error and skip the file.
 
-Bump `FEATURE_SCHEMA_VERSION` in `value_network.py` when a feature keeps its
-name but changes meaning or scaling.
+Names alone don't show a change of meaning. In `value_network.py`, bump
+`FEATURE_SCHEMA_VERSION` when a feature keeps its name but changes meaning or
+scaling, and `ACTION_LABEL_VERSION` when an action maps to a different label.
+`tests/ml/test_encoding_golden.py` fails until you do; see
+`tests/ml/encoding_golden.py` for re-recording.
 
 ## Measured throughput (this machine, 12 logical CPUs, 11 workers)
 

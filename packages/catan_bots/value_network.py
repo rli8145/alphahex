@@ -33,6 +33,8 @@ from catan_ml.checkpoint import (
 _LOGGER = logging.getLogger(__name__)
 # Bump when a feature keeps its name but changes meaning or scaling.
 FEATURE_SCHEMA_VERSION = 1
+# Bump when action_policy_label maps an action to a different label.
+ACTION_LABEL_VERSION = 1
 DEFAULT_VALUE_NETWORK_PATH = Path(__file__).with_name("mcts_value_network.json")
 PHASES = tuple(Phase)
 ACTION_TYPES = tuple(ActionType)
@@ -504,7 +506,7 @@ def checkpoint_feature_schema() -> FeatureSchema:
 
 def checkpoint_action_schema() -> ActionSchema:
     """The policy head's coarse labels, which are lossier than canonical action IDs."""
-    return action_schema("policy_label", POLICY_NAMES)
+    return action_schema("policy_label", POLICY_NAMES, version=ACTION_LABEL_VERSION)
 
 
 def load_value_checkpoint(path: str | Path) -> tuple[ValueNetwork, CheckpointMetadata]:

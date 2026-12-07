@@ -144,6 +144,7 @@ def test_same_length_feature_schema_change_is_rejected(tmp_path, change):
         (lambda d: d.update(observation_version=OBSERVATION_VERSION - 1), "observation_version mismatch"),
         (lambda d: d.update(training_data_version=0), "training_data_version mismatch"),
         (lambda d: d["features"].update(digest="0" * 64), "feature schema mismatch in digest"),
+        (lambda d: d["actions"].update(version=2), "action schema mismatch in version"),
         (lambda d: d["actions"]["names"].reverse(), "action schema mismatch in names"),
         (lambda d: d["actions"].update(canonical_action_id_digest="0"), "action schema mismatch in canonical"),
         (lambda d: d.update(actions=None), "action schema mismatch"),

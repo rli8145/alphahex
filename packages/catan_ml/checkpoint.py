@@ -54,8 +54,12 @@ class FeatureSchema(TypedDict):
 
 
 class ActionSchema(TypedDict):
-    """Ordered policy outputs and the T4.1 action ID encoding they assume."""
+    """Ordered policy outputs and the T4.1 action ID encoding they assume.
 
+    ``version`` changes when the mapping from an action to an output does.
+    """
+
+    version: int
     encoding: ActionEncoding
     names: list[str]
     canonical_action_id_digest: str
@@ -125,13 +129,14 @@ def feature_schema(names: Sequence[str], *, version: int, source: FeatureSource)
     }
 
 
-def action_schema(encoding: ActionEncoding, names: Sequence[str] = ()) -> ActionSchema:
+def action_schema(encoding: ActionEncoding, names: Sequence[str] = (), *, version: int) -> ActionSchema:
     probe = canonical_action_id_digest()
     return {
+        "version": version,
         "encoding": encoding,
         "names": list(names),
         "canonical_action_id_digest": probe,
-        "digest": _json_digest([encoding, list(names), probe]),
+        "digest": _json_digest([version, encoding, list(names), probe]),
     }
 
 
