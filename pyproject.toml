@@ -26,7 +26,7 @@ dev = [
 
 [tool.setuptools.packages.find]
 where = ["packages"]
-include = ["catan_engine*", "catan_bots*", "catan_api*", "catan_eval*"]
+include = ["catan_engine*", "catan_bots*", "catan_api*", "catan_eval*", "catan_ml*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

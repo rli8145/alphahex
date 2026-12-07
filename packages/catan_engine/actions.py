@@ -106,6 +106,9 @@ def _normalized(value: Any) -> Any:
         return value.name
     if isinstance(value, dict):
         return tuple(sorted((str(_normalized(key)), _normalized(item)) for key, item in value.items()))
-    if isinstance(value, (list, tuple, set)):
+    if isinstance(value, set):
+        # Normalized members can have different types and still need a stable order.
+        return tuple(sorted((_normalized(item) for item in value), key=repr))
+    if isinstance(value, (list, tuple)):
         return tuple(_normalized(item) for item in value)
     return value

@@ -5,10 +5,7 @@
 __pycache__/
 data/replays/
 data/eval/
-data/training/*.jsonl
-data/training/leaderboard.json
-data/training/checkpoints/
-data/training/logs/
+data/training/
 packages/catan_bots/mcts_value_network.json
 packages/catan_bots/mcts_weights.json
 .npm-cache/
