@@ -3,20 +3,48 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import os
 import tempfile
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
-from time import time_ns
-from uuid import uuid4
+from time import sleep, time, time_ns
+from typing import Literal, TypeVar
+
+from catan_eval.arena import SUITES
 
 from ._validation import load_json, validate_game, validate_record, validate_shard
 from .schema import TRAINING_DATA_VERSION, DatasetManifest, GameMetadata, GameShard, Split, TrainingRecord
 
 DEFAULT_DATA_ROOT = Path("data/training")
 _SPLITS = ("train", "val", "eval")
+_HELDOUT_SEEDS = frozenset(SUITES["heldout"])
+_TEMP_PREFIX = ".training-"
+_STALE_TEMP_S = 3600.0
+# Windows can refuse to open or replace a file while another handle holds it.
+_RETRY_DELAYS_S = (0.01, 0.02, 0.04, 0.08, 0.16, 0.32, 0.64)
+_T = TypeVar("_T")
+
+
+def _retry_permission(operation: Callable[[], _T]) -> _T:
+    for delay in _RETRY_DELAYS_S:
+        try:
+            return operation()
+        except PermissionError:
+            sleep(delay)
+    return operation()
+
+
+def _remove_stale_temps(directory: Path) -> None:
+    """Delete temp files abandoned by killed writers. Recent ones may be in use."""
+    cutoff = time() - _STALE_TEMP_S
+    for path in directory.glob(f"{_TEMP_PREFIX}*.jsonl"):
+        with suppress(OSError):
+            if path.stat().st_mtime < cutoff:
+                path.unlink()
 
 
 def _json_line(value: object) -> bytes:
@@ -24,7 +52,7 @@ def _json_line(value: object) -> bytes:
 
 
 def _write_jsonl(path: Path, rows: Iterable[object]) -> None:
-    temp = tempfile.NamedTemporaryFile(dir=path.parent, prefix=".training-", suffix=".jsonl", delete=False)
+    temp = tempfile.NamedTemporaryFile(dir=path.parent, prefix=_TEMP_PREFIX, suffix=".jsonl", delete=False)
     temp_path = Path(temp.name)
     try:
         with temp:
@@ -32,7 +60,7 @@ def _write_jsonl(path: Path, rows: Iterable[object]) -> None:
                 temp.write(_json_line(row))
             temp.flush()
             os.fsync(temp.fileno())
-        os.replace(temp_path, path)
+        _retry_permission(lambda: os.replace(temp_path, path))
     finally:
         temp_path.unlink(missing_ok=True)
 
@@ -49,20 +77,30 @@ def _read_header(raw: bytes, path: Path) -> GameShard:
     return header
 
 
-def split_game(game: GameMetadata, *, suite_splits: Mapping[str, Split] | None = None) -> Split:
-    """Assign a whole game to a split. The heldout board suite defaults to eval.
+def _read_first_line(path: Path) -> bytes:
+    with path.open("rb") as stream:
+        return stream.readline()
 
-    ``suite_splits`` can pin a named suite to a split. Remaining suites get
-    80/10/10 buckets from SHA-256 of the compact JSON pair [suite, game_id].
-    Use a pinned suite for boards held out from training across many games.
+
+def split_game(game: GameMetadata, *, suite_splits: Mapping[str, Split] | None = None) -> Split:
+    """Assign a whole game to a split. Heldout data goes to eval.
+
+    A runner seed from the arena's heldout suite is always eval, whatever the
+    game's label or ``suite_splits`` say. Otherwise ``suite_splits`` can pin a
+    named suite to a split, and the heldout label defaults to eval. Remaining
+    games get 80/10/10 buckets from SHA-256 of the compact JSON pair
+    [suite, runner_seed], so games in one suite that share a board and dice
+    stream, such as seat-swapped pairs, stay together.
     """
+    if game["seeds"]["runner_seed"] in _HELDOUT_SEEDS:
+        return "eval"
     suite = game["board_suite"]
     assignment = (suite_splits or {}).get(suite, "eval" if suite == "heldout" else None)
     if assignment is not None:
         if assignment not in _SPLITS:
             raise ValueError(f"invalid split for board suite {suite!r}: {assignment!r}")
         return assignment
-    key = json.dumps([suite, game["game_id"]], separators=(",", ":"), ensure_ascii=True)
+    key = json.dumps([suite, game["seeds"]["runner_seed"]], separators=(",", ":"), ensure_ascii=True)
     bucket = int.from_bytes(hashlib.sha256(key.encode("ascii")).digest(), "big") % 100
     if bucket < 80:
         return "train"
@@ -77,13 +115,15 @@ class DatasetRead:
 
     Rejected rows count physical data lines, including ones under an unreadable
     header. Missing rows and unreadable headers are counted separately.
+    ``quarantine_paths`` holds one report per bad shard. It omits a report that
+    could not be written, for example under a read-only root.
     """
 
     records: tuple[TrainingRecord, ...]
     rejected_rows: int
     missing_rows: int
     rejected_headers: int
-    quarantine_path: Path | None
+    quarantine_paths: tuple[Path, ...]
 
 
 class TrainingDataset:
@@ -96,10 +136,23 @@ class TrainingDataset:
     def __init__(self, root: str | Path = DEFAULT_DATA_ROOT) -> None:
         self.root = Path(root)
 
-    def append_game(self, game: GameMetadata, records: Sequence[TrainingRecord]) -> Path:
-        """Publish a whole game after validating every row. Return its shard path."""
+    def append_game(
+        self,
+        game: GameMetadata,
+        records: Sequence[TrainingRecord],
+        *,
+        winner: Literal[0, 1] | None,
+        truncated: bool,
+    ) -> Path:
+        """Publish a whole game after validating every row. Return its shard path.
+
+        ``winner`` and ``truncated`` come from the runner result. Every row's
+        value target must agree with them.
+        """
         validate_game(game)
         self.root.mkdir(parents=True, exist_ok=True)
+        _remove_stale_temps(self.root)
+        _remove_stale_temps(self.root / "quarantine")
         path = self.root / _shard_name(game["game_id"])
         records = tuple(records)
         header: GameShard = {
@@ -107,13 +160,16 @@ class TrainingDataset:
             "game": game,
             "written_at_ns": time_ns(),
             "record_count": len(records),
+            "winner": winner,
+            "truncated": truncated,
         }
+        validate_shard(header)
 
         def rows() -> Iterable[GameShard | TrainingRecord]:
             yield header
             previous = -1
             for record in records:
-                row = validate_record(record, game, after_ply=previous)
+                row = validate_record(record, header, after_ply=previous)
                 yield row
                 previous = row["ply"]
 
@@ -124,11 +180,12 @@ class TrainingDataset:
         entries = []
         invalid = []
         for path in sorted(self.root.glob("game-*.jsonl")):
-            with path.open("rb") as stream:
-                try:
-                    entries.append((path, _read_header(stream.readline(), path)))
-                except (ValueError, RecursionError) as exc:
-                    invalid.append((path, str(exc)))
+            # Close the file before validating so a writer can replace it.
+            raw = _retry_permission(lambda: _read_first_line(path))
+            try:
+                entries.append((path, _read_header(raw, path)))
+            except (ValueError, RecursionError) as exc:
+                invalid.append((path, str(exc)))
         entries.sort(key=lambda entry: (entry[1]["written_at_ns"], entry[1]["game"]["game_id"]))
         return entries, invalid
 
@@ -149,9 +206,11 @@ class TrainingDataset:
     ) -> DatasetRead:
         """Read the last N games by publication order, optionally filtering by split.
 
-        Invalid rows are written to a new quarantine report with source, line,
-        reason and the original line. Headers that cannot be indexed are
-        quarantined along with their rows because their game scope is unknown.
+        Invalid rows are reported under ``quarantine/`` with source, line,
+        reason and the original line. A report is named by a hash of the shard's
+        name and contents, so repeated reads reuse it. Headers that cannot be
+        indexed are quarantined along with their rows because their game scope
+        is unknown. Shards stay in place and are counted on every read.
         """
         if recent_games is not None and (type(recent_games) is not int or recent_games < 0):
             raise ValueError("recent_games must be a nonnegative integer")
@@ -168,6 +227,7 @@ class TrainingDataset:
         paths.extend(path for path, _ in invalid)
         records: list[TrainingRecord] = []
         quarantine: list[dict] = []
+        quarantine_paths: list[Path] = []
         rejected_rows = missing_rows = rejected_headers = 0
 
         def reject(path: Path, line: int, reason: str, raw: bytes | None) -> None:
@@ -180,17 +240,20 @@ class TrainingDataset:
             })
 
         for path in paths:
-            with path.open("rb") as stream:
-                raw_header = stream.readline()
-                try:
-                    header = _read_header(raw_header, path)
-                except (ValueError, RecursionError) as exc:
-                    rejected_headers += 1
-                    reject(path, 1, str(exc), raw_header)
-                    for line, raw in enumerate(stream, start=2):
-                        rejected_rows += 1
-                        reject(path, line, "unreadable shard header", raw)
-                    continue
+            # Take a snapshot and release the file before the slower validation.
+            data = _retry_permission(path.read_bytes)
+            stream = io.BytesIO(data)
+            quarantine.clear()
+            raw_header = stream.readline()
+            try:
+                header = _read_header(raw_header, path)
+            except (ValueError, RecursionError) as exc:
+                rejected_headers += 1
+                reject(path, 1, str(exc), raw_header)
+                for line, raw in enumerate(stream, start=2):
+                    rejected_rows += 1
+                    reject(path, line, "unreadable shard header", raw)
+            else:
                 if split is not None and split_game(header["game"], suite_splits=suite_splits) != split:
                     continue
 
@@ -200,7 +263,7 @@ class TrainingDataset:
                     try:
                         if line - 1 > header["record_count"]:
                             raise ValueError("row exceeds shard record_count")
-                        record = validate_record(load_json(raw), header["game"], after_ply=previous)
+                        record = validate_record(load_json(raw), header, after_ply=previous)
                     except (ValueError, RecursionError) as exc:
                         rejected_rows += 1
                         reject(path, line, str(exc), raw)
@@ -212,8 +275,19 @@ class TrainingDataset:
                     missing_rows += missing
                     reject(path, line + 1, f"shard is missing {missing} of {header['record_count']} declared rows", None)
 
-        quarantine_path = None
-        if quarantine:
-            quarantine_path = self.root / f"quarantine-{uuid4().hex}.jsonl"
-            _write_jsonl(quarantine_path, quarantine)
-        return DatasetRead(tuple(records), rejected_rows, missing_rows, rejected_headers, quarantine_path)
+            if quarantine and (report := self._quarantine(path, data, quarantine)) is not None:
+                quarantine_paths.append(report)
+
+        return DatasetRead(tuple(records), rejected_rows, missing_rows, rejected_headers, tuple(quarantine_paths))
+
+    def _quarantine(self, shard: Path, data: bytes, rows: list[dict]) -> Path | None:
+        """Write a shard's report once. Return None if it cannot be written."""
+        digest = hashlib.sha256(shard.name.encode("utf-8") + b"\0" + data).hexdigest()
+        report = self.root / "quarantine" / f"{digest}.jsonl"
+        try:
+            if not report.exists():
+                report.parent.mkdir(exist_ok=True)
+                _write_jsonl(report, rows)
+        except OSError:
+            return None
+        return report

@@ -12,8 +12,8 @@ from catan_engine.observation import observation_from_dict
 from .schema import (
     TRAINING_DATA_VERSION,
     GameMetadata,
+    GameSeeds,
     GameShard,
-    SeedPair,
     TargetProvenance,
     TeacherBudget,
     TrainingRecord,
@@ -72,10 +72,15 @@ def _nonnegative_int(value: object, label: str) -> None:
 
 
 def validate_game(value: object) -> GameMetadata:
-    game = _object(value, GameMetadata.__required_keys__, "game metadata")
+    keys = GameMetadata.__required_keys__
+    if type(value) is dict:
+        keys = keys | (value.keys() & GameMetadata.__optional_keys__)
+    game = _object(value, keys, "game metadata")
     _nonempty_string(game["game_id"], "game_id")
     _nonempty_string(game["board_suite"], "board_suite")
-    seeds = _object(game["seed_pair"], SeedPair.__required_keys__, "seed_pair")
+    if "pair_id" in game:
+        _nonempty_string(game["pair_id"], "pair_id")
+    seeds = _object(game["seeds"], GameSeeds.__required_keys__, "seeds")
     if type(seeds["runner_seed"]) is not int:
         raise ValueError("runner_seed must be an integer")
     _nonnegative_int(seeds["board_seed"], "board_seed")
@@ -87,6 +92,14 @@ def validate_shard(value: object) -> GameShard:
     validate_game(shard["game"])
     _nonnegative_int(shard["written_at_ns"], "written_at_ns")
     _nonnegative_int(shard["record_count"], "record_count")
+    winner, truncated = shard["winner"], shard["truncated"]
+    if type(truncated) is not bool:
+        raise ValueError("shard truncated must be a boolean")
+    if truncated:
+        if winner is not None:
+            raise ValueError("a truncated game has no winner")
+    elif type(winner) is not int or winner not in (0, 1):
+        raise ValueError("a finished game needs winner 0 or 1")
     return cast(GameShard, shard)
 
 
@@ -112,6 +125,10 @@ def _validate_provenance(value: object) -> TargetProvenance:
     provenance = _object(value, TargetProvenance.__required_keys__, "target provenance")
     if provenance["teacher_type"] not in ("search_visits", "heuristic_imitation", "value_only"):
         raise ValueError("unknown teacher_type")
+    if provenance["teacher_observation"] not in ("fair", "privileged"):
+        raise ValueError("unknown teacher_observation")
+    if provenance["teacher_type"] != "value_only" and provenance["teacher_observation"] != "fair":
+        raise ValueError("policy targets require teacher_observation 'fair'")
     if provenance["agent_spec"] is None and provenance["agent_digest"] is None:
         raise ValueError("target provenance needs an agent spec or digest")
     for field in ("agent_spec", "agent_digest"):
@@ -130,9 +147,10 @@ def _validate_provenance(value: object) -> TargetProvenance:
     return cast(TargetProvenance, provenance)
 
 
-def validate_record(value: object, game: GameMetadata, *, after_ply: int) -> TrainingRecord:
+def validate_record(value: object, shard: GameShard, *, after_ply: int) -> TrainingRecord:
+    """Validate one row on its own and against its shard's game and outcome."""
     record = _versioned_object(value, TrainingRecord.__required_keys__, "training record")
-    if validate_game(record["game"]) != game:
+    if validate_game(record["game"]) != shard["game"]:
         raise ValueError("record game metadata does not match shard")
     ply, seat = record["ply"], record["seat"]
     _nonnegative_int(ply, "ply")
@@ -175,4 +193,8 @@ def validate_record(value: object, game: GameMetadata, *, after_ply: int) -> Tra
         raise ValueError("unmasked outcome must be 0 or 1")
     if truncated and outcome is not None:
         raise ValueError("truncated games must have a null outcome")
+    if truncated != shard["truncated"]:
+        raise ValueError("row truncated flag does not match shard")
+    if not truncated and outcome != int(shard["winner"] == seat):
+        raise ValueError("row outcome does not match shard winner")
     return cast(TrainingRecord, record)

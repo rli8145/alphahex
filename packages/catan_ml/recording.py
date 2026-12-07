@@ -17,6 +17,7 @@ from .schema import (
     ActionId,
     GameMetadata,
     TeacherBudget,
+    TeacherObservation,
     TeacherType,
     TrainingRecord,
     canonical_action_id,
@@ -30,6 +31,7 @@ class _Position:
     legal_mask: list[ActionId]
     visits: dict[ActionId, int]
     teacher_action_id: ActionId | None
+    teacher_observation: TeacherObservation
     budget: TeacherBudget
 
 
@@ -38,22 +40,38 @@ class TrainingRecorder:
 
     Use the same seed and deadline for both the recorder and runner. Keep the
     runner's agent identities enabled for provenance. ``finish(result)`` returns
-    the rows to pass to ``dataset.append_game(recorder.game, rows)``.
+    the rows to pass to ``dataset.append_game(recorder.game, rows,
+    winner=result.winner, truncated=result.truncated)``.
 
     The hook accepts optional agent telemetry ``root_visits`` as a sparse map
     of canonical IDs to positive integer counts, or ``teacher_action_id`` for
-    an explicit imitation target. ``target_budget`` can provide effective
-    limits in TeacherBudget units, overriding the registered limits. Decisions
-    without those policy targets, including deadline fallbacks, supply only a
-    value target. Legacy ``policy_distribution`` is ignored.
+    an explicit imitation target. If both are present the visits are kept and
+    the teacher action is dropped. ``target_budget`` can provide effective
+    limits in TeacherBudget units, overriding the registered limits.
+
+    Policy targets are kept only when telemetry declares
+    ``teacher_observation: "fair"``. It defaults to ``"privileged"`` because
+    the runner still hands agents the true state. Decisions without usable
+    policy targets, including deadline fallbacks, supply only a value target.
+    Legacy ``policy_distribution`` is ignored.
     """
 
-    def __init__(self, *, game_id: str, seed: int, board_suite: str, deadline_s: float | None = None) -> None:
+    def __init__(
+        self,
+        *,
+        game_id: str,
+        seed: int,
+        board_suite: str,
+        pair_id: str | None = None,
+        deadline_s: float | None = None,
+    ) -> None:
         self.game: GameMetadata = {
             "game_id": game_id,
-            "seed_pair": {"runner_seed": seed, "board_seed": derive_seed(seed, "board")},
+            "seeds": {"runner_seed": seed, "board_seed": derive_seed(seed, "board")},
             "board_suite": board_suite,
         }
+        if pair_id is not None:
+            self.game["pair_id"] = pair_id
         self._deadline_s = deadline_s
         self._positions: list[_Position] = []
 
@@ -65,12 +83,21 @@ class TrainingRecorder:
         budget = info.get("target_budget", {})
         if type(visits) is not dict or type(budget) is not dict:
             raise ValueError("root_visits and target_budget must be maps")
+        access = info.get("teacher_observation", "privileged")
+        if access not in ("fair", "privileged"):
+            raise ValueError(f"teacher_observation must be 'fair' or 'privileged', not {access!r}")
+        teacher_action_id = info.get("teacher_action_id")
+        if access != "fair":
+            visits, teacher_action_id = {}, None
+        elif visits:
+            teacher_action_id = None
         self._positions.append(_Position(
             observation=create_observation(state, seat),
             action_id=canonical_action_id(action),
             legal_mask=sorted({canonical_action_id(legal) for legal in get_legal_actions(state)}),
             visits=dict(visits),
-            teacher_action_id=info.get("teacher_action_id"),
+            teacher_action_id=teacher_action_id,
+            teacher_observation=access,
             budget=dict(budget),
         ))
 
@@ -78,7 +105,7 @@ class TrainingRecorder:
         """Finalize targets from the runner result. Failed games are rejected."""
         if result.failure is not None:
             raise ValueError(f"cannot collect a failed game: {result.failure.kind}")
-        if result.seed != self.game["seed_pair"]["runner_seed"] or len(self._positions) != len(result.decisions):
+        if result.seed != self.game["seeds"]["runner_seed"] or len(self._positions) != len(result.decisions):
             raise ValueError("runner result does not match the recorded game")
         winner, truncated = result.winner, result.truncated
         if winner is None and not truncated:
@@ -119,6 +146,7 @@ class TrainingRecorder:
                 "teacher_action_id": position.teacher_action_id,
                 "provenance": {
                     "teacher_type": teacher,
+                    "teacher_observation": position.teacher_observation,
                     "agent_spec": identity["spec"],
                     "agent_digest": identity["model_digest"],
                     "budget": cast(TeacherBudget, limits),
