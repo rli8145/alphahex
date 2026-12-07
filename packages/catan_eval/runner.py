@@ -29,6 +29,9 @@ class Decision:
     latency_s: float
     deadline_fallback: bool = False
     telemetry_error: str | None = None
+    # A late action the agent reported as a proven immediate win: kept, latency records
+    # the overshoot (search lane T2.9 guarantee).
+    late_proven_win: bool = False
 
 
 @dataclass(frozen=True)
@@ -70,6 +73,18 @@ class GameResult:
 
 
 ActionObserver = Callable[[GameState, Action, dict | None], None]
+
+
+def _reports_proven_win(bot) -> bool:
+    """Whether the agent marked its last action as a proven immediate win."""
+    read_info = getattr(bot, "last_decision_info", None)
+    if read_info is None:
+        return False
+    try:
+        info = read_info()
+    except Exception:
+        return False
+    return isinstance(info, dict) and info.get("proven_win") is True
 
 
 def play_game(
@@ -197,7 +212,12 @@ def play_game(
             failure = GameFailure("illegal_action", seat, phase, f"agent returned {action!r}")
             break
         expired = deadline is not None and ended >= deadline
-        decisions.append(Decision(seat, phase, ended - started, deadline_fallback=expired))
+        late_proven_win = expired and _reports_proven_win(bot)
+        if late_proven_win:
+            expired = False
+        decisions.append(
+            Decision(seat, phase, ended - started, deadline_fallback=expired, late_proven_win=late_proven_win)
+        )
         if expired:
             action = legal[0]
 

@@ -310,7 +310,11 @@ class _RegisteredAgent:
             return None
         read_info = getattr(self._search_bot, "last_decision_info", None)
         info = dict(read_info() or {}) if read_info is not None else {}
-        if self._search_bot.last_policy_distribution is not None:
+        if "policy_distribution" in info:
+            # One snapshot from the bot: timing and policy of the same decision.
+            if info["policy_distribution"] is None:
+                del info["policy_distribution"]
+        elif self._search_bot.last_policy_distribution is not None:
             info["policy_distribution"] = dict(self._search_bot.last_policy_distribution)
         return info or None
 
