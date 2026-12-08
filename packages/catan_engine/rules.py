@@ -341,13 +341,16 @@ def _setup_road_actions(state: GameState) -> list[Action]:
 def _is_legal_discard(state: GameState, action: Action) -> bool:
     if action.type != ActionType.DISCARD or not state.pending_discards or action.player_id != min(state.pending_discards):
         return False
-    resources = action.payload.get("resources")
-    if len(action.payload) != 1 or not isinstance(resources, dict):
+    payload = action.payload
+    if not isinstance(payload, dict) or len(payload) != 1:
+        return False
+    resources = payload.get("resources")
+    if not isinstance(resources, dict):
         return False
     player = state.players[action.player_id]
     for name, count in resources.items():
         resource = _DISCARD_RESOURCES.get(name)
-        if resource is None or count not in range(1, player.resources[resource] + 1):
+        if resource is None or type(count) is not int or not 1 <= count <= player.resources[resource]:
             return False
     return sum(resources.values()) == player.total_resources() // 2
 

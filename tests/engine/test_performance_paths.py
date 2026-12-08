@@ -408,6 +408,9 @@ def test_large_discard_has_bounded_iteration_and_direct_checked_apply(monkeypatc
 
     resources = prefix[0].payload["resources"]
     for payload in (
+        None,
+        [("resources", resources)],
+        {"resources": {name: float(count) for name, count in resources.items()}},
         {"resources": {}},
         {"resources": {"ORE": 47}},
         {"resources": {**resources, "INVALID": 1}},
@@ -417,4 +420,6 @@ def test_large_discard_has_bounded_iteration_and_direct_checked_apply(monkeypatc
     ):
         action = Action(ActionType.DISCARD, 0, payload)
         assert not rules.is_legal_action(state, action)
+        with pytest.raises(IllegalActionError):
+            rules.apply_action(state, action)
     assert not rules.is_legal_action(state, replace(prefix[0], player_id=1))
