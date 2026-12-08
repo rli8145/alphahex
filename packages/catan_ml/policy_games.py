@@ -19,7 +19,7 @@ from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
 from catan_engine.actions import Action
-from catan_engine.observation import Observation
+from catan_engine.observation import Observation, observation_from_dict
 from catan_eval.agents import AGENT_REGISTRY_VERSION, AgentIdentity, create_agent
 from catan_eval.arena import SUITES
 from catan_eval.runner import play_game
@@ -41,6 +41,23 @@ FIRST_UNUSED_HELDOUT_SEED = 20_064
 PILOT_LAST_HELDOUT_SEED = 20_127
 SMOKE_HELDOUT_SEEDS = (20_498, 20_499)
 GENERATION_FILE = "generation.json"
+
+
+def _seat_observation(observation: dict, legal_actions: list[Action]) -> Observation:
+    """Only the contract's fields, validated, for the seat that is choosing.
+
+    Greedy skips its own check on forced moves, so a row could otherwise be
+    labelled fair without any observation having been seen.
+    """
+    public = {key: value for key, value in observation.items() if key in Observation.__required_keys__}
+    try:
+        seat_observation = observation_from_dict(public)
+    except ValueError as exc:
+        raise ValueError(f"the teacher needs the acting seat's observation: {exc}") from exc
+    seat = seat_observation["player_id"]
+    if seat != seat_observation["current_player"] or any(action.player_id != seat for action in legal_actions):
+        raise ValueError("the teacher needs the acting seat's observation, not another seat's")
+    return seat_observation
 
 
 class FairGreedyTeacher:
@@ -74,9 +91,7 @@ class FairGreedyTeacher:
         self, observation: dict, legal_actions: list[Action], rng: random.Random, *, deadline: float | None = None,
     ) -> Action:
         self._info = None
-        # Only the observation contract's fields reach greedy, never a private extra.
-        public = {key: value for key, value in observation.items() if key in Observation.__required_keys__}
-        action = self._greedy.choose_action(public, legal_actions, rng)
+        action = self._greedy.choose_action(_seat_observation(observation, legal_actions), legal_actions, rng)
         self._info = {"teacher_observation": "fair", "teacher_action_id": canonical_action_id(action)}
         return action
 

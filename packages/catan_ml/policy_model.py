@@ -85,6 +85,28 @@ def candidate_logits(scores: Tensor, candidates: np.ndarray) -> Tensor:
     return torch.where(index >= 0, scores[index.clamp(min=0)], 0.0).sum(dim=1)
 
 
+def centre_discard_scores(scores: Tensor, options: Sequence[Sequence[int]], size: int) -> Tensor:
+    """Subtract from each resource's scores the largest one a complete bundle can use.
+
+    A bundle takes one component per resource, so this shifts every bundle's
+    score by the same amount and leaves its probability unchanged. Without it a
+    large common offset swallows the normalizer and the differences between
+    bundles. Compute the normalizer and any bundle's score from the same result.
+    The shift is detached: its gradient contributions cancel.
+    """
+    capacity = sum(len(row) - 1 for row in options)
+    centred = scores.clone()
+    for row in options:
+        index = torch.tensor(row)
+        # Counts below this leave more cards than the other resources hold.
+        fewest = max(0, size - (capacity - (len(row) - 1)))
+        usable = scores[index[fewest: size + 1]]
+        if not len(usable):
+            raise ValueError("no legal discard bundle")
+        centred[index] = scores[index] - usable.max().detach()
+    return centred
+
+
 def discard_log_partition(scores: Tensor, options: Sequence[Sequence[int]], size: int) -> Tensor:
     """log of the sum of exp(bundle score) over all bundles, one resource at a time.
 
@@ -172,7 +194,9 @@ def scorer_losses(model: PolicyNetwork, samples: Sequence[PolicySample]) -> Tens
     for row, sample in enumerate(samples):
         if sample.discard is None:
             continue
-        local = scores[offsets[row]: offsets[row + 1]]
+        local = centre_discard_scores(
+            scores[offsets[row]: offsets[row + 1]], sample.discard.options, sample.discard.size,
+        )
         expected = sum(
             probability * bundle_score(local, sample.discard.options, counts)
             for counts, probability in sample.bundles
@@ -324,7 +348,7 @@ def action_probabilities(
         }
     context = torch.tensor(context_features(observation), dtype=torch.float32)
     if discard is not None:
-        scores = _score(model, context, discard.components)
+        scores = centre_discard_scores(_score(model, context, discard.components), discard.options, discard.size)
         logits = torch.stack([bundle_score(scores, discard.options, discard.counts(action)) for action in actions])
     else:
         encoding = encode_actions(observation, actions)
@@ -342,7 +366,9 @@ def _legal_actions(
         raise ValueError("legal_ids repeats an action")
     actions = [decode_action_id(action_id) for action_id in legal_ids]
     for action_id, action in zip(legal_ids, actions, strict=True):
-        if action.player_id != observation["player_id"] or canonical_action_id(action) != action_id:
+        # True equals 1, so check the type as the engine does.
+        seat_matches = type(action.player_id) is int and action.player_id == observation["player_id"]
+        if not seat_matches or canonical_action_id(action) != action_id:
             raise ValueError("legal_ids must hold canonical IDs of the observing seat")
         if discard is not None:
             allowed = discard.counts_for_id(action_id) is not None
@@ -358,6 +384,11 @@ def _score(model: PolicyNetwork, context: Tensor, components: Sequence[Sequence[
     return model(torch.cat((context.expand(len(block), -1), block), dim=1)).squeeze(-1)
 
 
+def _discard_scores(model: PolicyNetwork, observation: Observation, encoding: DiscardEncoding) -> Tensor:
+    context = torch.tensor(context_features(observation), dtype=torch.float32)
+    return centre_discard_scores(_score(model, context, encoding.components), encoding.options, encoding.size)
+
+
 @torch.inference_mode()
 def discard_log_probability(model: PolicyNetwork, observation: Observation, action: Action) -> float:
     """The scorer's log-probability of one bundle, -inf if illegal, without listing bundles."""
@@ -365,7 +396,7 @@ def discard_log_probability(model: PolicyNetwork, observation: Observation, acti
     counts = encoding.counts(action)
     if counts is None:
         return float("-inf")
-    scores = _score(model, torch.tensor(context_features(observation), dtype=torch.float32), encoding.components)
+    scores = _discard_scores(model, observation, encoding)
     partition = discard_log_partition(scores, encoding.options, encoding.size)
     return (bundle_score(scores, encoding.options, counts) - partition).item()
 
@@ -374,6 +405,6 @@ def discard_log_probability(model: PolicyNetwork, observation: Observation, acti
 def best_discard(model: PolicyNetwork, observation: Observation) -> Action:
     """The scorer's most probable bundle, without listing bundles."""
     encoding = encode_discard(observation)
-    scores = _score(model, torch.tensor(context_features(observation), dtype=torch.float32), encoding.components)
+    scores = _discard_scores(model, observation, encoding)
     _, _, counts = discard_best(scores.tolist(), encoding.options, encoding.size)
     return encoding.action(counts)

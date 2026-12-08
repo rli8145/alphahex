@@ -25,6 +25,7 @@ from .policy_model import (
     PolicyNetwork,
     bundle_score,
     candidate_logits,
+    centre_discard_scores,
     component_scores,
     discard_best,
     discard_log_partition,
@@ -85,8 +86,8 @@ def scorer_rows(model: PolicyNetwork, samples: Sequence[PolicySample], batch_siz
                 ))
                 continue
             options, size = sample.discard.options, sample.discard.size
-            partition = discard_log_partition(local.double(), options, size).item()
-            values = local.double()
+            values = centre_discard_scores(local.double(), options, size)
+            partition = discard_log_partition(values, options, size).item()
             best, ties, _ = discard_best(values.tolist(), options, size, tolerance=_TIE)
             target_best = max(probability for _, probability in sample.bundles)
             cross_entropy, hits = 0.0, 0

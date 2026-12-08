@@ -355,7 +355,7 @@ def encode_actions(observation: Observation, actions: Sequence[Action]) -> Encod
 
     candidates = []
     for position, action in enumerate(actions):
-        if action.player_id != view.seat:
+        if type(action.player_id) is not int or action.player_id != view.seat:
             raise ValueError("actions must belong to the observing seat")
         kind, payload = action.action_type.name, action.payload
         if kind == "DISCARD":
@@ -407,7 +407,10 @@ class DiscardEncoding:
 
     def counts(self, action: Action) -> tuple[int, ...] | None:
         """The bundle's count per resource, or None if it is not legal."""
-        if action.action_type != ActionType.DISCARD or action.player_id != self.seat:
+        if action.action_type != ActionType.DISCARD:
+            return None
+        # True equals 1, so check the type as the engine does.
+        if type(action.player_id) is not int or action.player_id != self.seat:
             return None
         resources = action.payload.get("resources")
         if set(action.payload) != {"resources"} or not isinstance(resources, dict):

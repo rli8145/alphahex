@@ -1,8 +1,8 @@
 """Turn T4.1 rows into inputs and targets for both policy models.
 
 Every sample keeps the row's legal set as its softmax domain. A discard row's
-mask must list each of the observation's bundles exactly once, by canonical ID.
-The target is the
+mask must list each of the observation's bundles exactly once, by canonical ID,
+including rows that are then skipped. The target is the
 normalized root visit counts, or one-hot on the teacher action for imitation
 rows. Rows without a policy target and forced rows (one legal action) are
 skipped.
@@ -104,13 +104,31 @@ def target_distribution(record: TrainingRecord) -> dict[ActionId, float]:
     return {}
 
 
+def _check_discard_mask(encoding: DiscardEncoding, legal: list[ActionId]) -> None:
+    """Require the mask to be the observation's legal set, without featurizing bundles.
+
+    Distinct legal bundles, as many as exist, are exactly the legal set.
+    """
+    if len(set(legal)) != len(legal):
+        raise ValueError("discard legal_mask repeats an action")
+    if any(encoding.counts_for_id(action_id) is None for action_id in legal):
+        raise ValueError("discard legal_mask lists an action the observation does not allow")
+    if len(legal) != encoding.bundle_count():
+        raise ValueError("discard legal_mask does not list every bundle of the observation")
+
+
 def policy_sample(record: TrainingRecord) -> PolicySample | None:
     """Encode one row, or return None for a forced or target-less decision."""
     legal = record["legal_mask"]
     targets = target_distribution(record)
+    observation = record["observation"]
+    encoding = None
+    # Before skipping anything: a truncated discard mask can look like a forced move.
+    if observation["phase"] == "DISCARD":
+        encoding = encode_discard(observation)
+        _check_discard_mask(encoding, legal)
     if len(legal) < 2 or not targets:
         return None
-    observation = record["observation"]
     top = decode_action_id(max(targets, key=targets.__getitem__))
     shared = {
         "game_id": record["game"]["game_id"],
@@ -121,18 +139,8 @@ def policy_sample(record: TrainingRecord) -> PolicySample | None:
         "context": np.asarray(context_features(observation), dtype=np.float32),
         "flat": np.asarray(flat_features(observation), dtype=np.float32),
     }
-    if observation["phase"] == "DISCARD":
-        # The legal list is checked ID by ID but never expanded into features.
-        # Distinct legal bundles, as many as exist, are exactly the legal set.
-        encoding = encode_discard(observation)
-        listed = set(legal)
-        if len(listed) != len(legal):
-            raise ValueError("discard legal_mask repeats an action")
-        if any(encoding.counts_for_id(action_id) is None for action_id in legal):
-            raise ValueError("discard legal_mask lists an action the observation does not allow")
-        if len(legal) != encoding.bundle_count():
-            raise ValueError("discard legal_mask does not list every bundle of the observation")
-        if not set(targets) <= listed:
+    if encoding is not None:
+        if not set(targets) <= set(legal):
             raise ValueError("discard target is not in legal_mask")
         return PolicySample(
             **shared, components=np.asarray(encoding.components, dtype=np.float32), discard=encoding,

@@ -12,18 +12,22 @@ from policy_encoding_golden import GOLDEN_PATH
 from catan_bots.value_network import ACTION_LABEL_VERSION, POLICY_NAMES, load_value_checkpoint
 from catan_engine.actions import Action, ActionType, Phase
 from catan_engine.observation import create_observation
+from catan_engine.resources import Resource
 from catan_engine.rules import get_legal_actions
 from catan_engine.state import GameState
 from catan_ml.action_features import decode_action_id
 from catan_ml.checkpoint import CheckpointError
+from catan_ml.policy_metrics import scorer_rows
 from catan_ml.policy_model import (
     PolicyNetwork,
     action_probabilities,
     best_discard,
+    bundle_score,
     candidate_logits,
     discard_best,
     discard_log_partition,
     discard_log_probability,
+    centre_discard_scores,
     fit_policy,
     flat_losses,
     load_policy_model,
@@ -186,6 +190,78 @@ def test_discard_probabilities_agree_with_the_listed_legal_set(positions):
     assert discard_log_probability(model, observation, too_many) == float("-inf")
 
 
+def _forty_bundle_position(positions):
+    state = positions[Phase.DISCARD, 0].clone()
+    state.players[0].resources = dict(zip(Resource, (0, 2, 3, 3, 4), strict=True))
+    legal = [canonical_action_id(action) for action in get_legal_actions(state)]
+    return state, legal
+
+
+def test_a_huge_common_logit_offset_keeps_every_bundles_probability(positions):
+    state, legal = _forty_bundle_position(positions)
+    assert len(legal) == 40
+    observation = create_observation(state, 0)
+    model = PolicyNetwork("scorer", 8).eval()
+    with torch.no_grad():
+        for parameter in model.parameters():
+            parameter.zero_()
+        model.output.bias.fill_(1e9)
+
+    listed = action_probabilities(model, observation, legal)
+    assert list(listed.values()) == pytest.approx([1 / 40] * 40)
+    for action_id in legal:
+        assert discard_log_probability(model, observation, decode_action_id(action_id)) == pytest.approx(-math.log(40))
+    record = dict(_record(state, {0: 1}), observation=observation, legal_mask=sorted(legal))
+    record["visit_counts"] = {record["legal_mask"][0]: 1}
+    sample = policy_sample(record)
+    with torch.no_grad():
+        assert scorer_losses(model, [sample]).item() == pytest.approx(math.log(40))
+    top1, cross_entropy, _, _ = scorer_rows(model, [sample])[0]
+    assert (top1, cross_entropy) == pytest.approx((1 / 40, math.log(40)))
+    assert canonical_action_id(best_discard(model, observation)) in legal
+
+
+def test_centring_uses_only_counts_that_complete_a_bundle():
+    # Five cards from ten lumber and one brick: lumber counts 0-3 can't complete
+    # a bundle, so their huge scores must not set lumber's offset.
+    options = ((0, 1, 2, 3, 4, 5), (6, 7))
+    scores = torch.tensor([1e9, 1e9, 1e9, 1e9, 0.25, 1.0, 0.0, 0.5])
+    centred = centre_discard_scores(scores, options, 5)
+    assert centred[4:6].tolist() == [-0.75, 0.0] and centred[6:].tolist() == [-0.5, 0.0]
+    partition = discard_log_partition(centred, options, 5)
+    # The bundles are (5, 0) and (4, 1).
+    assert partition.item() == pytest.approx(math.log(math.exp(-0.5) + math.exp(-0.75)))
+
+
+def test_per_resource_offsets_do_not_change_a_bundles_probability():
+    options = ((0, 1, 2), (3, 4), (5, 6, 7))
+    base = torch.tensor([0.0, 0.5, -0.25, 1.0, 0.0, 0.25, 0.75, -1.0])
+    shifted = base + torch.tensor([2.0**24] * 3 + [-(2.0**22)] * 2 + [0.0] * 3)
+    # float32 keeps the shifted values to the nearest two or half, so compare
+    # with the same rounding applied before the shift.
+    rounded = torch.cat([shifted[:3] - 2.0**24, shifted[3:5] + 2.0**22, shifted[5:]])
+    for scores, expected in ((base, base), (shifted, rounded)):
+        centred = centre_discard_scores(scores, options, 3)
+        probability = bundle_score(centred, options, (1, 0, 2)) - discard_log_partition(centred, options, 3)
+        reference = bundle_score(expected, options, (1, 0, 2)) - discard_log_partition(expected, options, 3)
+        assert probability.item() == pytest.approx(reference.item(), abs=1e-6)
+
+
+@pytest.mark.parametrize("kind", ["scorer", "flat"])
+def test_a_bool_seat_gets_no_probability(positions, kind):
+    state = positions[Phase.MAIN, 1]
+    observation = create_observation(state, 1)
+    legal = [canonical_action_id(action) for action in get_legal_actions(state)]
+    forged = legal[0].replace(',1,', ',true,', 1)
+    assert forged != legal[0]
+    with pytest.raises(ValueError, match="observing seat"):
+        action_probabilities(PolicyNetwork(kind, 8).eval(), observation, [forged, *legal[1:]])
+    discard = create_observation(positions[Phase.DISCARD, 1], 1)
+    bundle = decode_action_id(canonical_action_id(get_legal_actions(positions[Phase.DISCARD, 1])[0]))
+    forged_bundle = Action(ActionType.DISCARD, True, bundle.payload)
+    assert discard_log_probability(PolicyNetwork("scorer", 8).eval(), discard, forged_bundle) == float("-inf")
+
+
 @pytest.mark.parametrize("kind", ["scorer", "flat"])
 def test_inference_rejects_discards_the_observation_does_not_allow(positions, kind):
     torch.manual_seed(2)
@@ -205,6 +281,20 @@ def test_inference_rejects_discards_the_observation_does_not_allow(positions, ki
             action_probabilities(model, observation, [*legal, canonical_action_id(action)])
     with pytest.raises(ValueError, match="repeats"):
         action_probabilities(model, observation, [legal[0], legal[0]])
+
+
+@pytest.mark.parametrize("targets", [{0: 1}, {}], ids=["teacher-only", "target-less"])
+def test_a_truncated_discard_mask_is_not_mistaken_for_a_forced_move(positions, targets):
+    state, legal = _forty_bundle_position(positions)
+    row = _record(state, targets)
+    assert len(row["legal_mask"]) == 40
+    kept = list(row["visit_counts"]) or [row["legal_mask"][0]]
+    with pytest.raises(ValueError, match="does not list every bundle"):
+        policy_sample(dict(row, legal_mask=kept))
+    # A hand of one resource really does have a single bundle.
+    state.players[0].resources = dict.fromkeys(Resource, 0) | {Resource.ORE: 12}
+    forced = _record(state, targets and {0: 1})
+    assert len(forced["legal_mask"]) == 1 and policy_sample(forced) is None
 
 
 @pytest.mark.parametrize("fault", ["over limit", "wrong seat", "extra field", "duplicate", "missing", "target"])

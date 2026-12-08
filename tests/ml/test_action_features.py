@@ -171,8 +171,10 @@ def test_discard_factorization_matches_the_engine_legal_set(golden):
         Action(ActionType.DISCARD, 1, {"resources": [["LUMBER", 4], ["BRICK", 2]]}),
         Action(ActionType.DISCARD, 1, {}),
         Action(ActionType.END_TURN, 1, {}),
+        Action(ActionType.DISCARD, True, {"resources": {"LUMBER": 4, "BRICK": 2}}),
     ],
-    ids=["wrong-seat", "extra-field", "zero-count", "bool-count", "list-shape", "no-payload", "other-type"],
+    ids=["wrong-seat", "extra-field", "zero-count", "bool-count", "list-shape", "no-payload", "other-type",
+         "bool-seat"],
 )
 def test_only_the_engine_shape_of_a_bundle_is_legal(golden, action):
     state, _ = _case(golden, 1, Phase.DISCARD)
@@ -180,6 +182,13 @@ def test_only_the_engine_shape_of_a_bundle_is_legal(golden, action):
     legal = Action(ActionType.DISCARD, 1, {"resources": {"LUMBER": 4, "BRICK": 2}})
     assert encoding.counts(legal) == (4, 2, 0, 0, 0)
     assert encoding.counts(action) is None
+
+
+def test_a_bool_seat_is_not_the_observing_seat(golden):
+    state, ids = _case(golden, 1, Phase.MAIN)
+    action = decode_action_id(ids[0])
+    with pytest.raises(ValueError, match="observing seat"):
+        encode_actions(create_observation(state, 1), [Action(action.action_type, True, action.payload)])
 
 
 def test_noncanonical_bundle_ids_are_not_legal(golden):

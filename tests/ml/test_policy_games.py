@@ -94,12 +94,26 @@ def test_only_observation_fields_and_the_teachers_own_rng_reach_greedy():
     assert seen == observation and seen_rng is rng
 
 
-def test_a_state_only_input_is_refused():
+@pytest.mark.parametrize("forced", [False, True], ids=["choice", "forced-move"])
+def test_a_state_only_input_is_refused_and_never_labelled_fair(forced):
     state = initialize_game(seed=3)
-    with pytest.raises(ValueError, match="seat observation"):
-        FairGreedyTeacher().choose_action(
-            {"_state": state, "player_id": state.current_player}, get_legal_actions(state), random.Random(0),
-        )
+    legal = get_legal_actions(state)
+    legal = legal[:1] if forced else legal
+    teacher = FairGreedyTeacher()
+    with pytest.raises(ValueError, match="needs the acting seat's observation"):
+        teacher.choose_action({"_state": state, "player_id": state.current_player}, legal, random.Random(0))
+    assert teacher.last_decision_info() is None
+
+
+@pytest.mark.parametrize("forced", [False, True], ids=["choice", "forced-move"])
+def test_the_other_seats_observation_is_refused(forced):
+    state = initialize_game(seed=3)
+    legal = get_legal_actions(state)
+    legal = legal[:1] if forced else legal
+    teacher = FairGreedyTeacher()
+    with pytest.raises(ValueError, match="another seat"):
+        teacher.choose_action(create_observation(state, 1 - state.current_player), legal, random.Random(0))
+    assert teacher.last_decision_info() is None
 
 
 def test_teacher_identity_names_its_version_and_follows_the_registry():
