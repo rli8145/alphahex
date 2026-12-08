@@ -32,10 +32,12 @@ class Decision:
 
 @dataclass(frozen=True)
 class GameFailure:
-    kind: Literal["agent_crash", "illegal_action", "empty_legal_set", "transition_error"]
+    kind: Literal["agent_crash", "illegal_action", "empty_legal_set", "transition_error", "recorder_error"]
     seat: int
     phase: Phase
     message: str
+    ply: int | None = None
+    exception_type: str | None = None
 
 
 @dataclass(frozen=True)
@@ -79,9 +81,10 @@ def play_game(
 ) -> GameResult:
     """Play a match. deadline_s is a per-decision budget in seconds.
 
-    Stop at the first failure and preserve the last valid engine state. A
+    Stop at the first failure and preserve the last committed engine state. A
     cap is a draw. on_action receives the read-only pre-move state, accepted
     action and optional agent telemetry after each successful transition.
+    Recording failures include the phase and one-based ply of the attempted move.
 
     initialize_game currently takes one seed for the board, shuffled deck and
     default starting seat. All three use the derived board seed unless the
@@ -198,13 +201,20 @@ def play_game(
             failure = GameFailure("transition_error", seat, phase, f"{type(exc).__name__}: {exc}")
             break
         if recorder is not None:
-            recorder.record(successor, telemetry={
-                "version": RUNNER_TELEMETRY_VERSION,
-                "phase": phase.name,
-                "latency_ms": decisions[-1].latency_s * 1000.0,
-                "fallback": expired,
-                "agent": info,
-            })
+            try:
+                recorder.record(successor, telemetry={
+                    "version": RUNNER_TELEMETRY_VERSION,
+                    "phase": phase.name,
+                    "latency_ms": decisions[-1].latency_s * 1000.0,
+                    "fallback": expired,
+                    "agent": info,
+                })
+            except Exception as exc:
+                failure = GameFailure(
+                    "recorder_error", seat, phase, str(exc),
+                    ply=action_count + 1, exception_type=type(exc).__name__,
+                )
+                break
         if on_action is not None:
             on_action(state, action, None if expired else info)
         state = successor
@@ -226,10 +236,14 @@ _REPLAY_FAILURE_KINDS = {
     "illegal_action": FailureKind.ILLEGAL_MOVE,
     "empty_legal_set": FailureKind.EMPTY_LEGAL,
     "transition_error": FailureKind.CRASH,
+    "recorder_error": FailureKind.CRASH,
 }
 
 
 def _replay_failure(failure: GameFailure) -> ReplayFailure:
     """Map a runner failure onto the replay contract's failure record."""
     kind = _REPLAY_FAILURE_KINDS.get(failure.kind, FailureKind.CRASH)
-    return ReplayFailure(failure.seat, kind, f"{failure.kind}: {failure.message}")
+    detail = f"{failure.kind}: {failure.message}"
+    if failure.kind == "recorder_error":
+        detail = f"{failure.kind} at {failure.phase.name} ply {failure.ply}: {failure.exception_type}: {failure.message}"
+    return ReplayFailure(failure.seat, kind, detail)

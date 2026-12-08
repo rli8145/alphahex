@@ -91,6 +91,29 @@ def test_runner_stops_and_records_failures(monkeypatch, kind):
     assert not game.state.action_log and not game.replay.events
 
 
+def test_runner_reports_recorder_failure_with_reconstructable_prefix(monkeypatch):
+    record = runner.ReplayRecorder.record
+
+    def fail_replay(self, state, *, telemetry):
+        if len(state.action_log) == 2:
+            raise RuntimeError("broken recorder")
+        record(self, state, telemetry=telemetry)
+
+    monkeypatch.setattr(runner.ReplayRecorder, "record", fail_replay)
+    game = runner.play_game((FixedAgent(), FixedAgent()), seed=0, record_replay=True)
+
+    assert game.stop_reason == StopReason.ERROR
+    assert game.errors("recorder_error") == 1
+    assert game.failure == runner.GameFailure(
+        "recorder_error", game.state.current_player, game.state.phase,
+        "broken recorder", ply=2, exception_type="RuntimeError",
+    )
+    replay = decode_replay(encode_replay(game.replay))
+    assert len(replay.events) == 1
+    assert replay.result.failure.detail.endswith("ply 2: RuntimeError: broken recorder")
+    assert list(reconstruct(replay))[-1].to_dict() == game.state.to_dict()
+
+
 def test_runner_replay_reconstructs_with_telemetry():
     seed = 1
     game = runner.play_game((FixedAgent(), FixedAgent()), seed=seed, max_turns=4, record_replay=True)

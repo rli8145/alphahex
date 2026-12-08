@@ -67,7 +67,7 @@ def _trace_digest(replay_path: Path) -> str:
 
 def _load_run(run_dir: Path) -> tuple[dict, list[dict]]:
     summary = json.loads((run_dir / "summary.json").read_text(encoding="utf-8"))
-    if summary["report_version"] != ARENA_REPORT_VERSION:
+    if summary["report_version"] not in (2, ARENA_REPORT_VERSION):
         raise ValueError(f"unsupported arena report version in {run_dir}")
     with (run_dir / "games.jsonl").open(encoding="utf-8") as stream:
         games = [json.loads(line) for line in stream if line.strip()]
@@ -138,7 +138,7 @@ def _agent_stats(runs: list[tuple[dict, list[dict]]]) -> dict:
                 first_seat = game["starting_seat"]
                 counts[specs[first_seat]]["finished_games_started"] += 1
                 counts[specs[first_seat]]["wins_when_starting"] += game["winner"] == first_seat
-            if (failure := game["failure"]) is not None:
+            if (failure := game["failure"]) is not None and failure["kind"] != "recorder_error":
                 failures[specs[failure["seat"]]][failure["kind"]] += 1
             for decision in game["decisions"]:
                 spec = specs[decision["seat"]]

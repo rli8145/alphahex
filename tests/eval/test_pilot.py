@@ -46,10 +46,10 @@ def _game(seed, a_seat, winner=None, *, failure=None):
     }
 
 
-def _write_run(directory: Path, agents, pairs, *, suite="dev"):
+def _write_run(directory: Path, agents, pairs, *, suite="dev", report_version=ARENA_REPORT_VERSION):
     directory.mkdir()
     metadata = {
-        "report_version": ARENA_REPORT_VERSION,
+        "report_version": report_version,
         "run_dir": directory.name,
         "suite": suite,
         "suite_version": 2,
@@ -84,7 +84,7 @@ def test_summary_scores_caps_as_draws_and_excludes_failed_pairs(tmp_path):
     ])
     follow_up = _write_run(tmp_path / "follow_up", ["legacy", "greedy"], [
         (_game(4, 0, 0), _game(4, 1, 0)),
-    ], suite="heldout")
+    ], suite="heldout", report_version=2)
 
     report = build_summary([primary], [follow_up])
     row = report["pass1"]["matchups"][0]

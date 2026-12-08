@@ -19,7 +19,7 @@ from catan_engine.state import GameConfig
 from catan_eval.agents import AgentIdentity, create_agent
 from catan_eval.runner import play_game
 
-ARENA_REPORT_VERSION = 2
+ARENA_REPORT_VERSION = 3
 SUITE_VERSION = 2
 SUITES = {
     "dev": tuple(range(10_000, 10_500)),
@@ -54,11 +54,12 @@ def _play_pair(
         path = Path("replays") / f"{seed}-a{a_seat}.json"
         save_replay(replay, str(directory / path))
         failure = None
-        if result.failure is not None:
+        if (error := result.failure) is not None:
+            role = "a" if error.seat == a_seat else "b"
             failure = {
-                **asdict(result.failure),
-                "phase": result.failure.phase.name,
-                "agent": "a" if result.failure.seat == a_seat else "b",
+                **asdict(error),
+                "phase": error.phase.name,
+                "agent": None if error.kind == "recorder_error" else role,
             }
         games.append({
             "report_version": ARENA_REPORT_VERSION,
@@ -139,10 +140,11 @@ def _summarize(pairs: list[tuple[dict, dict]]) -> dict:
         a_seat = game["a_seat"]
         if game["failure"] is not None:
             failure = game["failure"]
-            role = "a" if failure["seat"] == a_seat else "b"
             errors[failure["kind"]] += 1
-            errors_by_agent[role][failure["kind"]] += 1
-            scores[float(role == "b")] += 1
+            if failure["kind"] != "recorder_error":
+                role = "a" if failure["seat"] == a_seat else "b"
+                errors_by_agent[role][failure["kind"]] += 1
+                scores[float(role == "b")] += 1
         else:
             scores[_game_score(game)] += 1
             margins.append(game["final_vp"][a_seat] - game["final_vp"][1 - a_seat])
@@ -211,10 +213,12 @@ def _report(summary: dict) -> str:
         f"| Finished / truncated / failed | {summary['finished_games']} / {summary['truncated_games']} / {failures} |",
         f"| Mean A VP margin | {summary['mean_vp_margin']} |",
         "",
-        "Caps count as draws. Game-level scoring charges each failure as a loss to the failing agent. "
+        "Caps count as draws. Agent failures count as losses. Recorder failures are excluded from scoring. "
         f"Paired estimates use complete pairs, with at least {MIN_BOOTSTRAP_PAIRS} required for a confidence interval.",
         "",
     ])
+    if recorder_errors := summary["errors"].get("recorder_error"):
+        lines.extend([f"Recorder failures ({recorder_errors}).", ""])
     if summary["errors"]:
         for role, counts in summary["errors_by_agent"].items():
             if counts:

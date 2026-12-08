@@ -8,7 +8,7 @@ from catan_engine.chance import CHANCE_VERSION, RollContext, SeededChance
 from catan_engine.observation import OBSERVATION_VERSION
 from catan_engine.replay import REPLAY_VERSION, decode_replay, reconstruct
 from catan_engine.state import RULES_VERSION, GameConfig
-from catan_eval import arena
+from catan_eval import arena, runner
 
 
 def _games(directory):
@@ -115,6 +115,34 @@ def test_arena_failure_is_attributed_to_the_same_agent_in_both_seats(tmp_path, m
     report = (output / "report.md").read_text(encoding="utf-8")
     assert "score not valid for gating: 2 failures" in report
     assert report.index("Paired A score") < report.index("Game-level A score")
+
+
+def test_arena_continues_after_recorder_failure(tmp_path, monkeypatch):
+    record = runner.ReplayRecorder.record
+    failed = False
+
+    def fail_once(self, state, *, telemetry):
+        nonlocal failed
+        if not failed:
+            failed = True
+            raise ValueError("invalid recording")
+        record(self, state, telemetry=telemetry)
+
+    monkeypatch.setattr(runner.ReplayRecorder, "record", fail_once)
+    output = tmp_path / "recorder-failure"
+    summary = arena.run_arena("random", "greedy", pairs=2, max_actions=1, output_dir=output)
+    games = _games(output)
+    assert len(games) == summary["games"] == 4
+    assert games[0]["failure"] == {
+        "kind": "recorder_error", "seat": games[0]["starting_seat"], "phase": "SETUP_SETTLEMENT",
+        "message": "invalid recording", "ply": 1, "exception_type": "ValueError", "agent": None,
+    }
+    assert all(game["failure"] is None for game in games[1:])
+    assert summary["errors"] == {"recorder_error": 1}
+    assert summary["errors_by_agent"] == {"a": {}, "b": {}}
+    assert summary["scored_games"] == summary["draws"] == 3
+    assert summary["paired"]["complete_pairs"] == summary["paired"]["excluded_pairs"] == 1
+    assert "Recorder failures (1)." in (output / "report.md").read_text(encoding="utf-8")
 
 
 def test_balanced_dice_couple_the_variate_within_a_mirrored_pair(tmp_path):
