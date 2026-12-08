@@ -169,7 +169,7 @@ def render_report(summary: dict, *, summary_name: str = "T4.4-action-scorer.summ
         ],
     )
     gaps = "; ".join(
-        f"{_NAMES[key].lower()} {_loss(metrics['train'][key]['cross_entropy'], False)} → "
+        f"{_PHRASES[key]} {_loss(metrics['train'][key]['cross_entropy'], False)} → "
         f"{_loss(held[key]['cross_entropy'], False)}"
         for key in ("scorer", "flat")
     )
@@ -193,6 +193,21 @@ def render_report(summary: dict, *, summary_name: str = "T4.4-action-scorer.summ
         ],
         align="lrrrl",
     )
+    refits = summary["flat_sensitivity"]
+    sensitivity = _table(
+        ("Learning rate", "Weight decay", "Best epoch / run", "Validation top-1", "Validation label CE"),
+        [
+            (
+                f"{entry['learning_rate']}", f"{entry['weight_decay']}",
+                f"{entry['best_epoch']} / {entry['epochs_run']}", _percent(entry["validation_top1"]),
+                f"{entry['validation_label_cross_entropy']:.3f}",
+            )
+            for entry in refits
+        ],
+        align="rrrrr",
+    )
+    best_refit = min(entry["validation_label_cross_entropy"] for entry in refits)
+    scorer_validation = metrics["val"]["scorer"]["label_cross_entropy"]["value"]
     data_rows = []
     for key, title in (("train", "Train"), ("val", "Validation"), ("eval", "Held-out")):
         split = splits[key]
@@ -291,6 +306,18 @@ Train to held-out cross-entropy: {gaps}.
 
 {seeds}
 
+## Flat model sensitivity
+
+The headline fits tune only the hidden width. These refits of the flat model
+were added after the first held-out run, to check whether its optimizer settings
+explain the gap. They use validation games only and change nothing above.
+
+{sensitivity}
+
+The lowest validation label cross-entropy among them is {best_refit:.3f}, against
+{scorer_validation:.3f} for the scorer on the same rows. This grid is small, so
+it doesn't bound what a better-regularized flat model could reach.
+
 ## Models
 
 - **Legal-action scorer.** A shared network scores components of legal actions:
@@ -361,6 +388,9 @@ observation {versions['observation']}, training data {versions['training_data']}
   absent in its games (see the table above). Results say little about those.
 - Held-out seeds {splits['eval']['first_seed']}–{splits['eval']['last_seed']} are now used. T4.6 should
   evaluate from seed {splits['eval']['last_seed'] + 1} onward.
+- Symmetry augmentation wasn't tried. The flat model learns each board position
+  separately, so it may gain more from augmentation or far more games than the
+  scorer would. That explanation of the gap is untested.
 - This pilot is small. Treat the ranking as a starting point for T4.6, which
   compares policies in play at equal time.
 

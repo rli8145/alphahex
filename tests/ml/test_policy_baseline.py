@@ -83,6 +83,7 @@ def test_command_writes_summary_report_and_loadable_checkpoints(dataset, tmp_pat
         assert set(summary["metrics"][split]) == {"scorer", "flat", "uniform", "type_prior"}
     assert summary["metrics"]["eval"]["scorer"]["games"] == 2
     assert [run["seed"] for run in summary["seed_runs"]["flat"]] == [0, 1]
+    assert len(summary["flat_sensitivity"]) == 7
     for kind in ("scorer", "flat"):
         _, metadata = load_policy_model(tmp_path / f"t44-policy-{kind}.json", kind)
         assert metadata["weights_digest"] == summary["models"][kind]["weights_digest"]

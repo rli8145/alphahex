@@ -55,6 +55,10 @@ MODEL_KINDS = ("scorer", "flat")
 _SPLITS = ("train", "val", "eval")
 _BOOTSTRAP_SAMPLES = 1000
 _ROWS = {"scorer": scorer_rows, "flat": flat_rows}
+# (learning rate, weight decay) refits of the flat model, scored on validation only.
+_FLAT_SENSITIVITY = (
+    (0.003, 0.01), (0.003, 0.1), (0.003, 1.0), (0.001, 1e-4), (0.001, 0.1), (0.0003, 0.01), (0.0003, 0.1),
+)
 
 
 def read_policy_splits(
@@ -189,6 +193,25 @@ def run_policy_baseline(
         }
         timings[f"{kind}_fit_and_score_s"] = perf_counter() - started
 
+    # Check that the flat comparison isn't an artifact of its optimizer settings.
+    # Nothing here changes the models above or touches the held-out split.
+    started = perf_counter()
+    sensitivity = []
+    for rate, decay in _FLAT_SENSITIVITY:
+        model, history = fit_policy(
+            "flat", samples["train"], samples["val"], seed=seeds[0], hidden_size=models["flat"]["hidden_size"],
+            **{**settings, "learning_rate": rate, "weight_decay": decay},
+        )
+        scored = _ROWS["flat"](model, samples["val"])
+        best = min(history, key=lambda entry: entry["validation_loss"])
+        sensitivity.append({
+            "learning_rate": rate, "weight_decay": decay, "best_epoch": best["epoch"], "epochs_run": len(history),
+            "validation_top1": float(scored[:, 0].mean()),
+            "validation_label_cross_entropy": float(scored[:, 3].mean()),
+        })
+        print(f"flat lr {rate} decay {decay}: val loss {best['validation_loss']:.4f}", flush=True)
+    timings["flat_sensitivity_s"] = perf_counter() - started
+
     prior = fit_type_prior(samples["train"])
     rows["uniform"] = {split: uniform_rows(samples[split]) for split in _SPLITS}
     rows["type_prior"] = {split: type_prior_rows(prior, samples[split]) for split in _SPLITS}
@@ -252,6 +275,7 @@ def run_policy_baseline(
         "paired_differences": differences,
         "unshared_label_eval": unshared,
         "seed_runs": seed_runs,
+        "flat_sensitivity": sensitivity,
         "environment": {
             "python": platform.python_version(), "torch": torch.__version__, "numpy": np.__version__,
             "torch_threads": torch.get_num_threads(),
