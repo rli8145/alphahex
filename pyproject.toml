@@ -30,3 +30,4 @@ include = ["catan_engine*", "catan_bots*", "catan_api*", "catan_eval*", "catan_m
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+markers = ["slow: long-running checks; skip with -m \"not slow\""]
