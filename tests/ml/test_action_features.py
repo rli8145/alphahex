@@ -139,12 +139,50 @@ def test_discard_factorization_matches_the_engine_legal_set(golden):
     assert len({encoding.counts(action) for action in legal} - {None}) == len(legal)
     assert len(encoding.components) < len(legal)
     for action in legal:
-        rebuilt = encoding.action(encoding.counts(action), 1)
+        rebuilt = encoding.action(encoding.counts(action))
+        assert encoding.counts_for_id(canonical_action_id(action)) == encoding.counts(action)
         assert canonical_action_id(rebuilt) == canonical_action_id(action)
         apply_action(state, rebuilt)
     illegal = [{"WOOL": 6}, {"LUMBER": 5, "BRICK": 1}, {"LUMBER": 4}, {"LUMBER": 7, "BRICK": -1}]
     for resources in illegal:
         assert encoding.counts(Action(ActionType.DISCARD, 1, {"resources": resources})) is None
+
+
+@pytest.mark.parametrize(
+    "action",
+    [
+        Action(ActionType.DISCARD, 0, {"resources": {"LUMBER": 4, "BRICK": 2}}),
+        Action(ActionType.DISCARD, 1, {"resources": {"LUMBER": 4, "BRICK": 2}, "note": 1}),
+        Action(ActionType.DISCARD, 1, {"resources": {"LUMBER": 4, "BRICK": 2, "WOOL": 0}}),
+        Action(ActionType.DISCARD, 1, {"resources": {"LUMBER": 4, "BRICK": 1, "GRAIN": True}}),
+        Action(ActionType.DISCARD, 1, {"resources": [["LUMBER", 4], ["BRICK", 2]]}),
+        Action(ActionType.DISCARD, 1, {}),
+        Action(ActionType.END_TURN, 1, {}),
+    ],
+    ids=["wrong-seat", "extra-field", "zero-count", "bool-count", "list-shape", "no-payload", "other-type"],
+)
+def test_only_the_engine_shape_of_a_bundle_is_legal(golden, action):
+    state, _ = _case(golden, 1, Phase.DISCARD)
+    encoding = encode_discard(create_observation(state, 1))
+    legal = Action(ActionType.DISCARD, 1, {"resources": {"LUMBER": 4, "BRICK": 2}})
+    assert encoding.counts(legal) == (4, 2, 0, 0, 0)
+    assert encoding.counts(action) is None
+
+
+def test_noncanonical_bundle_ids_are_not_legal(golden):
+    state, _ = _case(golden, 1, Phase.DISCARD)
+    encoding = encode_discard(create_observation(state, 1))
+    canonical = '["DISCARD",1,[["resources",[["BRICK",2],["LUMBER",4]]]]]'
+    assert encoding.counts_for_id(canonical) == (4, 2, 0, 0, 0)
+    for action_id in (
+        '["DISCARD",1,[["resources",[["LUMBER",4],["BRICK",2]]]]]',  # unsorted
+        '["DISCARD",1,[["resources",[["BRICK",2],["BRICK",2],["LUMBER",4]]]]]',  # repeated resource
+        '["DISCARD",1,[["resources",[["BRICK",9]]],["resources",[["BRICK",2],["LUMBER",4]]]]]',  # repeated field
+        '["DISCARD", 1, [["resources", [["BRICK", 2], ["LUMBER", 4]]]]]',  # spacing
+        '["DISCARD",1,[["resources",5]]]',
+        "not json",
+    ):
+        assert encoding.counts_for_id(action_id) is None, action_id
 
 
 def test_huge_discard_sets_stay_small(golden):

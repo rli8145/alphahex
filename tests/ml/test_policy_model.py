@@ -119,6 +119,32 @@ def test_discard_recursion_matches_enumeration():
     assert discard_best([0.0] * 8, options, size)[1] == len(bundles)
 
 
+def test_discard_recursion_ignores_impossible_totals_at_any_scale():
+    # The only bundle of two takes one card of each, and its components are tiny.
+    # A finite stand-in for impossible totals would outweigh it.
+    options = ((0, 1), (2, 3))
+    scores = torch.tensor([0.0, -1e10, 0.0, -1e10], requires_grad=True)
+    partition = discard_log_partition(scores, options, 2)
+    assert partition.item() == pytest.approx(-2e10)
+    gradient, = torch.autograd.grad(partition, scores)
+    assert gradient.tolist() == [0.0, 1.0, 0.0, 1.0]
+    with pytest.raises(ValueError, match="no legal discard"):
+        discard_log_partition(scores, options, 3)
+
+
+def test_discard_argmax_is_strict_while_ties_use_the_tolerance():
+    options = ((0, 1), (2, 3))
+    # Each bundle of one card leads by 5e-6 in turn, well inside the tie tolerance.
+    for scores, best in (([0.0, 5e-6, 0.0, 0.0], (1, 0)), ([0.0, 0.0, 0.0, 5e-6], (0, 1))):
+        value, ties, counts = discard_best(scores, options, 1)
+        assert (value, counts, ties) == (5e-6, best, 2)
+    # Gaps of 8e-6 don't chain into a tie with a bundle 1.6e-5 behind the best.
+    options = ((0, 1, 2), (3, 4, 5))
+    value, ties, counts = discard_best([0.0, 8e-6, 1.6e-5, 0.0, 0.0, 0.0], options, 2)
+    assert (counts, ties) == ((2, 0), 2)
+    assert value == 1.6e-5
+
+
 @pytest.mark.parametrize("kind", ["scorer", "flat"])
 def test_only_legal_actions_get_probability(positions, kind):
     torch.manual_seed(1)
@@ -158,8 +184,53 @@ def test_discard_probabilities_agree_with_the_listed_legal_set(positions):
     assert listed[best] == pytest.approx(max(listed.values()), rel=1e-4)
     too_many = Action(ActionType.DISCARD, 0, {"resources": {"WOOL": 6}})
     assert discard_log_probability(model, observation, too_many) == float("-inf")
-    with pytest.raises(ValueError, match="does not allow"):
-        action_probabilities(model, observation, [canonical_action_id(too_many)])
+
+
+@pytest.mark.parametrize("kind", ["scorer", "flat"])
+def test_inference_rejects_discards_the_observation_does_not_allow(positions, kind):
+    torch.manual_seed(2)
+    state = positions[Phase.DISCARD, 0]
+    observation = create_observation(state, 0)
+    legal = [canonical_action_id(action) for action in get_legal_actions(state)]
+    model = PolicyNetwork(kind, 8).eval()
+    bundle = dict(decode_action_id(legal[0]).payload["resources"])
+    illegal = {
+        "wrong seat": Action(ActionType.DISCARD, 1, {"resources": bundle}),
+        "extra field": Action(ActionType.DISCARD, 0, {"resources": bundle, "note": 1}),
+        "over limit": Action(ActionType.DISCARD, 0, {"resources": {"WOOL": 6}}),
+    }
+    for name, action in illegal.items():
+        assert discard_log_probability(model, observation, action) == float("-inf"), name
+        with pytest.raises(ValueError):
+            action_probabilities(model, observation, [*legal, canonical_action_id(action)])
+    with pytest.raises(ValueError, match="repeats"):
+        action_probabilities(model, observation, [legal[0], legal[0]])
+
+
+@pytest.mark.parametrize("fault", ["over limit", "wrong seat", "extra field", "duplicate", "missing", "target"])
+def test_discard_masks_must_list_exactly_the_legal_bundles(rows, fault):
+    row = rows[2]
+    legal = list(row["legal_mask"])
+    bundle = dict(decode_action_id(legal[1]).payload["resources"])
+    seat = row["seat"]
+    # Every fault but "missing" keeps the mask as long as the real legal set.
+    replacements = {
+        "over limit": Action(ActionType.DISCARD, seat, {"resources": {"WOOL": 6}}),
+        "wrong seat": Action(ActionType.DISCARD, 1 - seat, {"resources": bundle}),
+        "extra field": Action(ActionType.DISCARD, seat, {"resources": bundle, "note": 1}),
+    }
+    targets = dict(row["visit_counts"])
+    if fault in replacements:
+        legal[1] = canonical_action_id(replacements[fault])
+    elif fault == "duplicate":
+        legal[1] = legal[2]
+    elif fault == "missing":
+        del legal[1]
+    else:
+        targets = {canonical_action_id(replacements["over limit"]): 1}
+    assert policy_sample(row) is not None
+    with pytest.raises(ValueError, match="discard"):
+        policy_sample(dict(row, legal_mask=legal, visit_counts=targets))
 
 
 def test_batched_loss_matches_per_action_probabilities(rows):

@@ -11,6 +11,7 @@ that label's probability evenly. It trains on label-level cross-entropy.
 from __future__ import annotations
 
 import copy
+from collections import Counter
 from collections.abc import Mapping, Sequence
 from math import isfinite
 from pathlib import Path
@@ -21,12 +22,13 @@ import torch
 from torch import Tensor, nn
 
 from catan_bots.value_network import POLICY_INDEX, POLICY_NAMES, action_policy_label
-from catan_engine.actions import Action
+from catan_engine.actions import Action, ActionType
 from catan_engine.observation import Observation
 
 from .action_features import (
     COMPONENT_NAMES,
     CONTEXT_NAMES,
+    DiscardEncoding,
     context_features,
     decode_action_id,
     encode_actions,
@@ -37,11 +39,9 @@ from .action_features import (
 from .checkpoint import CheckpointMetadata
 from .policy_checkpoint import load_policy_checkpoint, save_policy_checkpoint
 from .policy_samples import PolicySample, flat_action_schema, flat_feature_schema, flat_features
-from .schema import ActionId
+from .schema import ActionId, canonical_action_id
 
 ModelKind = Literal["scorer", "flat"]
-# Stands in for log(0) inside the discard recursion, where -inf would make NaN gradients.
-_NEVER = -1e9
 
 
 class PolicyNetwork(nn.Module):
@@ -86,40 +86,59 @@ def candidate_logits(scores: Tensor, candidates: np.ndarray) -> Tensor:
 
 
 def discard_log_partition(scores: Tensor, options: Sequence[Sequence[int]], size: int) -> Tensor:
-    """log of the sum of exp(bundle score) over all bundles, one resource at a time."""
-    totals = torch.arange(size + 1)
-    reached = torch.full((size + 1,), _NEVER, dtype=scores.dtype)
-    reached[0] = 0.0
+    """log of the sum of exp(bundle score) over all bundles, one resource at a time.
+
+    ``reached`` holds only the totals some prefix can make, which are always
+    ``0..len(reached) - 1``. No placeholder score stands for an impossible
+    total, so any finite component scores are summed exactly, and every row of
+    each step keeps a finite entry, which keeps the gradients finite.
+    """
+    reached = scores.new_zeros(1)
     for row in options:
-        counts = torch.arange(len(row))
-        before = totals[:, None] - counts[None, :]
-        table = torch.where(before >= 0, reached[before.clamp(min=0)], _NEVER)
-        reached = torch.logsumexp(table + scores[torch.tensor(row)], dim=1)
+        totals = torch.arange(min(size + 1, len(reached) + len(row) - 1))
+        before = totals[:, None] - torch.arange(len(row))[None, :]
+        possible = (before >= 0) & (before < len(reached))
+        table = reached[before.clamp(0, len(reached) - 1)] + scores[torch.tensor(row)]
+        reached = torch.logsumexp(table.masked_fill(~possible, float("-inf")), dim=1)
+    if len(reached) <= size:
+        raise ValueError("no legal discard bundle")
     return reached[size]
 
 
 def discard_best(
     scores: Sequence[float], options: Sequence[Sequence[int]], size: int, *, tolerance: float = 1e-5,
 ) -> tuple[float, int, tuple[int, ...]]:
-    """Return the highest bundle score, how many bundles reach it, and one of them."""
-    # best[total] = (score, number of ties, counts) over the resources seen so far.
-    best: list[tuple[float, int, tuple[int, ...]] | None] = [(0.0, 1, ())] + [None] * size
+    """Return the highest bundle score, how many bundles tie with it, and the best bundle.
+
+    The returned bundle is chosen by strict comparison. The count includes every
+    bundle within ``tolerance`` of the highest score.
+    """
+    # For each total: the strict best (score, counts), and the number of prefixes
+    # at each score within tolerance of it. A prefix further behind can't end in
+    # a bundle within tolerance. Distinct scores are kept so gaps don't add up.
+    best: dict[int, tuple[float, tuple[int, ...]]] = {0: (0.0, ())}
+    near: dict[int, dict[float, int]] = {0: {0.0: 1}}
     for row in options:
-        step: list[tuple[float, int, tuple[int, ...]] | None] = [None] * (size + 1)
-        for total, entry in enumerate(best):
-            if entry is None:
-                continue
+        step: dict[int, tuple[float, tuple[int, ...]]] = {}
+        step_near: dict[int, Counter] = {}
+        for total, (score, counts) in best.items():
             for count, component in enumerate(row[: size - total + 1]):
-                value = entry[0] + scores[component]
-                current = step[total + count]
-                if current is None or value > current[0] + tolerance:
-                    step[total + count] = (value, entry[1], (*entry[2], count))
-                elif value >= current[0] - tolerance:
-                    step[total + count] = (max(value, current[0]), current[1] + entry[1], current[2])
+                reached = total + count
+                value = score + scores[component]
+                if reached not in step or value > step[reached][0]:
+                    step[reached] = (value, (*counts, count))
+                bucket = step_near.setdefault(reached, Counter())
+                for prefix, number in near[total].items():
+                    bucket[prefix + scores[component]] += number
         best = step
-    if best[size] is None:
+        near = {
+            total: {value: number for value, number in bucket.items() if value >= best[total][0] - tolerance}
+            for total, bucket in step_near.items()
+        }
+    if size not in best:
         raise ValueError("no legal discard bundle")
-    return best[size]
+    value, counts = best[size]
+    return value, sum(near[size].values()), counts
 
 
 def bundle_score(scores: Tensor, options: Sequence[Sequence[int]], counts: Sequence[int]) -> Tensor:
@@ -287,12 +306,13 @@ def action_probabilities(
 ) -> dict[ActionId, float]:
     """Probability of each legal action. IDs outside ``legal_ids`` have none.
 
-    This lists every ID. For discards, ``best_discard`` and
+    ``legal_ids`` is the caller's legal set. It is rejected if an ID is repeated,
+    not canonical or for another seat, or if a discard is not a bundle the
+    observation allows. This lists every ID. For discards, ``best_discard`` and
     ``discard_log_probability`` avoid the list.
     """
-    actions = [decode_action_id(action_id) for action_id in legal_ids]
-    if not actions:
-        raise ValueError("legal_ids must not be empty")
+    discard = encode_discard(observation) if observation["phase"] == "DISCARD" else None
+    actions = _legal_actions(observation, legal_ids, discard)
     if model.kind == "flat":
         labels = [POLICY_INDEX[action_policy_label(action)] for action in actions]
         logits = model(torch.tensor([flat_features(observation)], dtype=torch.float32))[0]
@@ -303,18 +323,34 @@ def action_probabilities(
             for action_id, label in zip(legal_ids, labels, strict=True)
         }
     context = torch.tensor(context_features(observation), dtype=torch.float32)
-    if observation["phase"] == "DISCARD":
-        encoding = encode_discard(observation)
-        scores = _score(model, context, encoding.components)
-        bundles = [encoding.counts(action) for action in actions]
-        if None in bundles:
-            raise ValueError("legal_ids contains a discard bundle the observation does not allow")
-        logits = torch.stack([bundle_score(scores, encoding.options, counts) for counts in bundles])
+    if discard is not None:
+        scores = _score(model, context, discard.components)
+        logits = torch.stack([bundle_score(scores, discard.options, discard.counts(action)) for action in actions])
     else:
         encoding = encode_actions(observation, actions)
         scores = _score(model, context, encoding.components)
         logits = torch.stack([scores[list(indices)].sum() for indices in encoding.candidates])
     return dict(zip(legal_ids, torch.softmax(logits, dim=0).tolist(), strict=True))
+
+
+def _legal_actions(
+    observation: Observation, legal_ids: Sequence[ActionId], discard: DiscardEncoding | None,
+) -> list[Action]:
+    if not legal_ids:
+        raise ValueError("legal_ids must not be empty")
+    if len(set(legal_ids)) != len(legal_ids):
+        raise ValueError("legal_ids repeats an action")
+    actions = [decode_action_id(action_id) for action_id in legal_ids]
+    for action_id, action in zip(legal_ids, actions, strict=True):
+        if action.player_id != observation["player_id"] or canonical_action_id(action) != action_id:
+            raise ValueError("legal_ids must hold canonical IDs of the observing seat")
+        if discard is not None:
+            allowed = discard.counts_for_id(action_id) is not None
+        else:
+            allowed = action.action_type != ActionType.DISCARD
+        if not allowed:
+            raise ValueError("legal_ids contains an action the observation does not allow")
+    return actions
 
 
 def _score(model: PolicyNetwork, context: Tensor, components: Sequence[Sequence[float]]) -> Tensor:
@@ -327,7 +363,7 @@ def discard_log_probability(model: PolicyNetwork, observation: Observation, acti
     """The scorer's log-probability of one bundle, -inf if illegal, without listing bundles."""
     encoding = encode_discard(observation)
     counts = encoding.counts(action)
-    if counts is None or action.player_id != observation["player_id"]:
+    if counts is None:
         return float("-inf")
     scores = _score(model, torch.tensor(context_features(observation), dtype=torch.float32), encoding.components)
     partition = discard_log_partition(scores, encoding.options, encoding.size)
@@ -340,4 +376,4 @@ def best_discard(model: PolicyNetwork, observation: Observation) -> Action:
     encoding = encode_discard(observation)
     scores = _score(model, torch.tensor(context_features(observation), dtype=torch.float32), encoding.components)
     _, _, counts = discard_best(scores.tolist(), encoding.options, encoding.size)
-    return encoding.action(counts, observation["player_id"])
+    return encoding.action(counts)

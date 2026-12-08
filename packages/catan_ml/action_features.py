@@ -34,7 +34,7 @@ from .observation_features import FEATURE_NAMES as OBSERVATION_FEATURE_NAMES
 from .observation_features import FEATURE_SCHEMA_VERSION as OBSERVATION_FEATURE_VERSION
 from .observation_features import extract_observation_features
 from .policy_checkpoint import ACTION_ENCODING_VERSION, ACTION_FEATURE_VERSION
-from .schema import ActionId
+from .schema import ActionId, canonical_action_id
 
 RESOURCES = tuple(resource.name for resource in ALL_RESOURCES)
 _DEV_CARDS = ("KNIGHT", "VICTORY_POINT", "ROAD_BUILDING", "YEAR_OF_PLENTY", "MONOPOLY")
@@ -394,29 +394,46 @@ class DiscardEncoding:
     """Every legal bundle of ``size`` cards without listing them.
 
     ``options[r][k]`` is the component for discarding ``k`` cards of resource
-    ``RESOURCES[r]``. A bundle is legal when its counts are within ``held`` and
-    sum to ``size``.
+    ``RESOURCES[r]``. A legal bundle belongs to ``seat``, has only a
+    ``resources`` payload naming positive counts within ``held``, and sums to
+    ``size``.
     """
 
     components: list[list[float]]
     options: tuple[tuple[int, ...], ...]
     held: tuple[int, ...]
     size: int
+    seat: int
 
     def counts(self, action: Action) -> tuple[int, ...] | None:
         """The bundle's count per resource, or None if it is not legal."""
+        if action.action_type != ActionType.DISCARD or action.player_id != self.seat:
+            return None
         resources = action.payload.get("resources")
-        if action.action_type != ActionType.DISCARD or not isinstance(resources, dict):
+        if set(action.payload) != {"resources"} or not isinstance(resources, dict):
             return None
         if not set(resources) <= set(RESOURCES):
             return None
+        # The engine omits resources it doesn't discard, so a zero is not legal.
+        if any(type(count) is not int or count < 1 for count in resources.values()):
+            return None
         counts = tuple(resources.get(name, 0) for name in RESOURCES)
-        legal = all(0 <= count <= held for count, held in zip(counts, self.held, strict=True))
-        return counts if legal and sum(counts) == self.size else None
+        within = all(count <= held for count, held in zip(counts, self.held, strict=True))
+        return counts if within and sum(counts) == self.size else None
 
-    def action(self, counts: Sequence[int], seat: int) -> Action:
+    def counts_for_id(self, action_id: ActionId) -> tuple[int, ...] | None:
+        """Like ``counts``, and also None unless the ID is the bundle's canonical one."""
+        try:
+            counts = self.counts(decode_action_id(action_id))
+        except (KeyError, TypeError, ValueError):
+            return None
+        if counts is None or canonical_action_id(self.action(counts)) != action_id:
+            return None
+        return counts
+
+    def action(self, counts: Sequence[int]) -> Action:
         bundle = {name: count for name, count in zip(RESOURCES, counts, strict=True) if count}
-        return Action(ActionType.DISCARD, seat, {"resources": bundle})
+        return Action(ActionType.DISCARD, self.seat, {"resources": bundle})
 
     def bundle_count(self) -> int:
         ways = [1] + [0] * self.size
@@ -449,4 +466,4 @@ def encode_discard(observation: Observation) -> DiscardEncoding:
                 float(kept == 0), float(kept == 1), float(kept == 2), float(kept > 2), float(count == 0),
             ]))
         options.append(tuple(row))
-    return DiscardEncoding(components, tuple(options), held, size)
+    return DiscardEncoding(components, tuple(options), held, size, seat)

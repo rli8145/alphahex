@@ -1,6 +1,8 @@
 """Turn T4.1 rows into inputs and targets for both policy models.
 
-Every sample keeps the row's legal set as its softmax domain. The target is the
+Every sample keeps the row's legal set as its softmax domain. A discard row's
+mask must list each of the observation's bundles exactly once, by canonical ID.
+The target is the
 normalized root visit counts, or one-hot on the teacher action for imitation
 rows. Rows without a policy target and forced rows (one legal action) are
 skipped.
@@ -120,20 +122,21 @@ def policy_sample(record: TrainingRecord) -> PolicySample | None:
         "flat": np.asarray(flat_features(observation), dtype=np.float32),
     }
     if observation["phase"] == "DISCARD":
-        # The legal list is never expanded into features. Its size and the
-        # targeted bundles are checked against the factorized set.
+        # The legal list is checked ID by ID but never expanded into features.
+        # Distinct legal bundles, as many as exist, are exactly the legal set.
         encoding = encode_discard(observation)
-        if encoding.bundle_count() != len(legal):
-            raise ValueError("discard legal_mask does not match the observation's bundles")
-        bundles = []
-        for action_id, probability in targets.items():
-            counts = encoding.counts(decode_action_id(action_id))
-            if counts is None:
-                raise ValueError("discard target is not a legal bundle")
-            bundles.append((counts, probability))
+        listed = set(legal)
+        if len(listed) != len(legal):
+            raise ValueError("discard legal_mask repeats an action")
+        if any(encoding.counts_for_id(action_id) is None for action_id in legal):
+            raise ValueError("discard legal_mask lists an action the observation does not allow")
+        if len(legal) != encoding.bundle_count():
+            raise ValueError("discard legal_mask does not list every bundle of the observation")
+        if not set(targets) <= listed:
+            raise ValueError("discard target is not in legal_mask")
         return PolicySample(
-            **shared, components=np.asarray(encoding.components, dtype=np.float32),
-            discard=encoding, bundles=tuple(bundles),
+            **shared, components=np.asarray(encoding.components, dtype=np.float32), discard=encoding,
+            bundles=tuple((encoding.counts_for_id(action_id), share) for action_id, share in targets.items()),
         )
 
     actions = [decode_action_id(action_id) for action_id in legal]
