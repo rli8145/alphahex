@@ -788,22 +788,60 @@ def _determinized_world(
         return None
 
 
+def _buyer_unseen_pool(state: GameState, buyer: int) -> dict[Any, int]:
+    """Dev cards the buyer can't see: the deck plus every other player's hidden cards.
+
+    In a determinized world the deck alone reflects the searching seat's real hand (its
+    cards are not in it). A simulated opponent doesn't know that hand, so its draw belief
+    must include those cards; for the searching seat this is exactly its observation's
+    unseen pool, independent of how the world was sampled.
+    """
+    pool: dict[Any, int] = {}
+    for card in state.dev_card_deck:
+        pool[card] = pool.get(card, 0) + 1
+    for player_id, player in enumerate(state.players):
+        if player_id == buyer:
+            continue
+        for cards in (player.dev_cards, player.new_dev_cards):
+            for card, count in cards.items():
+                if count:
+                    pool[card] = pool.get(card, 0) + count
+    return pool
+
+
+def _with_card_on_top(state: GameState, buyer: int, card: Any) -> GameState:
+    """A copy whose deck top is ``card``; if the deck has none, swap one in from another
+    player's hidden hand (that player takes the deck's top card in its place)."""
+    world = state.clone()
+    deck = world.dev_card_deck
+    if card in deck:
+        deck.remove(card)
+        deck.insert(0, card)
+        return world
+    for player_id, player in enumerate(world.players):
+        if player_id == buyer:
+            continue
+        for cards in (player.dev_cards, player.new_dev_cards):
+            if cards.get(card, 0):
+                cards[card] -= 1
+                cards[deck[0]] = cards.get(deck[0], 0) + 1
+                deck[0] = card
+                return world
+    raise ValueError(f"{card} is not unseen by player {buyer}")
+
+
 def _dev_card_outcomes(state: GameState, action: Action) -> list[tuple[float, GameState]] | None:
-    """For BUY_DEV_CARD: (probability, successor) per distinct card left in the deck."""
+    """For BUY_DEV_CARD: (probability, successor) per card type in the buyer's unseen pool."""
     if action.action_type != ActionType.BUY_DEV_CARD or not state.dev_card_deck:
         return None
-    counts: dict[Any, int] = {}
-    for card in state.dev_card_deck:
-        counts[card] = counts.get(card, 0) + 1
-    total = len(state.dev_card_deck)
+    buyer = action.player_id
+    pool = _buyer_unseen_pool(state, buyer)
+    total = sum(pool.values())
     outcomes: list[tuple[float, GameState]] = []
-    for card in sorted(counts, key=lambda item: item.value):
+    for card in sorted(pool, key=lambda item: item.value):
         _check_deadline()
-        drawn_first = state.clone()
-        drawn_first.dev_card_deck.remove(card)
-        drawn_first.dev_card_deck.insert(0, card)
         try:
-            outcomes.append((counts[card] / total, _apply(drawn_first, action, random.Random(0))))
+            outcomes.append((pool[card] / total, _apply(_with_card_on_top(state, buyer, card), action, random.Random(0))))
         except Exception:
             return None
     return outcomes
@@ -936,9 +974,9 @@ _SEARCH_SEAT: ContextVar[int | None] = ContextVar("catan_search_seat", default=N
 
 
 def _viewer_state(state: GameState, viewer: int) -> GameState:
-    """``state`` as ``viewer`` may see it, for NN features.
+    """``state`` as ``viewer`` may see it, for NN features and heuristic evaluation.
 
-    The feature encoder includes both players' total VP. A simulated opponent must not
+    The feature encoder and ``_evaluate_state`` both use the other player's total VP. A simulated opponent must not
     see the searching seat's hidden VP cards, so in a copy they are relabelled as Knights:
     total dev-card counts (public) stay the same and the searcher's total VP becomes its
     visible VP. The searching seat sees the position unchanged.
@@ -1457,7 +1495,9 @@ def _score_successors(
         if next_state is None:
             scores.append(-float("inf"))
             continue
-        score = _evaluate_state(next_state, player_id, weights) + _action_tactical_value(state, next_state, player_id, action)
+        score = _evaluate_state(_viewer_state(next_state, player_id), player_id, weights) + _action_tactical_value(
+            state, next_state, player_id, action
+        )
         if value_network is not None:
             score += 3.0 * _action_prior(action, policy_probs)
             nn_states.append(next_state)
@@ -1626,7 +1666,7 @@ def _action_values(
         finally:
             rng.setstate(rng_state)
         scores.append(
-            _evaluate_state(next_state, player_id, weights)
+            _evaluate_state(_viewer_state(next_state, player_id), player_id, weights)
             + _action_tactical_value(state, next_state, player_id, action)
             + 3.0 * _action_prior(action, policy_probs)
         )
@@ -1656,7 +1696,7 @@ def _action_value(
         return -float("inf")
     finally:
         rng.setstate(rng_state)
-    score = _evaluate_state(next_state, player_id, weights)
+    score = _evaluate_state(_viewer_state(next_state, player_id), player_id, weights)
     score += _action_tactical_value(state, next_state, player_id, action)
     if value_network is not None:
         # The NN value head scores the resulting state, while the policy head

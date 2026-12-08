@@ -163,3 +163,55 @@ def test_nn_features_for_the_opponent_hide_the_searchers_vp_cards(monkeypatch) -
     assert all(total == visible for _viewer, total, visible in opponent_views)
     assert any(total == visible + 2 for _viewer, total, visible in own_views)  # the seat sees its own
     assert mcts_bot._SEARCH_SEAT.get() is None  # reset after the decision
+
+
+def _seat_one_to_move(searcher_card: DevCard):
+    """Seat 1 to move with a dev card affordable; seat 0 (the searcher) holds ``searcher_card``."""
+    from catan_engine.actions import Phase
+    from catan_engine.resources import Resource
+
+    state = trade_heavy_state()
+    state.players[1].settlements = {max(state.board.nodes)}
+    state.players[1].settlements_remaining -= 1
+    state.players[1].resources = {resource: 2 for resource in Resource}
+    set_dev_cards(state, 0, searcher_card, 1)
+    state.current_player = 1
+    state.phase = Phase.MAIN
+    return state
+
+
+def test_simulated_opponent_scores_purchases_from_its_own_unseen_pool() -> None:
+    # Review P2: the opponent's purchase scoring used the sampled world's deck, which
+    # reflects the searcher's real hand. Swapping the searcher's hidden VP card for a
+    # Knight left seat 1's observation unchanged but moved its VP-draw estimate (4/24 vs
+    # 5/24) and could flip its choice. Scored from seat 1's unseen pool it can't.
+    import catan_bots.mcts_bot as mcts_bot
+
+    worlds = [_seat_one_to_move(DevCard.VICTORY_POINT), _seat_one_to_move(DevCard.KNIGHT)]
+    assert observation_to_dict(create_observation(worlds[0], 1)) == observation_to_dict(create_observation(worlds[1], 1))
+    token = mcts_bot._SEARCH_SEAT.set(0)  # seat 0 is the searching seat
+    try:
+        scored = []
+        for world in worlds:
+            legal = get_legal_actions(world)
+            assert any(a.action_type.name == "BUY_DEV_CARD" for a in legal)
+            items = mcts_bot._scored_main_candidates(world, 1, legal, len(legal), DEFAULT_WEIGHTS, None, random.Random(0))
+            scored.append({action_key(item.action): round(item.score, 9) for item in items})
+        assert scored[0] == scored[1]
+        pools = [mcts_bot._buyer_unseen_pool(world, 1) for world in worlds]
+        assert pools[0] == pools[1]  # seat 1 can't tell the searcher's card from the deck
+    finally:
+        mcts_bot._SEARCH_SEAT.reset(token)
+
+
+def test_searchers_purchase_expectation_uses_its_unseen_pool() -> None:
+    # For the searching seat the buyer pool is exactly its observation's unseen pool,
+    # whatever split between deck and opponent hand the world sampled.
+    import catan_bots.mcts_bot as mcts_bot
+
+    state = trade_heavy_state()
+    set_dev_cards(state, 1, DevCard.MONOPOLY, 1)
+    observation = create_observation(state, 0)
+    pool = mcts_bot._buyer_unseen_pool(state, 0)
+    expected = {DevCard[name]: count for name, count in observation["unseen_dev_card_pool"].items() if count}
+    assert pool == expected
