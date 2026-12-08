@@ -246,6 +246,82 @@ def test_seat_swapped_games_share_a_split(capped_game):
     assert seen == {"train", "val", "eval"}
 
 
+def test_pair_with_different_runner_seeds_stays_together(tmp_path, capped_game):
+    game, records = capped_game
+    dataset = TrainingDataset(tmp_path)
+    games = [
+        {**game, "game_id": f"game-{seed}", "seeds": {**game["seeds"], "runner_seed": seed}}
+        for seed in (1, 0)
+    ]
+    assert [split_game(entry) for entry in games] == ["train", "val"]
+    for entry in games:
+        entry["pair_id"] = "pair-with-different-seeds"
+        append_capped(dataset, entry, [{**records[0], "game": entry}])
+
+    assignment = "val"  # The group uses the lower runner seed, 0.
+    for split in ("train", "val", "eval"):
+        expected = games if split == assignment else []
+        assert [row["game"] for row in dataset.read(split=split).records] == expected
+
+
+@pytest.mark.parametrize("pair_ids", [("arena-a", "arena-b"), ("arena-a", None)])
+def test_games_sharing_a_seed_keep_its_original_split(tmp_path, capped_game, pair_ids):
+    game, records = capped_game
+    dataset = TrainingDataset(tmp_path)
+    for index, pair_id in enumerate(pair_ids):
+        entry = {**game, "game_id": f"game-{index}", "seeds": {**game["seeds"], "runner_seed": 0}}
+        if pair_id is not None:
+            entry["pair_id"] = pair_id
+        append_capped(dataset, entry, [{**records[0], "game": entry}])
+
+    assert len(dataset.read(split="val").records) == 2
+    assert not dataset.read(split="train").records
+    assert not dataset.read(split="eval").records
+
+
+@pytest.mark.parametrize(
+    ("suite_splits", "assignment"),
+    [({}, "val"), ({"dev": "train", "self-play": "val"}, "val"),
+     ({"dev": "eval", "self-play": "val"}, "eval")],
+)
+def test_cross_suite_pair_connects_games_transitively(tmp_path, capped_game, suite_splits, assignment):
+    game, records = capped_game
+    dataset = TrainingDataset(tmp_path)
+    identities = [("self-play", 1, "cross-suite"), ("dev", 0, "cross-suite"), ("dev", 0, "other-pair")]
+    for index, (suite, seed, pair_id) in enumerate(identities):
+        entry = {
+            **game, "game_id": f"game-{index}", "board_suite": suite, "pair_id": pair_id,
+            "seeds": {**game["seeds"], "runner_seed": seed},
+        }
+        append_capped(dataset, entry, [{**records[0], "game": entry}])
+
+    for split in ("train", "val", "eval"):
+        assert len(dataset.read(split=split, suite_splits=suite_splits).records) == (3 if split == assignment else 0)
+
+
+def test_heldout_seed_moves_the_whole_pair_to_eval(tmp_path, capped_game, monkeypatch):
+    game, records = capped_game
+    dataset = TrainingDataset(tmp_path)
+    times = iter((1, 2))
+    monkeypatch.setattr(storage, "time_ns", lambda: next(times))
+    heldout, peer = games = [
+        {**game, "game_id": f"game-{seed}", "pair_id": "heldout-pair",
+         "seeds": {**game["seeds"], "runner_seed": seed}}
+        for seed in (SUITES["heldout"][0], 1)
+    ]
+    for entry in games:
+        append_capped(dataset, entry, [{**records[0], "game": entry}])
+
+    suite_splits = {"dev": "train"}
+    assert split_game(heldout, suite_splits=suite_splits) == "eval"
+    assert split_game(peer, suite_splits=suite_splits) == "train"
+    assert not dataset.read(split="train", suite_splits=suite_splits).records
+    assert not dataset.read(split="val", suite_splits=suite_splits).records
+    assert [row["game"] for row in dataset.read(split="eval", suite_splits=suite_splits).records] == games
+    recent = dataset.read(recent_games=1, split="eval", suite_splits=suite_splits)
+    assert [row["game"] for row in recent.records] == [peer]
+
+
 @pytest.mark.parametrize("suite", ["dev", "heldout", "self-play"])
 def test_heldout_runner_seeds_are_always_eval(capped_game, suite):
     game, _ = capped_game

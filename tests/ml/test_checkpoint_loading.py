@@ -1,6 +1,8 @@
 import json
 import logging
+import os
 import random
+from pathlib import Path
 
 import pytest
 
@@ -19,7 +21,13 @@ from catan_bots.value_network import (
 )
 from catan_engine.observation import OBSERVATION_VERSION
 from catan_engine.state import RULES_VERSION
-from catan_ml.checkpoint import CheckpointError, feature_schema, save_checkpoint
+from catan_ml.checkpoint import (
+    CheckpointError,
+    RetryableCheckpointError,
+    decode_checkpoint,
+    feature_schema,
+    save_checkpoint,
+)
 
 
 def _network(hidden_size=2):
@@ -93,6 +101,30 @@ def test_unready_checkpoint_loads_but_is_not_served(tmp_path):
     assert load_value_network(path) is not None
     assert load_value_network(path, require_serving_ready=True) is None
     assert load_value_network(tmp_path / "absent.json") is None
+
+
+def test_missing_checkpoint_can_raise_a_retryable_error(tmp_path):
+    with pytest.raises(RetryableCheckpointError, match="absent.json"):
+        load_value_network(tmp_path / "absent.json", missing_ok=False)
+
+
+def test_decode_checkpoint_uses_the_supplied_snapshot(saved):
+    raw = saved.read_bytes()
+    saved.unlink()
+    metadata, weights = decode_checkpoint(
+        raw, source=saved, features=checkpoint_feature_schema(), actions=checkpoint_action_schema()
+    )
+    assert metadata["training"] == {"serving_ready": True}
+    assert weights["output_bias"] == 0.25
+
+
+def test_checkpoint_read_failure_is_retryable(saved, monkeypatch):
+    def inaccessible(path):
+        raise PermissionError("file is busy")
+
+    monkeypatch.setattr(Path, "read_bytes", inaccessible)
+    with pytest.raises(RetryableCheckpointError, match="file is busy"):
+        load_value_checkpoint(saved)
 
 
 @pytest.mark.parametrize("input_size", [87, len(FEATURE_NAMES)])
@@ -260,3 +292,71 @@ def test_history_pool_skips_incompatible_checkpoints(tmp_path, caplog):
     with caplog.at_level(logging.ERROR):
         assert len(train_mcts_nn._load_history_networks(tmp_path, limit=2)) == 1
     assert "b.json" in caplog.text
+
+
+def test_history_skips_bad_snapshots_and_checks_board_rules_after_verifying(tmp_path, caplog, monkeypatch):
+    network = _network()
+    metadata = {"board_rule_version": train_mcts_nn.BOARD_RULE_VERSION}
+    valid = save_value_network(network, tmp_path / "valid.json", metadata=metadata)
+    old_rules = save_value_network(network, tmp_path / "old-rules.json", metadata={"board_rule_version": "old"})
+    wrong_version = save_value_network(network, tmp_path / "wrong-version.json", metadata=metadata)
+    _rewrite(wrong_version, lambda data: data.update(format_version=0))
+    non_object = tmp_path / "non-object.json"
+    non_object.write_bytes(b"[]")
+    truncated = tmp_path / "truncated.json"
+    truncated.write_bytes(valid.read_bytes()[:20])
+
+    read_bytes = Path.read_bytes
+    reads = []
+
+    def track_read(path):
+        reads.append(path)
+        return read_bytes(path)
+
+    monkeypatch.setattr(Path, "read_bytes", track_read)
+    assert len(train_mcts_nn._load_history_networks(tmp_path, limit=2)) == 1
+    assert sorted(reads) == sorted([valid, old_rules, wrong_version, non_object, truncated])
+    for bad_path in (wrong_version, non_object, truncated):
+        assert str(bad_path) in caplog.text
+
+
+@pytest.mark.parametrize("expected", ["matching.json", "older-rules.json", "heuristic_baseline"])
+def test_eval_report_skips_corrupt_history_and_uses_the_verified_opponent(tmp_path, caplog, monkeypatch, expected):
+    network = _network()
+    metadata = {"board_rule_version": train_mcts_nn.BOARD_RULE_VERSION}
+    candidate = save_value_network(network, tmp_path / "candidate.json", metadata=metadata)
+    paths = [candidate]
+    if expected == "matching.json":
+        paths.append(save_value_network(network, tmp_path / "matching.json", metadata=metadata))
+    if expected != "heuristic_baseline":
+        paths.append(save_value_network(network, tmp_path / "older-rules.json", metadata={"board_rule_version": "old"}))
+    corrupt = [tmp_path / "non-object.json", tmp_path / "invalid-utf8.json", tmp_path / "wrong-version.json"]
+    corrupt[0].write_bytes(b"[]")
+    corrupt[1].write_bytes(b"\xff")
+    save_value_network(network, corrupt[2], metadata=metadata)
+    _rewrite(corrupt[2], lambda data: data.update(format_version=0))
+    for mtime, path in enumerate(paths + corrupt, start=1):
+        os.utime(path, (mtime, mtime))
+
+    read_bytes = Path.read_bytes
+    reads = []
+
+    def track_read(path):
+        reads.append(path)
+        return read_bytes(path)
+
+    def evaluate(**kwargs):
+        assert (kwargs["current"] is None) == (expected == "heuristic_baseline")
+        return {"games": kwargs["games"]}
+
+    monkeypatch.setattr(Path, "read_bytes", track_read)
+    monkeypatch.setattr(train_mcts_nn, "evaluate_candidate", evaluate)
+    report = train_mcts_nn.build_eval_report(
+        candidate_path=candidate, opponent_checkpoint=None, history_dir=tmp_path,
+        seed=0, games=2, iterations=1, rollout_depth=1, branch_limit=2, max_turns=2,
+    )
+
+    assert report["opponent"] == (expected if expected == "heuristic_baseline" else str(tmp_path / expected))
+    assert sorted(reads) == sorted(paths + corrupt)
+    for path in corrupt:
+        assert str(path) in caplog.text

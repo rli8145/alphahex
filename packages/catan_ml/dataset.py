@@ -27,6 +27,7 @@ _STALE_TEMP_S = 3600.0
 # Windows can refuse to open or replace a file while another handle holds it.
 _RETRY_DELAYS_S = (0.01, 0.02, 0.04, 0.08, 0.16, 0.32, 0.64)
 _T = TypeVar("_T")
+_SeedKey = tuple[str, int]
 
 
 def _retry_permission(operation: Callable[[], _T]) -> _T:
@@ -82,31 +83,67 @@ def _read_first_line(path: Path) -> bytes:
         return stream.readline()
 
 
-def split_game(game: GameMetadata, *, suite_splits: Mapping[str, Split] | None = None) -> Split:
-    """Assign a whole game to a split. Heldout data goes to eval.
-
-    A runner seed from the arena's heldout suite is always eval, whatever the
-    game's label or ``suite_splits`` say. Otherwise ``suite_splits`` can pin a
-    named suite to a split, and the heldout label defaults to eval. Remaining
-    games get 80/10/10 buckets from SHA-256 of the compact JSON pair
-    [suite, runner_seed], so games in one suite that share a board and dice
-    stream, such as seat-swapped pairs, stay together.
-    """
+def _split_override(game: GameMetadata, suite_splits: Mapping[str, Split]) -> Split | None:
     if game["seeds"]["runner_seed"] in _HELDOUT_SEEDS:
         return "eval"
     suite = game["board_suite"]
-    assignment = (suite_splits or {}).get(suite, "eval" if suite == "heldout" else None)
-    if assignment is not None:
-        if assignment not in _SPLITS:
-            raise ValueError(f"invalid split for board suite {suite!r}: {assignment!r}")
-        return assignment
-    key = json.dumps([suite, game["seeds"]["runner_seed"]], separators=(",", ":"), ensure_ascii=True)
+    assignment = suite_splits.get(suite, "eval" if suite == "heldout" else None)
+    if assignment is not None and assignment not in _SPLITS:
+        raise ValueError(f"invalid split for board suite {suite!r}: {assignment!r}")
+    return assignment
+
+
+def _seed_key(game: GameMetadata) -> _SeedKey:
+    return game["board_suite"], game["seeds"]["runner_seed"]
+
+
+def _hash_split(seed_key: _SeedKey) -> Split:
+    key = json.dumps(seed_key, separators=(",", ":"), ensure_ascii=True)
     bucket = int.from_bytes(hashlib.sha256(key.encode("ascii")).digest(), "big") % 100
     if bucket < 80:
         return "train"
     if bucket < 90:
         return "val"
     return "eval"
+
+
+def split_game(game: GameMetadata, *, suite_splits: Mapping[str, Split] | None = None) -> Split:
+    """Assign a game in isolation using its suite override or seed key.
+
+    Use ``TrainingDataset.read(split=...)`` for training and evaluation. It
+    assigns each group using all indexed games linked by pair ID or seed key.
+    """
+    return _split_override(game, suite_splits or {}) or _hash_split(_seed_key(game))
+
+
+def _group_splits(games: Sequence[GameMetadata], suite_splits: Mapping[str, Split]) -> dict[_SeedKey, Split]:
+    # Each seed key already represents all games that share that suite and seed.
+    parents: dict[_SeedKey, _SeedKey] = {}
+    pair_keys: dict[str, _SeedKey] = {}
+
+    def root(key: _SeedKey) -> _SeedKey:
+        while parents[key] != key:
+            parents[key] = parents[parents[key]]
+            key = parents[key]
+        return key
+
+    for game in games:
+        key = _seed_key(game)
+        parents.setdefault(key, key)
+        if (pair_id := game.get("pair_id")) is not None:
+            smaller, larger = sorted((root(key), root(pair_keys.setdefault(pair_id, key))))
+            parents[larger] = smaller
+
+    overrides: dict[_SeedKey, Split] = {}
+    for game in games:
+        if (assignment := _split_override(game, suite_splits)) is not None:
+            key = root(_seed_key(game))
+            overrides[key] = max(overrides.get(key, "train"), assignment, key=_SPLITS.index)
+
+    # Every union keeps the smallest seed key as the root. Ordinary groups
+    # sharing one seed key retain their original hash assignment.
+    groups = {key: overrides.get(key) or _hash_split(key) for key, parent in parents.items() if key == parent}
+    return {key: groups[root(key)] for key in parents}
 
 
 @dataclass(frozen=True)
@@ -148,7 +185,8 @@ class TrainingDataset:
 
         ``winner`` and ``truncated`` come from the runner result. Every row's
         value target must agree with them. Symmetry-augmented training rows
-        are rejected.
+        are rejected. Publish both members of each pair before consumers read
+        the dataset for training or evaluation.
         """
         validate_game(game)
         self.root.mkdir(parents=True, exist_ok=True)
@@ -207,6 +245,11 @@ class TrainingDataset:
     ) -> DatasetRead:
         """Read the last N games by publication order, optionally filtering by split.
 
+        This is the authoritative split assignment. All valid indexed headers
+        are grouped by shared pair IDs and suite/seed keys before applying
+        the recent-game limit. Adding a missing partner or restoring an invalid
+        header can change the assignment of its group.
+
         Invalid rows are reported under ``quarantine/`` with source, line,
         reason and the original line. A report is named by a hash of the shard's
         name and contents, so repeated reads reuse it. Headers that cannot be
@@ -218,13 +261,17 @@ class TrainingDataset:
         if split is not None and split not in _SPLITS:
             raise ValueError(f"invalid split: {split!r}")
         entries, invalid = self._index()
+        assignments = _group_splits([header["game"] for _, header in entries], suite_splits or {}) if split else {}
         if recent_games is not None:
             entries = entries[max(0, len(entries) - recent_games):]
 
-        paths = [
-            path for path, header in entries
-            if split is None or split_game(header["game"], suite_splits=suite_splits) == split
-        ]
+        indexed_games = {}
+        for path, header in entries:
+            game = header["game"]
+            if split is not None and assignments[_seed_key(game)] != split:
+                continue
+            indexed_games[path] = game
+        paths = list(indexed_games)
         paths.extend(path for path, _ in invalid)
         records: list[TrainingRecord] = []
         quarantine: list[dict] = []
@@ -255,7 +302,8 @@ class TrainingDataset:
                     rejected_rows += 1
                     reject(path, line, "unreadable shard header", raw)
             else:
-                if split is not None and split_game(header["game"], suite_splits=suite_splits) != split:
+                # A writer may have changed the game's split metadata since indexing.
+                if split is not None and header["game"] != indexed_games.get(path):
                     continue
 
                 previous = -1

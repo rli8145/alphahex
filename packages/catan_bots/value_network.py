@@ -525,19 +525,21 @@ def load_value_network(
     require_serving_ready: bool = False,
     fallback_on_error: bool = False,
     fallback: ValueNetwork | None = None,
+    missing_ok: bool = True,
 ) -> ValueNetwork | None:
     """Return None for a missing file, or one not serving-ready when that is required.
 
+    With ``missing_ok=False``, a missing file is a retryable read failure.
     An incompatible file raises ``CheckpointError``. Callers that can carry on
     pass ``fallback_on_error`` to log it and get ``fallback``: None, or the
     network already in use during a hot reload.
     """
     target = Path(path) if path is not None else DEFAULT_VALUE_NETWORK_PATH
-    if not target.exists():
-        return None
     try:
         network, metadata = load_value_checkpoint(target)
     except CheckpointError as exc:
+        if missing_ok and isinstance(exc.__cause__, FileNotFoundError):
+            return None
         if not fallback_on_error:
             raise
         outcome = "continuing without it" if fallback is None else "keeping the current network"

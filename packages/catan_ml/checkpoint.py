@@ -47,6 +47,10 @@ class CheckpointError(ValueError):
     """A checkpoint is unreadable or incompatible with the running code."""
 
 
+class RetryableCheckpointError(CheckpointError):
+    """The snapshot could not be read or may reflect an incomplete publish."""
+
+
 class FeatureSchema(TypedDict):
     """Ordered model inputs. ``version`` changes when a feature's meaning does."""
 
@@ -375,7 +379,7 @@ def _verify(
     weights = {name: _float32_values(data["weights"][name], shape, name) for name, shape in shapes.items()}
     digest = weights_digest(weights, shapes)
     if data["weights_digest"] != digest:
-        raise CheckpointError(
+        raise RetryableCheckpointError(
             f"weights digest mismatch: metadata has {_shown(data['weights_digest'])}, tensors hash to {digest!r}"
         )
     if not isinstance(data["training"], dict):
@@ -384,19 +388,32 @@ def _verify(
     return cast(CheckpointMetadata, metadata), weights
 
 
+def decode_checkpoint(
+    raw: bytes, *, source: str | Path, features: FeatureSchema, actions: ActionSchema | None
+) -> tuple[CheckpointMetadata, dict[str, Any]]:
+    """Return verified metadata and float32 weights from one byte snapshot.
+
+    ``source`` labels errors with the checkpoint's origin. An incompatible
+    schema raises ``CheckpointError``. Invalid JSON, UTF-8, or a weight digest
+    mismatch raises ``RetryableCheckpointError`` so callers can try a later read.
+    """
+    try:
+        data = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_keys)
+        return _verify(data, features, actions)
+    except CheckpointError as exc:
+        raise type(exc)(f"{source}: {exc}") from exc
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise RetryableCheckpointError(f"{source}: unreadable checkpoint: {_clip(str(exc))}") from exc
+    except (ValueError, RecursionError) as exc:
+        raise CheckpointError(f"{source}: unreadable checkpoint: {_clip(str(exc))}") from exc
+
+
 def load_checkpoint(
     path: str | Path, *, features: FeatureSchema, actions: ActionSchema | None
 ) -> tuple[CheckpointMetadata, dict[str, Any]]:
-    """Return verified metadata and float32 weights as nested lists.
-
-    ``features`` and ``actions`` describe what the running code expects. Any
-    difference raises ``CheckpointError`` naming the file and the mismatch.
-    Torch is not required.
-    """
+    """Read and verify a checkpoint. A failed read raises ``RetryableCheckpointError``."""
     try:
-        data = json.loads(Path(path).read_bytes().decode("utf-8"), object_pairs_hook=_unique_keys)
-        return _verify(data, features, actions)
-    except CheckpointError as exc:
-        raise CheckpointError(f"{path}: {exc}") from exc
-    except (OSError, ValueError, RecursionError) as exc:
-        raise CheckpointError(f"{path}: unreadable checkpoint: {_clip(str(exc))}") from exc
+        raw = Path(path).read_bytes()
+    except OSError as exc:
+        raise RetryableCheckpointError(f"{path}: unreadable checkpoint: {_clip(str(exc))}") from exc
+    return decode_checkpoint(raw, source=path, features=features, actions=actions)
