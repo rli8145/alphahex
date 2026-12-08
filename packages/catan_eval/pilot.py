@@ -82,6 +82,12 @@ def _load_run(run_dir: Path) -> tuple[dict, list[dict]]:
         raise ValueError(f"unsupported arena report version in {run_dir}")
     with (run_dir / "games.jsonl").open(encoding="utf-8") as stream:
         games = [json.loads(line) for line in stream if line.strip()]
+    for game in games:
+        # Check every record before interpreting or migrating it: a run's records share the
+        # summary's version.
+        record_version = game.get("report_version", summary["report_version"])
+        if record_version not in SUPPORTED_ARENA_REPORT_VERSIONS or record_version != summary["report_version"]:
+            raise ValueError(f"unsupported or mismatched game record version {record_version!r} in {run_dir}")
     if summary["report_version"] < ARENA_REPORT_VERSION:
         _migrate_decisions(games)
     if len(games) != summary["games"]:

@@ -235,3 +235,17 @@ def test_pre_v4_runs_are_migrated_and_unknown_versions_rejected(tmp_path):
     unknown = _write_run(tmp_path / "v1", ["legacy", "greedy"], [(_game(2, 0, 0), _game(2, 1, 1))], report_version=1)
     with pytest.raises(ValueError, match="unsupported arena report version"):
         _load_run(unknown)
+
+
+def test_game_records_with_unsupported_versions_are_rejected(tmp_path):
+    import json as _json
+
+    from catan_eval.pilot import _load_run
+
+    run = _write_run(tmp_path / "v4", ["legacy", "greedy"], [(_game(1, 0, 0), _game(1, 1, 1))])
+    path = run / "games.jsonl"
+    rows = [_json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    rows[0]["report_version"] = 99
+    path.write_text("".join(_json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+    with pytest.raises(ValueError, match="game record version 99"):
+        _load_run(run)
