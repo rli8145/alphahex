@@ -174,8 +174,8 @@ def render_report(summary: dict, *, summary_name: str = "T4.4-action-scorer.summ
     if _is_pilot(summary) and summary["splits"]["eval"]["first_seed"] <= used["pilot_last"]:
         reused = "\n".join((
             "",
-            "- This run's held-out seeds had already been scored by earlier runs of this task",
-            "  with teacher version 1. No model setting was changed in response to those results.",
+            "- This run's held-out seeds had already been scored by earlier runs of this task,",
+            "  made before later fixes from review. No model setting was chosen from those results.",
         ))
     metrics, splits, models = summary["metrics"], summary["splits"], summary["models"]
     held = metrics["eval"]
