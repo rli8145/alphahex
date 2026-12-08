@@ -2,6 +2,7 @@ from collections import Counter
 from copy import deepcopy
 from dataclasses import replace
 from itertools import product
+from pickle import dumps, loads
 from random import Random
 
 import pytest
@@ -14,6 +15,7 @@ from catan_engine.dev_cards import DevCard
 from catan_engine.observation import create_observation
 from catan_engine.replay import ReplayRecorder, StopReason, state_digest
 from catan_engine.resources import ALL_RESOURCES, HexType, Resource
+from catan_engine.scoring import _recompute_longest_road, calculate_longest_road, total_vp, visible_vp
 from catan_engine.state import GameConfig, GameState, initialize_game
 
 
@@ -77,6 +79,26 @@ def _assert_search_position(search, full):
     assert replace(search, action_log=full.action_log, rng_seed=full.rng_seed, players=players) == full
 
 
+def _assert_uncached_scoring(before, after):
+    lengths = [_recompute_longest_road(after.board, after, seat) for seat in (0, 1)]
+    assert [calculate_longest_road(after.board, after, seat) for seat in (0, 1)] == lengths
+    leaders = [seat for seat, length in enumerate(lengths) if length >= 5 and length == max(lengths)]
+    road = leaders[0] if len(leaders) == 1 else before.longest_road_owner if leaders else None
+    assert after.longest_road_owner == road
+
+    knights = [player.played_knights for player in after.players]
+    army = before.largest_army_owner
+    if max(knights) >= 3 and knights[0] != knights[1]:
+        army = knights.index(max(knights))
+    assert after.largest_army_owner == army
+
+    for seat, player in enumerate(after.players):
+        visible = len(player.settlements) + 2 * len(player.cities)
+        visible += 2 * (road == seat) + 2 * (army == seat)
+        assert visible_vp(after, seat) == visible
+        assert total_vp(after, seat) == visible + player.dev_cards[DevCard.VICTORY_POINT] + player.new_dev_cards[DevCard.VICTORY_POINT]
+
+
 def _play_all_paths(seed, *, target_vp, choose):
     """Play one game on all three paths in step; return its digest and action counts."""
     config = GameConfig(
@@ -98,9 +120,11 @@ def _play_all_paths(seed, *, target_vp, choose):
         assert legal == fast_legal == search_legal
         index = choose(policies[checked.current_player], legal)
         counts[legal[index].type] += 1
+        before = search
         checked = rules.apply_action(checked, legal[index], chance=chance)
         fast = rules.apply_legal_action(fast, fast_legal[index], chance=chance)
         search = rules.apply_legal_action(search, search_legal[index], chance=chance, record_history=False)
+        _assert_uncached_scoring(before, search)
         assert fast == checked
         assert state_digest(fast) == state_digest(checked)
         _assert_search_position(search, checked)
@@ -161,6 +185,44 @@ def test_fast_path_skips_legal_generation_and_preserves_roll_validation(monkeypa
     assert after.action_log[-1]["chance"] == {"kind": "roll", "total": 8}
     with pytest.raises(ValueError, match="pass only one"):
         rules.apply_legal_action(state, roll, chance=SeededChance(0), outcome=RollOutcome(8))
+
+
+def test_scoring_memos_are_transient_and_guard_direct_mutations():
+    state = initialize_game(seed=0)
+    state.players[0].roads.add(0)
+    state.players[0].roads_remaining -= 1
+    rules.update_awards(state)
+    assert total_vp(state, 0) == 0
+    assert state._road_lengths[0] is not None
+    assert state._victory_points[0] is not None
+
+    for restored in (GameState.from_dict(state.to_dict()), loads(dumps(state)), deepcopy(state)):
+        assert restored == state
+        assert restored._road_lengths == (None, None)
+        assert restored._victory_points == (None, None)
+        assert restored._road_award is restored._army_award is None
+        assert calculate_longest_road(restored.board, restored, 0) == 1
+
+    clone = state.clone_for_search()
+    clone.players[0].roads.add(1)
+    clone.players[0].new_dev_cards[DevCard.VICTORY_POINT] += 1
+    assert calculate_longest_road(clone.board, clone, 0) == _recompute_longest_road(clone.board, clone, 0)
+    assert total_vp(clone, 0) == 1
+    assert calculate_longest_road(state.board, state, 0) == 1
+    assert total_vp(state, 0) == 0
+
+
+def test_debug_fast_path_cross_checks_cached_lengths(monkeypatch):
+    state = initialize_game(seed=0)
+    state.phase = Phase.MAIN
+    state.players[0].roads.add(0)
+    assert calculate_longest_road(state.board, state, 0) == 1
+    state._road_lengths = (state._road_lengths[0]._replace(length=9), None)
+    end_turn = next(action for action in rules.get_legal_actions(state) if action.type == ActionType.END_TURN)
+
+    monkeypatch.setattr(rules, "CHECK_FAST_PATH", True)
+    with pytest.raises(AssertionError, match="stale road length"):
+        rules.apply_legal_action(state, end_turn, record_history=False)
 
 
 def test_search_clone_detaches_dynamic_fields_and_keeps_public_dev_history():

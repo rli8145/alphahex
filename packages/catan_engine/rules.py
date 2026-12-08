@@ -23,7 +23,7 @@ from catan_engine.dev_cards import DevCard
 from catan_engine.dice import roll_dice
 from catan_engine.resources import ALL_RESOURCES, Resource, normalize_resources
 from catan_engine.robber import can_place_robber_on_hex, eligible_steal_targets, robber_blocks_player
-from catan_engine.scoring import total_vp, update_awards, visible_vp
+from catan_engine.scoring import _assert_scoring_cache, total_vp, update_awards, visible_vp
 from catan_engine.state import GameState
 
 ROAD_COST = {Resource.LUMBER: 1, Resource.BRICK: 1}
@@ -62,8 +62,12 @@ _PHASE_ACTION_TYPES = {
     }),
     Phase.GAME_OVER: frozenset(),
 }
-# Debug switch: make apply_legal_action run is_legal_action too. Set the environment
-# variable before this module is imported, or assign the flag at runtime.
+_AWARD_UPDATE_ACTIONS = frozenset({
+    ActionType.BUILD_ROAD, ActionType.BUILD_SETTLEMENT, ActionType.PLAY_KNIGHT, ActionType.PLAY_ROAD_BUILDING,
+})
+# Debug switch: check full legality on the fast path and compare cached scoring
+# against uncached scoring. Set the environment variable before import or assign
+# the flag at runtime.
 CHECK_FAST_PATH = os.environ.get("CATAN_ENGINE_CHECK_FAST") == "1"
 
 
@@ -260,6 +264,9 @@ def _apply_action(
     else:
         raise ValueError(f"unhandled action {action.action_type}")
 
+    awards_updated = action.type in _AWARD_UPDATE_ACTIONS
+    if awards_updated:
+        update_awards(new_state)
     if record_history:
         entry = action.to_dict()
         if action.action_type == ActionType.STEAL_RESOURCE:
@@ -277,6 +284,8 @@ def _apply_action(
     if action.action_type == ActionType.END_TURN and new_state.phase != Phase.GAME_OVER:
         # A player who already sits at the target wins as soon as their turn begins.
         _maybe_win(new_state, new_state.turn_owner())
+    if CHECK_FAST_PATH:
+        _assert_scoring_cache(state, new_state, awards_updated=awards_updated)
     return new_state
 
 
@@ -529,6 +538,8 @@ def _apply_place_settlement(state: GameState, action: Action) -> None:
     player = state.players[action.player_id]
     player.settlements.add(node_id)
     player.settlements_remaining -= 1
+    state._invalidate_road_length(state.opponent_id(action.player_id))
+    state._invalidate_victory_points(action.player_id)
     state.pending_setup_node = node_id
     if state.setup_step in (4, 6):
         bank = state.bank_counts()
@@ -624,7 +635,6 @@ def _apply_build_road(state: GameState, action: Action, *, free: bool) -> None:
     _place_road_piece(state, action.player_id, int(action.payload["edge_id"]))
     if state.pending_road_building:
         state.pending_road_building -= 1
-    update_awards(state)
 
 
 def _apply_build_settlement(state: GameState, action: Action) -> None:
@@ -632,7 +642,8 @@ def _apply_build_settlement(state: GameState, action: Action) -> None:
     player.subtract_resources(SETTLEMENT_COST)
     player.settlements.add(int(action.payload["node_id"]))
     player.settlements_remaining -= 1
-    update_awards(state)
+    state._invalidate_road_length(state.opponent_id(action.player_id))
+    state._invalidate_victory_points(action.player_id)
 
 
 def _apply_build_city(state: GameState, action: Action) -> None:
@@ -643,6 +654,8 @@ def _apply_build_city(state: GameState, action: Action) -> None:
     player.cities.add(node_id)
     player.settlements_remaining += 1
     player.cities_remaining -= 1
+    state._invalidate_road_length(state.opponent_id(action.player_id))
+    state._invalidate_victory_points(action.player_id)
 
 
 def _apply_buy_dev_card(state: GameState, action: Action, chance: ChanceSource | None) -> DrawOutcome:
@@ -653,6 +666,8 @@ def _apply_buy_dev_card(state: GameState, action: Action, chance: ChanceSource |
     player.subtract_resources(DEV_CARD_COST)
     state.dev_card_deck.remove(outcome.card)
     player.add_dev_card(outcome.card, new=True)
+    if outcome.card == DevCard.VICTORY_POINT:
+        state._invalidate_victory_points(action.player_id)
     state.chance_counters.draw += 1
     return outcome
 
@@ -662,8 +677,8 @@ def _apply_play_knight(state: GameState, action: Action, chance: ChanceSource | 
     player.remove_dev_card(DevCard.KNIGHT)
     player.played_dev_card_this_turn = True
     player.played_knights += 1
+    state._army_award = None
     state.board.robber_hex_id = int(action.payload["robber_hex_id"])
-    update_awards(state)
     state.phase = Phase.MAIN
     target = action.payload.get("target_player")
     return None if target is None else _steal_resource(state, action.player_id, int(target), chance)
@@ -675,7 +690,6 @@ def _apply_play_road_building(state: GameState, action: Action) -> None:
     player.played_dev_card_this_turn = True
     for edge_id in action.payload.get("edge_ids", [])[:2]:
         _place_road_piece(state, action.player_id, int(edge_id))
-    update_awards(state)
 
 
 def _apply_play_year_of_plenty(state: GameState, action: Action) -> None:
@@ -723,6 +737,7 @@ def _place_road_piece(state: GameState, player_id: int, edge_id: int) -> None:
     player = state.players[player_id]
     player.roads.add(edge_id)
     player.roads_remaining -= 1
+    state._invalidate_road_length(player_id)
 
 
 def _distribute_resources(state: GameState, roll_value: int) -> None:
