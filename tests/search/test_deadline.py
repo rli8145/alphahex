@@ -227,3 +227,41 @@ def test_bounded_top_k_matches_a_full_sort() -> None:
     for limit in (1, 6, 40):
         assert _top_by(legal, _discard_cost, limit) == sorted(legal, key=_discard_cost)[:limit]
         assert _top_by(legal, _discard_cost, limit, reverse=True) == sorted(legal, key=_discard_cost, reverse=True)[:limit]
+
+
+def _huge_discard_state():
+    from search_fixtures import discard_state
+
+    from catan_engine.resources import Resource
+
+    state = discard_state()
+    state.players[0].resources = {resource: 19 for resource in Resource}  # 95 cards, discard 47
+    return state
+
+
+def test_discard_nodes_stream_bundles_with_the_same_candidates() -> None:
+    from search_fixtures import discard_state
+
+    from catan_bots.mcts_bot import _candidates_with_priors
+
+    state = discard_state()
+    bot = _bot()
+    streamed, chooser = bot._expansion_candidates(state, 1, random.Random(0))
+    listed = _candidates_with_priors(state, 0, get_legal_actions(state), 6, DEFAULT_WEIGHTS, None, random.Random(0))
+    assert chooser == 0
+    assert streamed == listed
+
+
+def test_huge_discard_ranking_stops_at_the_deadline() -> None:
+    from catan_bots.mcts_bot import _SEARCH_DEADLINE, _DeadlineReached, _discard_cost, _top_by
+    from catan_engine.rules import iter_discard_actions
+
+    state = _huge_discard_state()
+    token = _SEARCH_DEADLINE.set(time.perf_counter() + 0.02)
+    started = time.perf_counter()
+    try:
+        with pytest.raises(_DeadlineReached):
+            _top_by(iter_discard_actions(state), _discard_cost, 6)
+    finally:
+        _SEARCH_DEADLINE.reset(token)
+    assert time.perf_counter() - started <= 0.02 + _TOLERANCE_S

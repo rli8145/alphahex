@@ -13,6 +13,7 @@ from contextvars import ContextVar
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from time import monotonic
+from collections.abc import Iterable
 from typing import Any
 
 from catan_bots.base import Bot
@@ -35,6 +36,7 @@ from catan_engine.rules import (
     can_build_road,
     can_place_settlement,
     get_legal_actions,
+    iter_discard_actions,
     maritime_trade_ratio,
 )
 from catan_engine.scoring import calculate_longest_road, total_vp, visible_vp
@@ -558,6 +560,14 @@ class MCTSBot(Bot):
         self, state: GameState, root_player: int, rng: random.Random
     ) -> tuple[list[tuple[Action, float]], int | None]:
         """Candidates and priors for a new tree node, ranked for the node's actual chooser."""
+        if state.phase == Phase.DISCARD and state.pending_discards:
+            # Rank discard bundles as they stream (T2.7); the full list is never built.
+            # Same result as ranking get_legal_actions with the node's branch limit.
+            chooser = min(state.pending_discards)
+            actions = _top_by(iter_discard_actions(state), _discard_cost, max(1, int(self.branch_limit)))
+            if not actions:
+                return [], None
+            return _priors_for(state, chooser, actions, self.value_network, len(actions) > 1), chooser
         legal_actions = get_legal_actions(state)
         if not legal_actions:
             return [], None
@@ -1035,6 +1045,21 @@ def _candidates_with_priors(
     chooser = _chooser(state, legal_actions, default=player_id)
     policy_probs = _policy_probs(state, value_network, chooser) if len(legal_actions) > 1 else None
     actions = _candidate_actions(state, chooser, legal_actions, branch_limit, weights, value_network, rng, policy_probs)
+    return _priors_for(state, chooser, actions, value_network, len(legal_actions) > 1, policy_probs=policy_probs)
+
+
+def _priors_for(
+    state: GameState,
+    chooser: int,
+    actions: list[Action],
+    value_network: ValueNetwork | None,
+    use_policy: bool = True,
+    *,
+    policy_probs: dict[str, float] | None = None,
+) -> list[tuple[Action, float]]:
+    """Priors for already-chosen candidates: NN policy when available, else heuristic."""
+    if policy_probs is None and use_policy and value_network is not None:
+        policy_probs = _policy_probs(state, value_network, chooser)
     if policy_probs is None:
         return _heuristic_priors(state, chooser, actions)
     raw = [_action_prior(action, policy_probs) for action in actions]
@@ -1083,12 +1108,17 @@ def _rollout(
         _check_deadline()
         if current.phase == Phase.GAME_OVER:
             break
+        if current.phase == Phase.DISCARD:
+            # Stream the bundles (T2.7) instead of materializing every discard.
+            action = _least_valuable_discard(iter_discard_actions(current))
+            if action is None:
+                break
+            current = _apply(current, action, rng)
+            continue
         legal_actions = get_legal_actions(current)
         if not legal_actions:
             break
-        if current.phase == Phase.DISCARD:
-            action = _least_valuable_discard(legal_actions)
-        elif current.phase in {Phase.ROLL, Phase.STEAL}:
+        if current.phase in {Phase.ROLL, Phase.STEAL}:
             action = legal_actions[0]
         elif len(legal_actions) == 1:
             action = legal_actions[0]
@@ -1129,17 +1159,25 @@ _DEADLINE_CHECK_STRIDE = 256
 _CHEAP_CHECK_STRIDE = 16
 
 
-def _top_by(actions: list[Action], key, limit: int, *, reverse: bool = False) -> list[Action]:
-    """``sorted(actions, key=key, reverse=reverse)[:limit]`` with periodic deadline checks
-    and a bounded top-k (discard lists can hold tens of thousands of actions)."""
-    keys = []
-    for index, action in enumerate(actions):
-        if index % _DEADLINE_CHECK_STRIDE == 0:
-            _check_deadline()
-        keys.append(key(action))
-    # Bounded top-k; heapq.nlargest/nsmallest match sorted(...)[:limit], ties included.
-    select = heapq.nlargest if reverse else heapq.nsmallest
-    return [actions[index] for index in select(limit, range(len(actions)), key=keys.__getitem__)]
+def _top_by(actions: Iterable[Action], key, limit: int, *, reverse: bool = False) -> list[Action]:
+    """``sorted(actions, key=key, reverse=reverse)[:limit]`` as a streaming bounded heap.
+
+    ``actions`` may be any iterable (e.g. ``iter_discard_actions``), so a huge discard set
+    is never materialized; the deadline is checked as it streams. Ties keep input order,
+    exactly like the stable sort.
+    """
+
+    def keyed():
+        for index, action in enumerate(actions):
+            if index % _DEADLINE_CHECK_STRIDE == 0:
+                _check_deadline()
+            yield key(action), index, action
+
+    if reverse:
+        best = heapq.nlargest(limit, keyed(), key=lambda item: (item[0], -item[1]))
+    else:
+        best = heapq.nsmallest(limit, keyed(), key=lambda item: (item[0], item[1]))
+    return [action for _key, _index, action in best]
 
 
 def _candidate_actions(
@@ -2078,12 +2116,16 @@ def _discard_cost(action: Action) -> int:
     return sum(_DISCARD_RESOURCE_COST[resource] * count for resource, count in action.payload["resources"].items())
 
 
-def _least_valuable_discard(legal_actions: list[Action]) -> Action:
-    best, best_cost = legal_actions[0], _discard_cost(legal_actions[0])
+def _least_valuable_discard(legal_actions: Iterable[Action]) -> Action | None:
+    """The first cheapest discard (like ``min``); streams any iterable with deadline checks.
+
+    Returns None only for an empty iterable (a list from ``get_legal_actions`` never is).
+    """
+    best, best_cost = None, None
     for index, action in enumerate(legal_actions):
         if index % _DEADLINE_CHECK_STRIDE == 0:
             _check_deadline()
         cost = _discard_cost(action)
-        if cost < best_cost:
+        if best_cost is None or cost < best_cost:
             best, best_cost = action, cost
     return best
