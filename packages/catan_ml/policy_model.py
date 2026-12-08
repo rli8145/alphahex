@@ -13,6 +13,7 @@ from __future__ import annotations
 import copy
 from collections import Counter
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from math import isfinite
 from pathlib import Path
 from typing import Any, Literal
@@ -85,86 +86,106 @@ def candidate_logits(scores: Tensor, candidates: np.ndarray) -> Tensor:
     return torch.where(index >= 0, scores[index.clamp(min=0)], 0.0).sum(dim=1)
 
 
-def centre_discard_scores(scores: Tensor, options: Sequence[Sequence[int]], size: int) -> Tensor:
-    """Subtract from each resource's scores the largest one a complete bundle can use.
+@dataclass(frozen=True)
+class DiscardTables:
+    """The scorer's distribution over every legal bundle, without listing them.
 
-    A bundle takes one component per resource, so this shifts every bundle's
-    score by the same amount and leaves its probability unchanged. Without it a
-    large common offset swallows the normalizer and the differences between
-    bundles. Compute the normalizer and any bundle's score from the same result.
-    The shift is detached: its gradient contributions cancel.
+    ``shortfalls[r][c, k]`` is how far discarding ``k`` of resource ``r`` with
+    ``c`` cards still to choose ends below the best way to finish. It is never
+    positive, and every state has a zero. A bundle's shortfalls add up to its
+    score minus ``best_score``, so no large common offset is left to swallow the
+    differences between bundles.
     """
-    capacity = sum(len(row) - 1 for row in options)
-    centred = scores.clone()
-    for row in options:
-        index = torch.tensor(row)
-        # Counts below this leave more cards than the other resources hold.
-        fewest = max(0, size - (capacity - (len(row) - 1)))
-        usable = scores[index[fewest: size + 1]]
-        if not len(usable):
-            raise ValueError("no legal discard bundle")
-        centred[index] = scores[index] - usable.max().detach()
-    return centred
+
+    shortfalls: tuple[Tensor, ...]
+    log_normalizer: Tensor
+    size: int
+    best_score: float
+
+    def relative_score(self, counts: Sequence[int]) -> Tensor:
+        """The bundle's score minus the best bundle's."""
+        remaining, total = self.size, self.log_normalizer.new_zeros(())
+        for table, count in zip(self.shortfalls, counts, strict=True):
+            total = total + table[remaining, count]
+            remaining -= count
+        return total
+
+    def log_probability(self, counts: Sequence[int]) -> Tensor:
+        """The sum of the bundle's component scores minus the log-partition."""
+        return self.relative_score(counts) - self.log_normalizer
+
+    @property
+    def log_partition(self) -> Tensor:
+        """For inspection. Subtracting it from a bundle score would round, so use log_probability."""
+        return self.best_score + self.log_normalizer
+
+    def best(self, tolerance: float = 1e-5) -> tuple[tuple[int, ...], int]:
+        """The best bundle by strict comparison, and how many are within ``tolerance`` of it."""
+        tables = [table.detach().tolist() for table in self.shortfalls]
+        counts, remaining = [], self.size
+        for table in tables:
+            row = table[remaining]
+            counts.append(row.index(max(row)))
+            remaining -= counts[-1]
+        # Shortfalls only add up downwards, so a prefix beyond the tolerance stays there.
+        near: dict[int, Counter] = {self.size: Counter({0.0: 1})}
+        for table in tables:
+            step: dict[int, Counter] = {}
+            for remaining, prefixes in near.items():
+                for count, shortfall in enumerate(table[remaining]):
+                    for total, number in prefixes.items():
+                        if total + shortfall >= -tolerance:
+                            step.setdefault(remaining - count, Counter())[total + shortfall] += number
+            near = step
+        return tuple(counts), sum(near[0].values())
 
 
-def discard_log_partition(scores: Tensor, options: Sequence[Sequence[int]], size: int) -> Tensor:
-    """log of the sum of exp(bundle score) over all bundles, one resource at a time.
+def discard_tables(scores: Tensor, options: Sequence[Sequence[int]], size: int) -> DiscardTables:
+    """A convolution over resources, indexed by the cards still to be discarded.
 
-    ``reached`` holds only the totals some prefix can make, which are always
-    ``0..len(reached) - 1``. No placeholder score stands for an impossible
-    total, so any finite component scores are summed exactly, and every row of
-    each step keeps a finite entry, which keeps the gradients finite.
+    A best-completion pass runs in exact integer arithmetic (every float is an
+    integer over a power of two), so shortfalls are exact before their single
+    rounding. The log-sum-exp pass then runs over the shortfalls. Gradients flow
+    through the scores; the best completions are constants, which cancel.
     """
-    reached = scores.new_zeros(1)
-    for row in options:
-        totals = torch.arange(min(size + 1, len(reached) + len(row) - 1))
-        before = totals[:, None] - torch.arange(len(row))[None, :]
-        possible = (before >= 0) & (before < len(reached))
-        table = reached[before.clamp(0, len(reached) - 1)] + scores[torch.tensor(row)]
-        reached = torch.logsumexp(table.masked_fill(~possible, float("-inf")), dim=1)
-    if len(reached) <= size:
-        raise ValueError("no legal discard bundle")
-    return reached[size]
+    ratios = [value.as_integer_ratio() for value in scores.detach().double().tolist()]
+    scale = max(denominator for _, denominator in ratios)
+    exact = [numerator * (scale // denominator) for numerator, denominator in ratios]
 
-
-def discard_best(
-    scores: Sequence[float], options: Sequence[Sequence[int]], size: int, *, tolerance: float = 1e-5,
-) -> tuple[float, int, tuple[int, ...]]:
-    """Return the highest bundle score, how many bundles tie with it, and the best bundle.
-
-    The returned bundle is chosen by strict comparison. The count includes every
-    bundle within ``tolerance`` of the highest score.
-    """
-    # For each total: the strict best (score, counts), and the number of prefixes
-    # at each score within tolerance of it. A prefix further behind can't end in
-    # a bundle within tolerance. Distinct scores are kept so gaps don't add up.
-    best: dict[int, tuple[float, tuple[int, ...]]] = {0: (0.0, ())}
-    near: dict[int, dict[float, int]] = {0: {0.0: 1}}
-    for row in options:
-        step: dict[int, tuple[float, tuple[int, ...]]] = {}
-        step_near: dict[int, Counter] = {}
-        for total, (score, counts) in best.items():
-            for count, component in enumerate(row[: size - total + 1]):
-                reached = total + count
-                value = score + scores[component]
-                if reached not in step or value > step[reached][0]:
-                    step[reached] = (value, (*counts, count))
-                bucket = step_near.setdefault(reached, Counter())
-                for prefix, number in near[total].items():
-                    bucket[prefix + scores[component]] += number
+    # best[c]: the highest exact score of the later resources taking exactly c cards.
+    best = [0]
+    values: list[list[list[float]]] = []
+    for row in reversed(options):
+        step, shortfalls = [], []
+        for remaining in range(min(size + 1, len(best) + len(row) - 1)):
+            choices = {
+                count: exact[component] + best[remaining - count]
+                for count, component in enumerate(row[: remaining + 1])
+                if remaining - count < len(best)
+            }
+            step.append(max(choices.values()))
+            shortfalls.append([
+                (choices[count] - step[-1]) / scale if count in choices else float("-inf")
+                for count in range(len(row))
+            ])
         best = step
-        near = {
-            total: {value: number for value, number in bucket.items() if value >= best[total][0] - tolerance}
-            for total, bucket in step_near.items()
-        }
-    if size not in best:
+        values.append(shortfalls)
+    if size >= len(best):
         raise ValueError("no legal discard bundle")
-    value, counts = best[size]
-    return value, sum(near[size].values()), counts
 
-
-def bundle_score(scores: Tensor, options: Sequence[Sequence[int]], counts: Sequence[int]) -> Tensor:
-    return sum(scores[row[count]] for row, count in zip(options, counts, strict=True))
+    log_ways = scores.new_zeros(1, dtype=torch.float64)
+    tables: list[Tensor] = []
+    for row, shortfalls in zip(reversed(options), values, strict=True):
+        table = torch.tensor(shortfalls, dtype=torch.float64)
+        chosen = scores.double()[torch.tensor(row)]
+        # Zero in value: it only connects each shortfall to its component's gradient.
+        table = table + (chosen - chosen.detach())
+        before = torch.arange(len(table))[:, None] - torch.arange(len(row))[None, :]
+        possible = torch.isfinite(table)
+        total = table + log_ways[before.clamp(0, len(log_ways) - 1)]
+        log_ways = torch.logsumexp(total.masked_fill(~possible, float("-inf")), dim=1)
+        tables.append(table)
+    return DiscardTables(tuple(reversed(tables)), log_ways[size], size, best[size] / scale)
 
 
 def scorer_losses(model: PolicyNetwork, samples: Sequence[PolicySample]) -> Tensor:
@@ -194,14 +215,11 @@ def scorer_losses(model: PolicyNetwork, samples: Sequence[PolicySample]) -> Tens
     for row, sample in enumerate(samples):
         if sample.discard is None:
             continue
-        local = centre_discard_scores(
+        tables = discard_tables(
             scores[offsets[row]: offsets[row + 1]], sample.discard.options, sample.discard.size,
         )
-        expected = sum(
-            probability * bundle_score(local, sample.discard.options, counts)
-            for counts, probability in sample.bundles
-        )
-        losses[row] = discard_log_partition(local, sample.discard.options, sample.discard.size) - expected
+        loss = -sum(probability * tables.log_probability(counts) for counts, probability in sample.bundles)
+        losses[row] = loss.to(scores.dtype)
     return torch.stack(losses)
 
 
@@ -348,8 +366,8 @@ def action_probabilities(
         }
     context = torch.tensor(context_features(observation), dtype=torch.float32)
     if discard is not None:
-        scores = centre_discard_scores(_score(model, context, discard.components), discard.options, discard.size)
-        logits = torch.stack([bundle_score(scores, discard.options, discard.counts(action)) for action in actions])
+        tables = discard_tables(_score(model, context, discard.components), discard.options, discard.size)
+        logits = torch.stack([tables.relative_score(discard.counts(action)) for action in actions])
     else:
         encoding = encode_actions(observation, actions)
         scores = _score(model, context, encoding.components)
@@ -384,9 +402,11 @@ def _score(model: PolicyNetwork, context: Tensor, components: Sequence[Sequence[
     return model(torch.cat((context.expand(len(block), -1), block), dim=1)).squeeze(-1)
 
 
-def _discard_scores(model: PolicyNetwork, observation: Observation, encoding: DiscardEncoding) -> Tensor:
+def _discard_distribution(
+    model: PolicyNetwork, observation: Observation, encoding: DiscardEncoding,
+) -> DiscardTables:
     context = torch.tensor(context_features(observation), dtype=torch.float32)
-    return centre_discard_scores(_score(model, context, encoding.components), encoding.options, encoding.size)
+    return discard_tables(_score(model, context, encoding.components), encoding.options, encoding.size)
 
 
 @torch.inference_mode()
@@ -396,15 +416,12 @@ def discard_log_probability(model: PolicyNetwork, observation: Observation, acti
     counts = encoding.counts(action)
     if counts is None:
         return float("-inf")
-    scores = _discard_scores(model, observation, encoding)
-    partition = discard_log_partition(scores, encoding.options, encoding.size)
-    return (bundle_score(scores, encoding.options, counts) - partition).item()
+    return _discard_distribution(model, observation, encoding).log_probability(counts).item()
 
 
 @torch.inference_mode()
 def best_discard(model: PolicyNetwork, observation: Observation) -> Action:
     """The scorer's most probable bundle, without listing bundles."""
     encoding = encode_discard(observation)
-    scores = _discard_scores(model, observation, encoding)
-    _, _, counts = discard_best(scores.tolist(), encoding.options, encoding.size)
+    counts, _ = _discard_distribution(model, observation, encoding).best()
     return encoding.action(counts)

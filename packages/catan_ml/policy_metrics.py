@@ -21,15 +21,7 @@ from collections.abc import Mapping, Sequence
 import numpy as np
 import torch
 
-from .policy_model import (
-    PolicyNetwork,
-    bundle_score,
-    candidate_logits,
-    centre_discard_scores,
-    component_scores,
-    discard_best,
-    discard_log_partition,
-)
+from .policy_model import PolicyNetwork, candidate_logits, component_scores, discard_tables
 from .policy_samples import PolicySample
 from .value_metrics import _game_bootstrap_intervals
 
@@ -85,16 +77,13 @@ def scorer_rows(model: PolicyNetwork, samples: Sequence[PolicySample], batch_siz
                     torch.log_softmax(logits, dim=0).numpy(), sample.target.astype(np.float64), sample.labels,
                 ))
                 continue
-            options, size = sample.discard.options, sample.discard.size
-            values = centre_discard_scores(local.double(), options, size)
-            partition = discard_log_partition(values, options, size).item()
-            best, ties, _ = discard_best(values.tolist(), options, size, tolerance=_TIE)
+            tables = discard_tables(local, sample.discard.options, sample.discard.size)
+            _, ties = tables.best(_TIE)
             target_best = max(probability for _, probability in sample.bundles)
             cross_entropy, hits = 0.0, 0
             for counts, probability in sample.bundles:
-                score = bundle_score(values, options, counts).item()
-                cross_entropy += probability * (partition - score)
-                hits += probability >= target_best - _TIE and score >= best - _TIE
+                cross_entropy -= probability * tables.log_probability(counts).item()
+                hits += probability >= target_best - _TIE and tables.relative_score(counts).item() >= -_TIE
             rows.append([hits / ties, cross_entropy, 1.0, 0.0])
     return np.asarray(rows)
 

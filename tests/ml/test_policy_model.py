@@ -1,5 +1,7 @@
 import json
 import math
+import random
+from fractions import Fraction
 from itertools import product
 
 import pytest
@@ -15,19 +17,16 @@ from catan_engine.observation import create_observation
 from catan_engine.resources import Resource
 from catan_engine.rules import get_legal_actions
 from catan_engine.state import GameState
-from catan_ml.action_features import decode_action_id
+from catan_ml.action_features import decode_action_id, encode_discard
 from catan_ml.checkpoint import CheckpointError
 from catan_ml.policy_metrics import scorer_rows
 from catan_ml.policy_model import (
     PolicyNetwork,
     action_probabilities,
     best_discard,
-    bundle_score,
     candidate_logits,
-    discard_best,
-    discard_log_partition,
     discard_log_probability,
-    centre_discard_scores,
+    discard_tables,
     fit_policy,
     flat_losses,
     load_policy_model,
@@ -100,53 +99,182 @@ def test_loss_matches_a_hand_computed_example():
     assert candidate_logits(torch.tensor([1.0, 2.0, 4.0]), np.array([[2, -1], [0, 1]])).tolist() == [4.0, 3.0]
 
 
-def test_discard_recursion_matches_enumeration():
-    scores = torch.tensor([0.3, -0.4, 1.1, 0.0, 0.7, -0.2, 0.5, 0.9], requires_grad=True)
-    options = ((0, 1, 2), (3, 4), (5, 6, 7))
-    size = 3
-    bundles = [
-        counts for counts in product(range(3), range(2), range(3)) if sum(counts) == size
-    ]
-    totals = [sum(scores[row[count]] for row, count in zip(options, counts, strict=True)) for counts in bundles]
-    expected = torch.logsumexp(torch.stack(totals), dim=0)
-    partition = discard_log_partition(scores, options, size)
-    assert partition.item() == pytest.approx(expected.item())
-    gradient, = torch.autograd.grad(partition, scores)
-    assert torch.isfinite(gradient).all()
-    assert gradient.sum().item() == pytest.approx(3.0)  # one component per resource
-
-    best, ties, counts = discard_best(scores.tolist(), options, size)
-    values = [total.item() for total in totals]
-    assert best == pytest.approx(max(values))
-    assert ties == sum(value > max(values) - 1e-5 for value in values)
-    assert values[bundles.index(counts)] == pytest.approx(best)
-    assert discard_best([0.0] * 8, options, size)[1] == len(bundles)
+def _bundles(options, size):
+    return [counts for counts in product(*(range(len(row)) for row in options)) if sum(counts) == size]
 
 
-def test_discard_recursion_ignores_impossible_totals_at_any_scale():
+def _exact_log_probabilities(values, options, size):
+    """The reference: every bundle's score summed and compared as exact rationals."""
+    bundles = _bundles(options, size)
+    totals = [sum(Fraction(values[row[k]]) for row, k in zip(options, counts, strict=True)) for counts in bundles]
+    top = max(totals)
+    relative = [float(total - top) for total in totals]
+    normalizer = math.log(sum(math.exp(value) for value in relative))
+    return {counts: value - normalizer for counts, value in zip(bundles, relative, strict=True)}
+
+
+def test_discard_convolution_matches_enumeration():
+    values = [0.3, -0.4, 1.1, 0.0, 0.7, -0.2, 0.5, 0.9]
+    scores = torch.tensor(values, dtype=torch.float64, requires_grad=True)
+    options, size = ((0, 1, 2), (3, 4), (5, 6, 7)), 3
+    expected = _exact_log_probabilities(values, options, size)
+    tables = discard_tables(scores, options, size)
+    for counts, log_probability in expected.items():
+        assert tables.log_probability(counts).item() == pytest.approx(log_probability, abs=1e-12)
+    totals = [sum(values[row[k]] for row, k in zip(options, counts, strict=True)) for counts in expected]
+    assert tables.best_score == pytest.approx(max(totals))
+    assert tables.log_partition.item() == pytest.approx(math.log(sum(math.exp(total) for total in totals)))
+    # The log-partition's gradient is each component's marginal probability.
+    gradient, = torch.autograd.grad(tables.log_normalizer, scores)
+    for row_index, row in enumerate(options):
+        for count, component in enumerate(row):
+            marginal = sum(math.exp(value) for counts, value in expected.items() if counts[row_index] == count)
+            assert gradient[component].item() == pytest.approx(marginal)
+
+    counts, ties = tables.best()
+    assert expected[counts] == max(expected.values())
+    assert ties == sum(value > max(expected.values()) - 1e-5 for value in expected.values())
+    assert discard_tables(torch.zeros(8), options, size).best()[1] == len(expected)
+
+
+def test_discard_convolution_ignores_impossible_totals_at_any_scale():
     # The only bundle of two takes one card of each, and its components are tiny.
-    # A finite stand-in for impossible totals would outweigh it.
     options = ((0, 1), (2, 3))
     scores = torch.tensor([0.0, -1e10, 0.0, -1e10], requires_grad=True)
-    partition = discard_log_partition(scores, options, 2)
-    assert partition.item() == pytest.approx(-2e10)
-    gradient, = torch.autograd.grad(partition, scores)
-    assert gradient.tolist() == [0.0, 1.0, 0.0, 1.0]
+    tables = discard_tables(scores, options, 2)
+    assert tables.log_partition.item() == pytest.approx(-2e10)
+    assert tables.log_probability((1, 1)).item() == 0.0
+    gradient, = torch.autograd.grad(tables.log_normalizer, scores)
+    assert torch.isfinite(gradient).all()
     with pytest.raises(ValueError, match="no legal discard"):
-        discard_log_partition(scores, options, 3)
+        discard_tables(scores, options, 3)
 
 
 def test_discard_argmax_is_strict_while_ties_use_the_tolerance():
     options = ((0, 1), (2, 3))
     # Each bundle of one card leads by 5e-6 in turn, well inside the tie tolerance.
-    for scores, best in (([0.0, 5e-6, 0.0, 0.0], (1, 0)), ([0.0, 0.0, 0.0, 5e-6], (0, 1))):
-        value, ties, counts = discard_best(scores, options, 1)
-        assert (value, counts, ties) == (5e-6, best, 2)
+    for values, best in (([0.0, 5e-6, 0.0, 0.0], (1, 0)), ([0.0, 0.0, 0.0, 5e-6], (0, 1))):
+        tables = discard_tables(torch.tensor(values, dtype=torch.float64), options, 1)
+        assert tables.best() == (best, 2)
+        assert tables.best_score == 5e-6
     # Gaps of 8e-6 don't chain into a tie with a bundle 1.6e-5 behind the best.
     options = ((0, 1, 2), (3, 4, 5))
-    value, ties, counts = discard_best([0.0, 8e-6, 1.6e-5, 0.0, 0.0, 0.0], options, 2)
-    assert (counts, ties) == ((2, 0), 2)
-    assert value == 1.6e-5
+    values = torch.tensor([0.0, 8e-6, 1.6e-5, 0.0, 0.0, 0.0], dtype=torch.float64)
+    assert discard_tables(values, options, 2).best() == ((2, 0), 2)
+
+
+class _Fixed:
+    """A scorer whose component logits are prescribed."""
+
+    kind = "scorer"
+
+    def __init__(self, values):
+        self.values = torch.tensor(values, dtype=torch.float32)
+
+    def __call__(self, inputs):
+        assert len(inputs) == len(self.values)
+        return self.values[:, None]
+
+
+def _check_all_paths(state, logit, *, tolerance=1e-6):
+    """Listed inference, factorized inference, loss and metrics against exact enumeration.
+
+    ``logit(resource, count)`` gives each component's score.
+    """
+    observation = create_observation(state, state.current_player)
+    encoding = encode_discard(observation)
+    values = [0.0] * len(encoding.components)
+    for resource, row in enumerate(encoding.options):
+        for count, component in enumerate(row):
+            values[component] = logit(resource, count)
+    model = _Fixed(values)
+    values = model.values.tolist()
+    expected = _exact_log_probabilities(values, encoding.options, encoding.size)
+    legal = sorted(canonical_action_id(action) for action in get_legal_actions(state))
+    assert len(legal) == len(expected)
+    listed = action_probabilities(model, observation, legal)
+    target = legal[len(legal) // 2]
+    for action_id in legal:
+        action = decode_action_id(action_id)
+        reference = expected[encoding.counts(action)]
+        assert discard_log_probability(model, observation, action) == pytest.approx(
+            reference, rel=1e-6, abs=tolerance,
+        )
+        assert listed[action_id] == pytest.approx(math.exp(reference), abs=tolerance)
+    row = dict(_record(state, {0: 1}), visit_counts={target: 1})
+    sample = policy_sample(row)
+    reference = expected[encoding.counts(decode_action_id(target))]
+    assert scorer_losses(model, [sample]).item() == pytest.approx(-reference, rel=1e-6, abs=tolerance)
+    top1, cross_entropy, _, _ = scorer_rows(model, [sample])[0]
+    assert cross_entropy == pytest.approx(-reference, rel=1e-6, abs=tolerance)
+    best = max(expected.values())
+    ties = sum(value >= best - 1e-5 for value in expected.values())
+    assert top1 == pytest.approx((reference >= best - 1e-5) / ties)
+    assert expected[encoding.counts(best_discard(model, observation))] == pytest.approx(best, abs=tolerance)
+    return expected
+
+
+def _forty_bundle_position(positions):
+    state = positions[Phase.DISCARD, 0].clone()
+    state.players[0].resources = dict(zip(Resource, (0, 2, 3, 3, 4), strict=True))
+    legal = [canonical_action_id(action) for action in get_legal_actions(state)]
+    return state, legal
+
+
+@pytest.mark.parametrize("scale", [1e9, 2.0**65], ids=["1e9", "2**65"])
+def test_count_proportional_logits_leave_every_bundle_equally_likely(positions, scale):
+    # Every bundle discards six cards, so all forty scores are the same.
+    state, legal = _forty_bundle_position(positions)
+    assert len(legal) == 40
+    expected = _check_all_paths(state, lambda resource, count: scale * count)
+    assert list(expected.values()) == pytest.approx([-math.log(40)] * 40)
+
+
+@pytest.mark.parametrize("scale", [1e9, 2.0**65], ids=["1e9", "2**65"])
+def test_a_zero_count_bonus_survives_a_huge_common_offset(positions, scale):
+    state, _ = _forty_bundle_position(positions)
+    expected = _check_all_paths(state, lambda resource, count: scale * count if count else 0.5)
+    # More untouched resources means a higher probability, by e**0.5 each.
+    untouched = {counts: sum(count == 0 for count in counts) for counts in expected}
+    low, high = min(untouched, key=untouched.get), max(untouched, key=untouched.get)
+    assert expected[high] - expected[low] == pytest.approx(0.5 * (untouched[high] - untouched[low]))
+    assert len(set(untouched.values())) > 1
+
+
+def test_a_huge_constant_bias_keeps_every_bundles_probability(positions):
+    state, legal = _forty_bundle_position(positions)
+    model = PolicyNetwork("scorer", 8).eval()
+    with torch.no_grad():
+        for parameter in model.parameters():
+            parameter.zero_()
+        model.output.bias.fill_(1e9)
+    observation = create_observation(state, 0)
+    assert list(action_probabilities(model, observation, legal).values()) == pytest.approx([1 / 40] * 40)
+    for action_id in legal:
+        assert discard_log_probability(model, observation, decode_action_id(action_id)) == pytest.approx(-math.log(40))
+
+
+@pytest.mark.parametrize("seed", range(40))
+def test_listed_and_factorized_paths_agree_on_random_hands_and_scales(positions, seed):
+    rng = random.Random(seed)
+    state = positions[Phase.DISCARD, 0].clone()
+    while True:
+        hand = [rng.randint(0, 6) for _ in Resource]
+        if 10 <= sum(hand) <= 14:
+            break
+    state.players[0].resources = dict(zip(Resource, hand, strict=True))
+    # A large per-card term common to all bundles, large per-resource offsets, and small
+    # differences that matter. The reference uses the values as float32 rounds them.
+    per_card = rng.choice([0.0, 1.0, 2.0**20, 2.0**40, 2.0**65])
+    offsets = [rng.choice([0.0, 2.0**18, -(2.0**30)]) for _ in Resource]
+
+    def logit(resource, count):
+        detail = rng.randint(-8, 8) / 4
+        if count == 0:
+            return detail if not offsets[resource] else offsets[resource]
+        return per_card * count + (offsets[resource] or detail * (per_card < 2.0**20))
+
+    _check_all_paths(state, logit)
 
 
 @pytest.mark.parametrize("kind", ["scorer", "flat"])
@@ -190,14 +318,7 @@ def test_discard_probabilities_agree_with_the_listed_legal_set(positions):
     assert discard_log_probability(model, observation, too_many) == float("-inf")
 
 
-def _forty_bundle_position(positions):
-    state = positions[Phase.DISCARD, 0].clone()
-    state.players[0].resources = dict(zip(Resource, (0, 2, 3, 3, 4), strict=True))
-    legal = [canonical_action_id(action) for action in get_legal_actions(state)]
-    return state, legal
-
-
-def test_a_huge_common_logit_offset_keeps_every_bundles_probability(positions):
+def test_a_huge_common_logit_offset_gives_the_expected_loss(positions):
     state, legal = _forty_bundle_position(positions)
     assert len(legal) == 40
     observation = create_observation(state, 0)
@@ -221,30 +342,16 @@ def test_a_huge_common_logit_offset_keeps_every_bundles_probability(positions):
     assert canonical_action_id(best_discard(model, observation)) in legal
 
 
-def test_centring_uses_only_counts_that_complete_a_bundle():
+def test_infeasible_counts_do_not_affect_the_distribution():
     # Five cards from ten lumber and one brick: lumber counts 0-3 can't complete
-    # a bundle, so their huge scores must not set lumber's offset.
+    # a bundle, so their huge scores must not matter.
     options = ((0, 1, 2, 3, 4, 5), (6, 7))
     scores = torch.tensor([1e9, 1e9, 1e9, 1e9, 0.25, 1.0, 0.0, 0.5])
-    centred = centre_discard_scores(scores, options, 5)
-    assert centred[4:6].tolist() == [-0.75, 0.0] and centred[6:].tolist() == [-0.5, 0.0]
-    partition = discard_log_partition(centred, options, 5)
+    tables = discard_tables(scores, options, 5)
     # The bundles are (5, 0) and (4, 1).
-    assert partition.item() == pytest.approx(math.log(math.exp(-0.5) + math.exp(-0.75)))
-
-
-def test_per_resource_offsets_do_not_change_a_bundles_probability():
-    options = ((0, 1, 2), (3, 4), (5, 6, 7))
-    base = torch.tensor([0.0, 0.5, -0.25, 1.0, 0.0, 0.25, 0.75, -1.0])
-    shifted = base + torch.tensor([2.0**24] * 3 + [-(2.0**22)] * 2 + [0.0] * 3)
-    # float32 keeps the shifted values to the nearest two or half, so compare
-    # with the same rounding applied before the shift.
-    rounded = torch.cat([shifted[:3] - 2.0**24, shifted[3:5] + 2.0**22, shifted[5:]])
-    for scores, expected in ((base, base), (shifted, rounded)):
-        centred = centre_discard_scores(scores, options, 3)
-        probability = bundle_score(centred, options, (1, 0, 2)) - discard_log_partition(centred, options, 3)
-        reference = bundle_score(expected, options, (1, 0, 2)) - discard_log_partition(expected, options, 3)
-        assert probability.item() == pytest.approx(reference.item(), abs=1e-6)
+    normalizer = math.log(math.exp(1.0) + math.exp(0.75))
+    assert tables.log_probability((5, 0)).item() == pytest.approx(1.0 - normalizer)
+    assert tables.log_probability((4, 1)).item() == pytest.approx(0.75 - normalizer)
 
 
 @pytest.mark.parametrize("kind", ["scorer", "flat"])
