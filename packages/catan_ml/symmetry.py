@@ -15,7 +15,8 @@ engine's adjacency when this module is imported.
 Augmented rows are correlated views of one decision. They keep the original
 ``game`` metadata, so a split by game keeps all 12 together. ``board_seed``
 still names the board that was played, which differs from a transformed one.
-They are for use in memory at training time: a shard holds one row per ply.
+Every augmented row, including the identity view, carries a symmetry index.
+The dataset writer rejects these rows so they stay in memory at training time.
 """
 
 from __future__ import annotations
@@ -28,14 +29,20 @@ from typing import cast
 
 from catan_engine.actions import Action, ActionType
 from catan_engine.board import Board, create_standard_board, standard_geometry
-from catan_engine.observation import OBSERVATION_VERSION, Observation
-from catan_engine.state import RULES_VERSION, GameState
+from catan_engine.observation import BoardObservation, Observation, observation_from_dict
+from catan_engine.state import GameState
 
 from ._validation import _validate_action_id, _version, load_json
 from .schema import ActionId, TrainingRecord, canonical_action_id
 
 # Covers the numbering of SYMMETRIES and the direction of its permutations.
 SYMMETRY_VERSION = 1
+
+
+class AugmentedTrainingRecord(TrainingRecord):
+    """In-memory view with the symmetry index relative to the source row."""
+
+    symmetry: int
 
 
 @dataclass(frozen=True)
@@ -259,7 +266,7 @@ def _copy_json(value):
     return value
 
 
-def _board_dict_topology(board: dict) -> tuple:
+def _board_dict_topology(board: BoardObservation) -> tuple:
     return (
         {key: (tile["id"], tile["node_ids"]) for key, tile in board["hexes"].items()},
         {key: (node["id"], node["hex_ids"], node["edge_ids"]) for key, node in board["nodes"].items()},
@@ -267,10 +274,10 @@ def _board_dict_topology(board: dict) -> tuple:
     )
 
 
-_STANDARD_DICT_TOPOLOGY = _board_dict_topology(_REFERENCE.to_dict())
+_STANDARD_DICT_TOPOLOGY = _board_dict_topology(cast(BoardObservation, _REFERENCE.to_dict()))
 
 
-def _transform_board_dict(board: dict, symmetry: Symmetry) -> dict:
+def _transform_board_dict(board: BoardObservation, symmetry: Symmetry) -> BoardObservation:
     """``transform_board`` on the serialized form, without building a Board."""
     if _board_dict_topology(board) != _STANDARD_DICT_TOPOLOGY:
         raise ValueError("symmetries are defined for the standard board topology only")
@@ -287,19 +294,13 @@ def _transform_board_dict(board: dict, symmetry: Symmetry) -> dict:
 def transform_observation(observation: Observation, symmetry: Symmetry) -> Observation:
     """Return the same seat's view of the transformed state, fully detached.
 
-    Rejects other observation and rules versions. Otherwise the input is taken
-    to be a valid observation, as the dataset reader and writer ensure.
+    Requires the current wire schema, which excludes private runner fields.
     """
-    if (
-        observation["observation_version"] != OBSERVATION_VERSION
-        or observation["rules_version"] != RULES_VERSION
-    ):
-        raise ValueError("unsupported observation_version or rules_version")
+    result = observation_from_dict(cast(dict, observation))
 
     def moved(ids: list[int], mapping: tuple[int, ...]) -> list[int]:
         return sorted(mapping[_index(item, mapping)] for item in ids)
 
-    result = _copy_json(observation)
     result["board"] = _transform_board_dict(result["board"], symmetry)
     result["robber_hex_id"] = result["board"]["robber_hex_id"]
     if result["pending_setup_node"] is not None:
@@ -311,14 +312,15 @@ def transform_observation(observation: Observation, symmetry: Symmetry) -> Obser
     result["own_settlements"] = moved(result["own_settlements"], symmetry.node_map)
     result["own_cities"] = moved(result["own_cities"], symmetry.node_map)
     result["own_roads"] = moved(result["own_roads"], symmetry.edge_map)
-    return cast(Observation, result)
+    return result
 
 
-def transform_record(record: TrainingRecord, symmetry: Symmetry) -> TrainingRecord:
-    """Return a detached training row for the transformed position.
+def transform_record(record: TrainingRecord, symmetry: Symmetry) -> AugmentedTrainingRecord:
+    """Return a detached, in-memory training row for the transformed position.
 
     The observation, played action, legal mask, visit counts and teacher action
     move together. Outcome, provenance and game metadata are unchanged.
+    When transforming a previously augmented row, compose the symmetry indices.
     """
     _version(record["version"])
     teacher = record["teacher_action_id"]
@@ -334,10 +336,15 @@ def transform_record(record: TrainingRecord, symmetry: Symmetry) -> TrainingReco
     result["legal_mask"] = sorted(moved.values())
     result["visit_counts"] = {moved[item]: count for item, count in record["visit_counts"].items()}
     result["teacher_action_id"] = None if teacher is None else moved[teacher]
-    return cast(TrainingRecord, result)
+    applied = symmetry
+    if "symmetry" in record:
+        previous = SYMMETRIES[cast(AugmentedTrainingRecord, record)["symmetry"]]
+        applied = compose(symmetry, previous)
+    result["symmetry"] = applied.index
+    return cast(AugmentedTrainingRecord, result)
 
 
-def symmetric_records(record: TrainingRecord) -> Iterator[TrainingRecord]:
+def symmetric_records(record: TrainingRecord) -> Iterator[AugmentedTrainingRecord]:
     """Yield the 12 views of a row in ``SYMMETRIES`` order, identity first.
 
     A symmetric position can repeat among them. They are all yielded, so every

@@ -17,6 +17,7 @@ from catan_engine.robber import eligible_steal_targets
 from catan_engine.scoring import calculate_longest_road, total_vp, update_awards, visible_vp
 from catan_engine.state import GameConfig, GameState, initialize_game
 from catan_ml._validation import validate_record
+from catan_ml.dataset import TrainingDataset
 from catan_ml.schema import TRAINING_DATA_VERSION, canonical_action_id
 from catan_ml.symmetry import (
     IDENTITY,
@@ -465,6 +466,21 @@ def test_observation_rejects_other_versions():
         transform_observation(observation, ROTATE_60)
 
 
+def test_observation_rejects_private_runner_state():
+    state = initialize_game(seed=1)
+    observation = create_observation(state, state.current_player)
+    observation["_state"] = state
+    with pytest.raises(ValueError, match="observation has missing or unexpected fields"):
+        transform_observation(observation, ROTATE_60)
+
+
+def test_observation_rejects_unexpected_nested_fields():
+    observation = create_observation(initialize_game(seed=1), 0)
+    observation["board"]["hexes"]["0"]["private"] = 1
+    with pytest.raises(ValueError, match=r"observation\.board\.hexes\.0 has missing or unexpected fields"):
+        transform_observation(observation, ROTATE_60)
+
+
 # --- actions and records ---
 
 
@@ -534,11 +550,12 @@ def test_records_transform_validate_and_round_trip():
     for record in _records():
         before = deepcopy(record)
         validate_record(record, shard, after_ply=-1)
-        assert transform_record(record, IDENTITY) == record
+        identity = dict(record, symmetry=IDENTITY.index)
+        assert transform_record(record, IDENTITY) == identity
         for g in SYMMETRIES:
             image = transform_record(record, g)
-            validate_record(image, shard, after_ply=-1)
-            assert transform_record(image, inverse(g)) == record
+            assert image["symmetry"] == g.index
+            assert transform_record(image, inverse(g)) == identity
             assert image["legal_mask"] == sorted(transform_action_id(i, g) for i in record["legal_mask"])
             assert image["action_id"] == transform_action_id(record["action_id"], g)
             for action_id, count in record["visit_counts"].items():
@@ -552,6 +569,22 @@ def test_records_transform_validate_and_round_trip():
             image["game"]["game_id"] = "changed"
             image["provenance"]["budget"]["iterations"] = 0
         assert record == before
+
+
+@pytest.mark.parametrize("symmetry", [IDENTITY, ROTATE_60], ids=["identity", "rotation"])
+def test_dataset_rejects_augmented_rows_without_overwriting_source(tmp_path, symmetry):
+    state = initialize_game(seed=_SHARD_GAME["seeds"]["board_seed"])
+    record = _record(state, 0, "value_only", Random(0))
+    dataset = TrainingDataset(tmp_path)
+    shard = dataset.append_game(record["game"], [record], winner=None, truncated=True)
+    original = shard.read_bytes()
+
+    image = transform_record(record, symmetry)
+    with pytest.raises(ValueError, match="symmetry-augmented records are for in-memory training only"):
+        dataset.append_game(record["game"], [image], winner=None, truncated=True)
+
+    assert shard.read_bytes() == original
+    assert dataset.read().records == (record,)
 
 
 def test_record_transform_rejects_other_versions():
@@ -568,7 +601,7 @@ def test_augmentation_is_off_by_default():
     augmented = list(augment_records(records, symmetry=True))
     assert len(augmented) == 36
     assert augmented[:12] == list(symmetric_records(records[0]))
-    assert augmented[0] == records[0]
+    assert augmented[0] == dict(records[0], symmetry=IDENTITY.index)
     assert augmented[1] == transform_record(records[0], SYMMETRIES[1])
 
 
