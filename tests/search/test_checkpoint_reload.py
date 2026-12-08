@@ -136,3 +136,68 @@ def test_hot_reload_rejects_an_incompatible_publish_once(live_checkpoint, monkey
 
     monkeypatch.setattr(Path, "read_bytes", unexpected_read)
     assert _move(agent) == previous_digest
+
+
+def test_a_new_rejection_reason_after_a_transient_failure_is_logged(live_checkpoint, monkeypatch, caplog):
+    _publish(live_checkpoint, bias=0.0, mtime=10**9)
+    agent = create_agent("mcts", reload=True)
+    previous_digest = agent.config["value_network_digest"]
+    _publish(live_checkpoint, bias=1.0, mtime=2 * 10**9)
+    data = json.loads(live_checkpoint.read_bytes())
+    data["observation_version"] += 1
+    live_checkpoint.write_text(json.dumps(data), encoding="utf-8")
+    os.utime(live_checkpoint, ns=(2 * 10**9, 2 * 10**9))
+    read_bytes = Path.read_bytes
+    reads = 0
+
+    def read_checkpoint(path):
+        nonlocal reads
+        if path == live_checkpoint:
+            reads += 1
+            if reads == 1:
+                raise PermissionError("file is busy")
+        return read_bytes(path)
+
+    monkeypatch.setattr(Path, "read_bytes", read_checkpoint)
+    monkeypatch.setattr(mcts_bot, "monotonic", lambda: 0.0)
+    assert _move(agent) == previous_digest
+    assert "file is busy" in caplog.text
+    assert "observation_version mismatch" not in caplog.text
+    assert _move(agent) == previous_digest
+    assert "observation_version mismatch" in caplog.text
+    assert reads == 2
+    assert _move(agent) == previous_digest
+    assert reads == 2
+
+
+def test_a_persistent_lock_switches_to_the_retry_delay(live_checkpoint, monkeypatch, caplog):
+    _publish(live_checkpoint, bias=0.0, mtime=10**9)
+    agent = create_agent("mcts", reload=True)
+    previous_digest = agent.config["value_network_digest"]
+    _publish(live_checkpoint, bias=1.0, mtime=2 * 10**9)
+    read_bytes = Path.read_bytes
+    reads = 0
+    locked = True
+    now = 0.0
+
+    def read_checkpoint(path):
+        nonlocal reads
+        if path == live_checkpoint:
+            reads += 1
+            if locked:
+                raise PermissionError("file is busy")
+        return read_bytes(path)
+
+    monkeypatch.setattr(Path, "read_bytes", read_checkpoint)
+    monkeypatch.setattr(mcts_bot, "monotonic", lambda: now)
+    assert _move(agent) == previous_digest
+    assert _move(agent) == previous_digest
+    assert reads == 2
+    assert _move(agent) == previous_digest
+    assert reads == 2
+    assert caplog.text.count("file is busy") == 1
+    locked = False
+    now += mcts_bot._CHECKPOINT_RETRY_SECONDS
+    recovered = _move(agent)
+    assert recovered is not None and recovered != previous_digest
+    assert reads == 3

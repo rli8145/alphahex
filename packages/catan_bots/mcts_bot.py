@@ -157,6 +157,7 @@ class MCTSBot(Bot):
         self._value_network_signature: tuple[int, int] | None = None
         self._retry_checkpoint_signature: tuple[int, int] | None = None
         self._checkpoint_retry_at = 0.0
+        self._logged_checkpoint_error: str | None = None
         self._refresh_value_network()
 
     def choose_action(self, observation: dict, legal_actions: list[Action], rng: random.Random) -> Action:
@@ -286,7 +287,8 @@ class MCTSBot(Bot):
                 DEFAULT_VALUE_NETWORK_PATH, require_serving_ready=True, missing_ok=False
             )
         except CheckpointError as exc:
-            if not retrying:
+            if not retrying or str(exc) != self._logged_checkpoint_error:
+                self._logged_checkpoint_error = str(exc)
                 outcome = "continuing without it" if self.value_network is None else "keeping the current network"
                 _LOGGER.error("Rejected value network checkpoint, %s: %s", outcome, exc)
             if isinstance(exc, RetryableCheckpointError):
@@ -298,6 +300,7 @@ class MCTSBot(Bot):
                     self._checkpoint_retry_at = 0.0
                 return
         self._retry_checkpoint_signature = None
+        self._logged_checkpoint_error = None
         self._value_network_signature = signature
 
     def _active_root_temperature(self, state: GameState) -> float:
