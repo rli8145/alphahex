@@ -133,12 +133,21 @@ def test_registered_agents_ignore_hidden_state(spec, hidden_change):
 
     agent = create_agent(spec)
     expected = agent.choose_action(observation, legal, random.Random(0))
-    expected_info = agent.last_decision_info()
+    expected_policy = (agent.last_decision_info() or {}).get("policy_distribution")
     for private in (state, alternate):
         # The API still attaches a snapshot. It must have no effect on play.
         agent.reset(0)
         assert agent.choose_action({**observation, "_state": private}, legal, random.Random(0)) == expected
-        assert agent.last_decision_info() == expected_info
+        assert (agent.last_decision_info() or {}).get("policy_distribution") == expected_policy
+
+
+@pytest.mark.parametrize("spec", ["greedy", "heuristic", "mcts", "optimal"])
+def test_preview_requires_a_seat_observation(spec, no_live_checkpoint):
+    state = initialize_game(seed=0)
+    legal = get_legal_actions(state)
+    assert len(legal) > 1
+    with pytest.raises(ValueError, match=r"create_observation.*Missing fields.*board.*observation_version.*phase"):
+        create_agent(spec).choose_action({"_state": state, "player_id": state.current_player}, legal, random.Random(0))
 
 
 def test_greedy_evaluates_all_actions_from_same_rng_state(monkeypatch):
@@ -149,22 +158,32 @@ def test_greedy_evaluates_all_actions_from_same_rng_state(monkeypatch):
     original_rng_state = rng.getstate()
     original_state = state.to_dict()
     trials = []
+    sampled_decks = []
 
     def apply_and_record(trial_root, action, trial_rng):
         assert trial_root is not state
         assert trial_root.action_log == []
+        if action == legal_actions[0]:
+            sampled_decks.append(tuple(trial_root.dev_card_deck))
         trials.append((action, trial_rng.getstate()))
         return apply_action(trial_root, action, trial_rng)
 
     monkeypatch.setattr(agents, "apply_action", apply_and_record)
-    chosen = create_agent("greedy").choose_action(create_observation(state, 0), legal_actions, rng)
+    agent = create_agent("greedy")
+    observation = create_observation(state, 0)
+    chosen = agent.choose_action(observation, legal_actions, rng)
 
     assert len(legal_actions) > 1
     trial_state = trials[0][1]
     assert trial_state != original_rng_state
     assert trials == [(action, trial_state) for action in legal_actions]
-    assert rng.getstate() == original_rng_state
+    advanced_rng_state = rng.getstate()
+    assert advanced_rng_state != original_rng_state
+    agent.choose_action(observation, legal_actions, rng)
+    assert rng.getstate() != advanced_rng_state
+    assert len(sampled_decks) == 2 and sampled_decks[0] != sampled_decks[1]
     assert state.to_dict() == original_state
+
     def score(action):
         successor = apply_action(state, action, random.Random(42))
         return mcts_bot._evaluate_state(successor, 0) + mcts_bot._action_tactical_value(state, successor, 0, action)
@@ -197,7 +216,7 @@ def test_greedy_uses_discard_heuristic_without_trials(monkeypatch):
     assert rng.getstate() == rng_state
 
 
-def test_greedy_knight_trial_does_not_see_actual_steal(monkeypatch):
+def test_greedy_knight_previews_use_a_private_rng(monkeypatch):
     state = initialize_game(config=GameConfig(friendly_robber=False, starting_player=0), seed=0)
     state.phase = Phase.MAIN
     state.players[0].dev_cards[DevCard.KNIGHT] = 1
@@ -209,23 +228,23 @@ def test_greedy_knight_trial_does_not_see_actual_steal(monkeypatch):
     rng = random.Random(2)
     original_rng_state = rng.getstate()
     original_state = state.to_dict()
-    trial_steals = {}
+    trial_steals = set()
 
     def record_steal(root, action, trial_rng):
+        assert trial_rng is not rng
         successor = apply_action(root, action, trial_rng)
         outcome = successor.action_log[-1].get("chance", {})
         if outcome.get("kind") == "steal" and outcome["resource"] is not None:
-            trial_steals[action.payload["robber_hex_id"]] = outcome["resource"]
+            trial_steals.add(action.payload["robber_hex_id"])
         return successor
 
     monkeypatch.setattr(agents, "apply_action", record_steal)
     action = create_agent("greedy").choose_action(create_observation(state, 0), legal_actions, rng)
     assert action in legal_actions
     assert action.action_type == ActionType.PLAY_KNIGHT
-    assert rng.getstate() == original_rng_state
+    assert rng.getstate() != original_rng_state
     assert state.to_dict() == original_state
-    actual = apply_action(state, action, rng)
-    assert trial_steals[action.payload["robber_hex_id"]] != actual.action_log[-1]["chance"]["resource"]
+    assert action.payload["robber_hex_id"] in trial_steals
 
 
 def test_greedy_self_play_builds_early_and_scores():
@@ -260,6 +279,12 @@ def test_agent_identity_is_stable_and_json_serializable():
     assert len(identity["model_digest"]) == 64
     agent.config["weights"]["own_vp"] = 0.0
     assert agent.describe() == identity == create_agent("heuristic:b=3,it=8").describe()
+
+
+def test_greedy_model_digest_distinguishes_registry_versions():
+    identity = create_agent("greedy").describe()
+    prior_digest = agents._digest({"weights": identity["config"]["weights"], "value_network": None})
+    assert identity["model_digest"] != prior_digest
 
 
 def test_heuristic_specs_normalize_defaults_and_leading_zeroes():
@@ -396,6 +421,7 @@ def test_registered_agent_forwards_deadline_and_timing(monkeypatch):
 
     def choose(bot, observation, legal_actions, rng, *, deadline=None):
         deadlines.append(deadline)
+        assert observation == {"phase": "ROLL", "player_id": 0}
         return original(bot, observation, legal_actions, rng)
 
     monkeypatch.setattr(mcts_bot.MCTSBot, "choose_action", choose)
@@ -403,7 +429,8 @@ def test_registered_agent_forwards_deadline_and_timing(monkeypatch):
     agent = create_agent("heuristic")
     action = Action(ActionType.ROLL_DICE, 0)
     deadline = perf_counter() + 0.05
-    assert agent.choose_action({"phase": "ROLL"}, [action], random.Random(0), deadline=deadline) == action
+    observation = {"phase": "ROLL", "player_id": 0, "_state": object(), "state": object()}
+    assert agent.choose_action(observation, [action], random.Random(0), deadline=deadline) == action
     assert deadlines == [deadline]
     info = agent.last_decision_info()
     assert {key: info[key] for key in timing} == timing

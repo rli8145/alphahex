@@ -18,10 +18,11 @@ from typing import Any, Protocol, TypedDict
 from catan_bots import EvaluationWeights, MCTSBot, ValueNetwork, create_bot, load_value_network
 from catan_bots.mcts_bot import DEFAULT_WEIGHTS, _action_tactical_value, _evaluate_state, _least_valuable_discard
 from catan_engine.actions import Action, Phase
-from catan_engine.observation import determinize
+from catan_engine.observation import Observation, determinize
 from catan_engine.rules import apply_action
+from catan_engine.state import GameState
 
-AGENT_REGISTRY_VERSION = 1
+AGENT_REGISTRY_VERSION = 2
 _IDENTIFIER = re.compile(r"[a-z][a-z0-9_-]*")
 _HEURISTIC_OPTIONS = {"it": "iterations", "d": "rollout_depth", "b": "branch_limit"}
 _AGENT_NAMES = ("random", "greedy", "heuristic", "legacy", "mcts", "optimal", "nn")
@@ -30,8 +31,8 @@ _AGENT_NAMES = ("random", "greedy", "heuristic", "legacy", "mcts", "optimal", "n
 class AgentIdentity(TypedDict):
     """JSON-serializable identity for the settings and model pinned to an agent.
 
-    model_digest hashes the canonical JSON of the effective weights and network.
-    Agents without either use None.
+    model_digest hashes the registry version, effective weights, and network
+    as canonical JSON. Agents without weights or a network use None.
     """
 
     registry_version: int
@@ -298,6 +299,16 @@ def _choose_random(observation: dict, legal_actions: list[Action], rng: random.R
     return rng.choice(legal_actions)
 
 
+def _sample_world(observation: dict, rng: random.Random) -> GameState:
+    missing = Observation.__required_keys__ - observation.keys()
+    if missing:
+        fields = ", ".join(sorted(missing))
+        raise ValueError(
+            f"Agent previews require a seat observation from create_observation. Missing fields: {fields}"
+        )
+    return determinize(observation, rng)
+
+
 def _choose_greedy(
     observation: dict, legal_actions: list[Action], rng: random.Random, *, weights: EvaluationWeights
 ) -> Action:
@@ -307,13 +318,10 @@ def _choose_greedy(
     if phase == Phase.DISCARD.name:
         return _least_valuable_discard(legal_actions)
 
+    # Sample a fresh world per decision and give each candidate the same preview RNG state.
+    trial_rng = random.Random(rng.getrandbits(128))
+    state = _sample_world(observation, trial_rng)
     player_id = observation["player_id"]
-    trial_rng = random.Random(0)
-    trial_rng.setstate(rng.getstate())
-    # Keep the preview chance stream stable and compare every move in one sampled world.
-    preview_seed = trial_rng.getrandbits(128) ^ 0x9E3779B9
-    state = determinize(observation, trial_rng)
-    trial_rng.seed(preview_seed)
     trial_state = trial_rng.getstate()
 
     def score(action: Action) -> float:
@@ -329,12 +337,22 @@ def _choose_greedy(
 def _choose_sampled_search(
     choose: Callable[..., Action], observation: dict, legal_actions: list[Action], rng: random.Random, **kwargs: Any
 ) -> Action:
-    # MCTSBot expects a state for its search. Give it a hypothetical root
-    # derived from the public observation and the agent RNG alone.
-    search_observation = {}
+    # Preserve the seat observation for the search bot. State-based search
+    # can use a hypothetical root sampled with the agent RNG.
+    search_observation = {key: value for key, value in observation.items() if key not in {"_state", "state"}}
     if len(legal_actions) > 1:
-        search_observation = {"player_id": observation["player_id"], "_state": determinize(observation, rng)}
+        search_observation["_state"] = _sample_world(observation, rng)
     return choose(search_observation, legal_actions, rng, **kwargs)
+
+
+def _choose_legacy(
+    choose: Callable[..., Action], observation: dict, legal_actions: list[Action], rng: random.Random, **kwargs: Any
+) -> Action:
+    if observation.get("_state") is None:
+        raise ValueError(
+            "Frozen legacy requires a private _state snapshot. Pass create_agent('legacy') directly to play_game."
+        )
+    return choose(observation, legal_actions, rng, **kwargs)
 
 
 def _snapshot_network(network: ValueNetwork | None) -> ValueNetwork | None:
@@ -347,7 +365,7 @@ def _digest(data: dict) -> str:
 
 
 def _model_digest(weights: dict, network: dict | None) -> str:
-    return _digest({"weights": weights, "value_network": network})
+    return _digest({"registry_version": AGENT_REGISTRY_VERSION, "weights": weights, "value_network": network})
 
 
 def _search_agent(name: str, requested_spec: str, bot: Any, *, reload: bool = False) -> Agent:
@@ -370,13 +388,13 @@ def _search_agent(name: str, requested_spec: str, bot: Any, *, reload: bool = Fa
         else {}
     )
     spec = str(AgentSpec(name, options))
-    choose = bot.choose_action if name == "legacy" else partial(_choose_sampled_search, bot.choose_action)
+    adapter = _choose_legacy if name == "legacy" else _choose_sampled_search
     return _RegisteredAgent(
         name,
         requested_spec,
         spec,
         settings,
-        choose,
+        partial(adapter, bot.choose_action),
         _search_bot=bot,
         _forwards_deadline="deadline" in signature(bot.choose_action).parameters,
         _reload=reload,

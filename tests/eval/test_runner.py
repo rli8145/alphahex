@@ -194,6 +194,21 @@ def test_deadline_fallback_is_legal_and_reported_separately():
     assert game.replay.events[0].telemetry["fallback"]
 
 
+def test_wrapped_legacy_fails_without_a_private_snapshot():
+    class WrappedLegacy:
+        def __init__(self):
+            self.legacy = runner.create_agent("legacy")
+
+        def choose_action(self, observation, legal, rng):
+            return self.legacy.choose_action(observation, legal, rng)
+
+    game = runner.play_game((WrappedLegacy(), "random"), seed=0, starting_player=0)
+    assert game.stop_reason == StopReason.ERROR
+    assert game.failure.kind == "agent_crash"
+    assert "Frozen legacy requires a private _state snapshot" in game.failure.message
+    assert not game.state.action_log
+
+
 def test_runner_rejects_legacy_mutation_and_preserves_recorded_state(monkeypatch):
     def mutate(observation, legal, rng):
         observation["_state"].players[0].settlements.add(7)

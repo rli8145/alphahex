@@ -44,6 +44,11 @@ development cards and deck order using their own RNG. `random` uses only the
 legal actions. The frozen `legacy` adapter alone receives a private snapshot
 to preserve the historical baseline.
 
+Registry version 2 identifies the observation-based agents in replay headers.
+The version is included in the model digest used by training rows. Greedy
+samples a fresh hypothetical world whenever it previews actions and shares
+that world across the candidates for the move.
+
 ## Match protocol
 
 - **Benchmark suite:** a fixed, versioned list of board seeds (e.g.
