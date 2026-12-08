@@ -5,6 +5,10 @@ A checkpoint is one JSON object holding every ``CheckpointMetadata`` field plus
 Loaders reject anything that differs from what the running code expects.
 Version 1 is the earlier ``schema_version: 1`` layout without compatibility
 metadata. It has no migration.
+
+The same envelope holds other model kinds. A kind supplies its own name and
+``ArchitectureLayout``, and a loader accepts only the kind it asks for. The
+defaults describe the MCTS value network.
 """
 
 from __future__ import annotations
@@ -15,7 +19,7 @@ import math
 import os
 import struct
 import tempfile
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from time import sleep
 from typing import Any, Literal, TypedDict, cast
@@ -233,9 +237,19 @@ def _check_tensor_names(found: object, shapes: Mapping[str, object]) -> None:
         raise CheckpointError(f"shape mismatch: expected tensors {sorted(shapes)}, got {_shown(names)}")
 
 
-def _architecture(features: FeatureSchema, actions: ActionSchema | None, hidden_size: object) -> Architecture:
+# Builds one model kind's architecture from its schemas and a checked hidden size.
+ArchitectureLayout = Callable[[FeatureSchema, ActionSchema | None, int], Architecture]
+
+
+def _architecture(
+    features: FeatureSchema, actions: ActionSchema | None, hidden_size: object, layout: ArchitectureLayout
+) -> Architecture:
     if type(hidden_size) is not int or hidden_size < 1:
         raise CheckpointError(f"shape mismatch: hidden_size must be a positive integer, got {_shown(hidden_size)}")
+    return layout(features, actions, hidden_size)
+
+
+def _value_layout(features: FeatureSchema, actions: ActionSchema | None, hidden_size: int) -> Architecture:
     input_size = len(features["names"])
     policy_size = len(actions["names"]) if actions is not None else 0
     return {
@@ -255,9 +269,11 @@ def save_checkpoint(
     actions: ActionSchema | None,
     hidden_size: int,
     training: Mapping[str, Any] | None = None,
+    kind: str = CHECKPOINT_KIND,
+    layout: ArchitectureLayout = _value_layout,
 ) -> Path:
     """Validate and atomically publish a checkpoint. Weights may be lists or tensors."""
-    architecture = _architecture(features, actions, hidden_size)
+    architecture = _architecture(features, actions, hidden_size, layout)
     shapes = architecture["tensors"]
     _check_tensor_names(weights, shapes)
     stored = {}
@@ -268,7 +284,7 @@ def save_checkpoint(
         stored[name] = _float32_values(value, shape, name)
     metadata: CheckpointMetadata = {
         "format_version": CHECKPOINT_FORMAT_VERSION,
-        "kind": CHECKPOINT_KIND,
+        "kind": kind,
         "features": features,
         "actions": actions,
         "rules_version": RULES_VERSION,
@@ -334,7 +350,7 @@ def _check_schema(found: object, expected: Mapping[str, object] | None, label: s
 
 
 def _verify(
-    data: object, features: FeatureSchema, actions: ActionSchema | None
+    data: object, features: FeatureSchema, actions: ActionSchema | None, kind: str, layout: ArchitectureLayout
 ) -> tuple[CheckpointMetadata, dict[str, Any]]:
     if not isinstance(data, dict) or "format_version" not in data:
         network = data.get("network") if isinstance(data, dict) else None
@@ -350,8 +366,8 @@ def _verify(
             f"malformed checkpoint: missing fields {sorted(keys - set(data))}, "
             f"unexpected fields {_shown(sorted(set(data) - keys))}"
         )
-    if data["kind"] != CHECKPOINT_KIND:
-        raise CheckpointError(f"kind mismatch: checkpoint has {_shown(data['kind'])}, expected {CHECKPOINT_KIND!r}")
+    if data["kind"] != kind:
+        raise CheckpointError(f"kind mismatch: checkpoint has {_shown(data['kind'])}, expected {kind!r}")
     _check_version(data, "rules_version", RULES_VERSION)
     _check_version(data, "observation_version", OBSERVATION_VERSION)
     _check_version(data, "training_data_version", TRAINING_DATA_VERSION)
@@ -364,7 +380,7 @@ def _verify(
     declared = data["architecture"]
     if not isinstance(declared, dict):
         raise CheckpointError("shape mismatch: architecture is not an object")
-    architecture = _architecture(features, actions, declared.get("hidden_size"))
+    architecture = _architecture(features, actions, declared.get("hidden_size"), layout)
     if declared != architecture:
         differing = sorted(
             key for key in declared.keys() | architecture.keys() if declared.get(key) != architecture.get(key)
@@ -389,7 +405,13 @@ def _verify(
 
 
 def decode_checkpoint(
-    raw: bytes, *, source: str | Path, features: FeatureSchema, actions: ActionSchema | None
+    raw: bytes,
+    *,
+    source: str | Path,
+    features: FeatureSchema,
+    actions: ActionSchema | None,
+    kind: str = CHECKPOINT_KIND,
+    layout: ArchitectureLayout = _value_layout,
 ) -> tuple[CheckpointMetadata, dict[str, Any]]:
     """Return verified metadata and float32 weights from one byte snapshot.
 
@@ -399,7 +421,7 @@ def decode_checkpoint(
     """
     try:
         data = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_keys)
-        return _verify(data, features, actions)
+        return _verify(data, features, actions, kind, layout)
     except CheckpointError as exc:
         raise type(exc)(f"{source}: {exc}") from exc
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
@@ -409,11 +431,16 @@ def decode_checkpoint(
 
 
 def load_checkpoint(
-    path: str | Path, *, features: FeatureSchema, actions: ActionSchema | None
+    path: str | Path,
+    *,
+    features: FeatureSchema,
+    actions: ActionSchema | None,
+    kind: str = CHECKPOINT_KIND,
+    layout: ArchitectureLayout = _value_layout,
 ) -> tuple[CheckpointMetadata, dict[str, Any]]:
     """Read and verify a checkpoint. A failed read raises ``RetryableCheckpointError``."""
     try:
         raw = Path(path).read_bytes()
     except OSError as exc:
         raise RetryableCheckpointError(f"{path}: unreadable checkpoint: {_clip(str(exc))}") from exc
-    return decode_checkpoint(raw, source=path, features=features, actions=actions)
+    return decode_checkpoint(raw, source=path, features=features, actions=actions, kind=kind, layout=layout)

@@ -13,7 +13,7 @@ from catan_engine.state import GameConfig
 from catan_eval.arena import SUITES
 from catan_eval.runner import play_game
 from catan_ml import dataset as storage
-from catan_ml.dataset import TrainingDataset, split_game
+from catan_ml.dataset import TrainingDataset, shard_content_digest, shard_set_digest, split_game
 from catan_ml.recording import TrainingRecorder
 from catan_ml.schema import TRAINING_DATA_VERSION, canonical_action_id
 
@@ -498,3 +498,18 @@ def test_append_removes_only_stale_temp_files(tmp_path, capped_game):
     append_capped(TrainingDataset(tmp_path), game, records)
     assert not any(path.exists() for path in stale)
     assert fresh.exists()
+
+
+def test_reads_report_the_content_digest_of_each_shard_they_used(tmp_path, capped_game):
+    game, records = capped_game
+    dataset = TrainingDataset(tmp_path)
+    append_capped(dataset, game, [{**records[0], "game": game}])
+    first = dataset.read().shard_digests
+    (name, digest), = first.items()
+    assert digest == shard_content_digest((tmp_path / name).read_bytes())
+    # Publishing the same game again changes only its write time.
+    append_capped(dataset, game, [{**records[0], "game": game}])
+    assert dataset.read().shard_digests == first
+    append_capped(dataset, game, [{**row, "game": game} for row in records[:2]])
+    assert dataset.read().shard_digests[name] != digest
+    assert shard_set_digest(first) != shard_set_digest(dataset.read().shard_digests)
