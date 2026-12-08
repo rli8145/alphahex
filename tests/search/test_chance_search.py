@@ -1,0 +1,171 @@
+"""T3.2: chance-correct search (outcomes as distinct children, exact expectations)."""
+
+from __future__ import annotations
+
+import random
+from collections import Counter
+from dataclasses import replace
+
+import pytest
+from search_fixtures import knight_win_state, set_played_knights, trade_heavy_state
+
+import catan_bots.mcts_bot as mcts_bot
+from catan_bots.mcts_bot import (
+    DEFAULT_WEIGHTS,
+    MCTSBot,
+    _chance_law,
+    _chance_successors,
+    _reward,
+    _sample_outcome,
+    _scored_main_candidates,
+)
+from catan_engine.actions import Action, ActionType, Phase
+from catan_engine.chance import DrawOutcome, RollOutcome, StealOutcome
+from catan_engine.resources import Resource
+from catan_engine.observation import create_observation
+from catan_engine.rules import get_legal_actions
+
+
+def _bot(**kwargs) -> MCTSBot:
+    return MCTSBot(use_value_network=False, weights=DEFAULT_WEIGHTS, **kwargs)
+
+
+def _walk(node):
+    yield node
+    for child in node.children:
+        yield from _walk(child)
+
+
+def _roll_state(balanced: bool = False, sevens: list[int] | None = None):
+    state = trade_heavy_state()
+    state.config = replace(state.config, balanced_dice=balanced)
+    state.seven_roll_history = list(sevens or [])
+    state.phase = Phase.ROLL
+    return state
+
+
+# --- Exact laws -------------------------------------------------------------------------------
+
+
+def test_dice_law_is_2d6() -> None:
+    law = dict((outcome.total, p) for p, outcome in _chance_law(_roll_state(), Action(ActionType.ROLL_DICE, 0)))
+    assert sorted(law) == list(range(2, 13))
+    assert sum(law.values()) == pytest.approx(1.0)
+    assert law[7] == pytest.approx(6 / 36) and law[2] == pytest.approx(1 / 36)
+
+
+def test_dice_law_follows_the_balanced_dice_nudge() -> None:
+    # Balanced dice reroll a seven when the roller owns two of the last three sevens.
+    plain = dict((o.total, p) for p, o in _chance_law(_roll_state(True, [1, 1, 1]), Action(ActionType.ROLL_DICE, 0)))
+    nudged = dict((o.total, p) for p, o in _chance_law(_roll_state(True, [0, 1, 0]), Action(ActionType.ROLL_DICE, 0)))
+    assert plain[7] == pytest.approx(6 / 36)
+    assert nudged[7] < plain[7] and sum(nudged.values()) == pytest.approx(1.0)
+
+
+def test_steal_law_uses_the_victims_hand_multiplicities() -> None:
+    state = knight_win_state()  # player 1 holds 2 ore, 1 grain, 1 wool
+    knight = next(a for a in get_legal_actions(state) if a.payload.get("target_player") == 1)
+    law = {o.resource: p for p, o in _chance_law(state, knight)}
+    assert law == pytest.approx({Resource.ORE: 0.5, Resource.GRAIN: 0.25, Resource.WOOL: 0.25})
+    state.players[1].resources = {resource: 0 for resource in Resource}
+    knight = next((a for a in get_legal_actions(state) if a.payload.get("target_player") == 1), None)
+    if knight is not None:  # an empty hand may make the target ineligible
+        assert _chance_law(state, knight) == [(1.0, StealOutcome(None))]
+
+
+def test_draw_law_uses_the_deck_composition() -> None:
+    state = trade_heavy_state()
+    buy = next(a for a in get_legal_actions(state) if a.action_type == ActionType.BUY_DEV_CARD)
+    law = {o.card: p for p, o in _chance_law(state, buy)}
+    counts = Counter(state.dev_card_deck)
+    assert law == pytest.approx({card: n / len(state.dev_card_deck) for card, n in counts.items()})
+    assert all(isinstance(o, DrawOutcome) for _p, o in _chance_law(state, buy))
+
+
+def test_deterministic_actions_have_no_law() -> None:
+    state = trade_heavy_state()
+    end_turn = next(a for a in get_legal_actions(state) if a.action_type == ActionType.END_TURN)
+    assert _chance_law(state, end_turn) is None
+
+
+# --- Expected values --------------------------------------------------------------------------
+
+
+def test_root_chance_child_value_is_the_exact_expectation() -> None:
+    state = trade_heavy_state()
+    bot = _bot(iterations=1)
+    bot.choose_action(create_observation(state, 0), get_legal_actions(state), random.Random(0))
+    buy_node = next(c for c in bot.last_search_root.children if c.action.action_type == ActionType.BUY_DEV_CARD)
+    assert buy_node.chance_law is not None
+    world = bot.last_search_root.state  # the determinized world the search used
+    expected = sum(
+        p * _reward(successor, 0, DEFAULT_WEIGHTS, None)
+        for p, successor in _chance_successors(world, buy_node.action, random.Random(0))
+    )
+    assert buy_node.initial_value == pytest.approx(expected, rel=1e-12)
+
+
+def test_preview_score_of_a_stealing_knight_is_the_expectation() -> None:
+    state = knight_win_state()
+    set_played_knights(state, 0, 0)
+    legal = get_legal_actions(state)
+    knight = next(a for a in legal if a.payload.get("target_player") == 1)
+    from catan_engine.actions import action_key
+
+    candidates = _scored_main_candidates(state, 0, legal, len(legal), DEFAULT_WEIGHTS, None, random.Random(0))
+    scored = {action_key(item.action): item.score for item in candidates}
+    assert action_key(knight) in scored
+    outcomes = _chance_successors(state, knight, random.Random(0))
+    expected = sum(
+        p * mcts_bot._score_successors(state, 0, [knight], [succ], DEFAULT_WEIGHTS, None, None)[0] for p, succ in outcomes
+    )
+    assert scored[action_key(knight)] == pytest.approx(expected, rel=1e-12)
+
+
+# --- Sampling: repeatable, unbiased, no frozen outcomes ---------------------------------------
+
+
+def test_outcome_sampling_matches_the_law_and_is_repeatable() -> None:
+    law = _chance_law(_roll_state(), Action(ActionType.ROLL_DICE, 0))
+    draws = [_sample_outcome(law, random.Random(7)) for _ in range(3)]
+    assert draws[0] == draws[1] == draws[2]  # same RNG state, same outcome
+    rng = random.Random(1)
+    counts = Counter(_sample_outcome(law, rng).total for _ in range(20000))
+    for p, outcome in law:
+        assert counts[outcome.total] / 20000 == pytest.approx(p, abs=0.01)
+
+
+def test_large_branches_are_sampled_repeatably(monkeypatch) -> None:
+    monkeypatch.setattr(mcts_bot, "_EXACT_CHANCE_MAX_OUTCOMES", 1)  # force the sampling path
+    state = _roll_state()
+    roll = Action(ActionType.ROLL_DICE, 0)
+    first = _chance_successors(state, roll, random.Random(5))
+    second = _chance_successors(state, roll, random.Random(5))
+    assert len(first) == mcts_bot._SAMPLED_CHANCE_OUTCOMES
+    assert sum(w for w, _s in first) == pytest.approx(1.0)
+    assert [s.dice_roll for _w, s in first] == [s.dice_roll for _w, s in second]
+
+
+def _roll_chance_nodes(seed: int, iterations: int = 120):
+    state = trade_heavy_state()
+    bot = _bot(iterations=iterations)
+    bot.choose_action(create_observation(state, 0), get_legal_actions(state), random.Random(seed))
+    return [n for n in _walk(bot.last_search_root) if n.chance_law is not None and n.action.action_type == ActionType.ROLL_DICE]
+
+
+def test_in_tree_chance_nodes_branch_into_outcomes() -> None:
+    nodes = _roll_chance_nodes(0)
+    assert nodes, "the tree should reach the opponent's dice roll"
+    busiest = max(nodes, key=lambda n: n.visits)
+    assert len(busiest.outcome_children) >= 2  # no frozen outcome
+    assert all(isinstance(outcome, RollOutcome) for outcome in busiest.outcome_children)
+    assert sum(child.visits for child in busiest.outcome_children.values()) == busiest.visits
+    for outcome, child in busiest.outcome_children.items():
+        assert child.state.dice_roll == outcome.total
+
+
+def test_search_with_chance_nodes_is_repeatable_for_a_fixed_seed() -> None:
+    def signature(nodes):
+        return sorted((n.visits, sorted((o.total, c.visits) for o, c in n.outcome_children.items())) for n in nodes)
+
+    assert signature(_roll_chance_nodes(3)) == signature(_roll_chance_nodes(3))
