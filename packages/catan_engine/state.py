@@ -366,6 +366,30 @@ class GameState:
         first, second = self._victory_points
         self._victory_points = (None, second) if player_id == 0 else (first, None)
 
+    def _search_key(self) -> tuple:
+        """Snapshot all transition inputs for the history-free search cache."""
+        players = tuple(
+            (
+                tuple(player.resources.items()), tuple(player.dev_cards.items()), tuple(player.new_dev_cards.items()),
+                player.played_dev_card_this_turn, frozenset(player.settlements), frozenset(player.cities),
+                frozenset(player.roads), player.played_knights, player.roads_remaining,
+                player.settlements_remaining, player.cities_remaining, tuple(player.played_dev_cards_before_log.items()),
+            )
+            for player in self.players
+        )
+        # Search clones retain the immutable layout, so a live entry holds its
+        # identity alive. Different determinizations can still share a layout.
+        # Only public development-card plays survive the search history reset.
+        counters = self.chance_counters
+        return (
+            id(self.board.hexes), self.board.robber_hex_id, tuple(self.config.to_dict().values()), players,
+            self.current_player, self.phase, self.turn_number, self.setup_step, self.dice_roll,
+            frozenset(self.pending_discards), self.pending_robber_player, tuple(self.legal_steal_targets),
+            self.longest_road_owner, self.largest_army_owner, self.winner, tuple(self.dev_card_deck),
+            self.pending_setup_node, self.pending_road_building, tuple(self.seven_roll_history),
+            counters.roll, counters.steal, counters.draw, tuple(self._logged_dev_card_plays()),
+        )
+
     def turn_owner(self) -> int:
         """The player whose turn it is, as distinct from the chooser (`current_player`).
 
