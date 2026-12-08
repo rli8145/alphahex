@@ -246,6 +246,47 @@ def test_seat_swapped_games_share_a_split(capped_game):
     assert seen == {"train", "val", "eval"}
 
 
+def test_pair_with_different_runner_seeds_stays_together(tmp_path, capped_game):
+    game, records = capped_game
+    dataset = TrainingDataset(tmp_path)
+    games = [
+        {**game, "game_id": f"game-{seed}", "seeds": {**game["seeds"], "runner_seed": seed}}
+        for seed in (1, 0)
+    ]
+    assert [split_game(entry) for entry in games] == ["train", "val"]
+    for entry in games:
+        entry["pair_id"] = "pair-with-different-seeds"
+        append_capped(dataset, entry, [{**records[0], "game": entry}])
+
+    (assignment,) = {split_game(entry) for entry in games}
+    for split in ("train", "val", "eval"):
+        expected = games if split == assignment else []
+        assert [row["game"] for row in dataset.read(split=split).records] == expected
+
+
+def test_heldout_seed_moves_the_whole_pair_to_eval(tmp_path, capped_game, monkeypatch):
+    game, records = capped_game
+    dataset = TrainingDataset(tmp_path)
+    times = iter((1, 2))
+    monkeypatch.setattr(storage, "time_ns", lambda: next(times))
+    heldout, peer = games = [
+        {**game, "game_id": f"game-{seed}", "pair_id": "heldout-pair",
+         "seeds": {**game["seeds"], "runner_seed": seed}}
+        for seed in (SUITES["heldout"][0], 1)
+    ]
+    for entry in games:
+        append_capped(dataset, entry, [{**records[0], "game": entry}])
+
+    suite_splits = {"dev": "train"}
+    assert split_game(heldout, suite_splits=suite_splits) == "eval"
+    assert split_game(peer, suite_splits=suite_splits) == "train"
+    assert not dataset.read(split="train", suite_splits=suite_splits).records
+    assert not dataset.read(split="val", suite_splits=suite_splits).records
+    assert [row["game"] for row in dataset.read(split="eval", suite_splits=suite_splits).records] == games
+    recent = dataset.read(recent_games=1, split="eval", suite_splits=suite_splits)
+    assert [row["game"] for row in recent.records] == [peer]
+
+
 @pytest.mark.parametrize("suite", ["dev", "heldout", "self-play"])
 def test_heldout_runner_seeds_are_always_eval(capped_game, suite):
     game, _ = capped_game

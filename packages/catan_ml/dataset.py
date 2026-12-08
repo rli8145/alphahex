@@ -82,25 +82,28 @@ def _read_first_line(path: Path) -> bytes:
         return stream.readline()
 
 
-def split_game(game: GameMetadata, *, suite_splits: Mapping[str, Split] | None = None) -> Split:
-    """Assign a whole game to a split. Heldout data goes to eval.
-
-    A runner seed from the arena's heldout suite is always eval, whatever the
-    game's label or ``suite_splits`` say. Otherwise ``suite_splits`` can pin a
-    named suite to a split, and the heldout label defaults to eval. Remaining
-    games get 80/10/10 buckets from SHA-256 of the compact JSON pair
-    [suite, runner_seed], so games in one suite that share a board and dice
-    stream, such as seat-swapped pairs, stay together.
-    """
+def _split_override(game: GameMetadata, suite_splits: Mapping[str, Split]) -> Split | None:
     if game["seeds"]["runner_seed"] in _HELDOUT_SEEDS:
         return "eval"
     suite = game["board_suite"]
-    assignment = (suite_splits or {}).get(suite, "eval" if suite == "heldout" else None)
-    if assignment is not None:
-        if assignment not in _SPLITS:
-            raise ValueError(f"invalid split for board suite {suite!r}: {assignment!r}")
+    assignment = suite_splits.get(suite, "eval" if suite == "heldout" else None)
+    if assignment is not None and assignment not in _SPLITS:
+        raise ValueError(f"invalid split for board suite {suite!r}: {assignment!r}")
+    return assignment
+
+
+def split_game(game: GameMetadata, *, suite_splits: Mapping[str, Split] | None = None) -> Split:
+    """Assign a game from its own metadata, with heldout seeds always in eval.
+
+    Suite overrides (including the heldout label's eval default) precede the
+    80/10/10 hash buckets. The hash uses the pair ID when present, or the
+    original [suite, runner_seed] key. Dataset reads propagate overrides from
+    all indexed members of a pair before using this per-game assignment.
+    """
+    if (assignment := _split_override(game, suite_splits or {})) is not None:
         return assignment
-    key = json.dumps([suite, game["seeds"]["runner_seed"]], separators=(",", ":"), ensure_ascii=True)
+    group = game.get("pair_id", [game["board_suite"], game["seeds"]["runner_seed"]])
+    key = json.dumps(group, separators=(",", ":"), ensure_ascii=True)
     bucket = int.from_bytes(hashlib.sha256(key.encode("ascii")).digest(), "big") % 100
     if bucket < 80:
         return "train"
@@ -218,13 +221,29 @@ class TrainingDataset:
         if split is not None and split not in _SPLITS:
             raise ValueError(f"invalid split: {split!r}")
         entries, invalid = self._index()
+        suite_splits = suite_splits or {}
+        pair_overrides: dict[str, Split] = {}
+        if split is not None:
+            for _, header in entries:
+                game = header["game"]
+                pair_id = game.get("pair_id")
+                if pair_id is None or (assignment := _split_override(game, suite_splits)) is None:
+                    continue
+                # Conflicting suite assignments favor eval, then val, then train.
+                previous = pair_overrides.get(pair_id, "train")
+                pair_overrides[pair_id] = max(previous, assignment, key=_SPLITS.index)
         if recent_games is not None:
             entries = entries[max(0, len(entries) - recent_games):]
 
-        paths = [
-            path for path, header in entries
-            if split is None or split_game(header["game"], suite_splits=suite_splits) == split
-        ]
+        indexed_games = {}
+        for path, header in entries:
+            game = header["game"]
+            if split is not None:
+                assignment = pair_overrides.get(game.get("pair_id", ""))
+                if (assignment or split_game(game, suite_splits=suite_splits)) != split:
+                    continue
+            indexed_games[path] = game
+        paths = list(indexed_games)
         paths.extend(path for path, _ in invalid)
         records: list[TrainingRecord] = []
         quarantine: list[dict] = []
@@ -255,7 +274,8 @@ class TrainingDataset:
                     rejected_rows += 1
                     reject(path, line, "unreadable shard header", raw)
             else:
-                if split is not None and split_game(header["game"], suite_splits=suite_splits) != split:
+                # A writer may have changed the game's split metadata since indexing.
+                if split is not None and header["game"] != indexed_games.get(path):
                     continue
 
                 previous = -1
