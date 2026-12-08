@@ -1,13 +1,14 @@
 from __future__ import annotations
 
 import hashlib
+import os
 from datetime import datetime, timezone
 
 from fastapi import APIRouter
 
 from catan_bots import available_bots
-from catan_bots.value_network import DEFAULT_VALUE_NETWORK_PATH, load_value_checkpoint
-from catan_ml.checkpoint import CheckpointError
+from catan_bots.value_network import DEFAULT_VALUE_NETWORK_PATH, checkpoint_action_schema, checkpoint_feature_schema
+from catan_ml.checkpoint import CheckpointError, decode_checkpoint
 
 router = APIRouter()
 
@@ -20,7 +21,11 @@ def bots() -> dict:
 @router.get("/bots/version")
 def bot_version() -> dict:
     checkpoint = DEFAULT_VALUE_NETWORK_PATH
-    if not checkpoint.exists():
+    try:
+        with checkpoint.open("rb") as stream:
+            raw = stream.read()
+            mtime = os.fstat(stream.fileno()).st_mtime
+    except FileNotFoundError:
         return {
             "bot": "mcts",
             "active_model": "heuristic",
@@ -32,15 +37,17 @@ def bot_version() -> dict:
             "training": {},
         }
 
-    digest = hashlib.sha256(checkpoint.read_bytes()).hexdigest()[:12]
+    digest = hashlib.sha256(raw).hexdigest()[:12]
     try:
-        _, metadata = load_value_checkpoint(checkpoint)
+        metadata, _ = decode_checkpoint(
+            raw, source=checkpoint, features=checkpoint_feature_schema(), actions=checkpoint_action_schema()
+        )
         training, error = metadata["training"], None
     except CheckpointError as exc:
         training, error = {}, str(exc)
 
     serving_ready = training.get("serving_ready") is True
-    updated_at = datetime.fromtimestamp(checkpoint.stat().st_mtime, timezone.utc).isoformat()
+    updated_at = datetime.fromtimestamp(mtime, timezone.utc).isoformat()
     return {
         "bot": "mcts",
         "active_model": "neural" if serving_ready else "heuristic",
