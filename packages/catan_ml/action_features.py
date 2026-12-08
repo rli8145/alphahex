@@ -50,7 +50,7 @@ _BUILD_COSTS = {
     "BUILD_ROAD": "road", "BUILD_SETTLEMENT": "settlement", "BUILD_CITY": "city", "BUY_DEV_CARD": "dev_card",
 }
 
-_NODE_NAMES = (
+NODE_NAMES = (
     "own_settlement", "own_city", "opponent_settlement", "opponent_city", "open_site",
     *(f"pips_{name.lower()}" for name in RESOURCES),
     "total_pips", "robbed_pips", "distinct_resources", "new_resources",
@@ -59,11 +59,11 @@ _NODE_NAMES = (
 )
 _EDGE_NAMES = (
     "own_road", "opponent_road",
-    *(f"max_{name}" for name in _NODE_NAMES),
-    *(f"mean_{name}" for name in _NODE_NAMES),
+    *(f"max_{name}" for name in NODE_NAMES),
+    *(f"mean_{name}" for name in NODE_NAMES),
     "connected_ends", "new_site_pips", "next_site_pips", "next_site_count", "next_port",
 )
-_HEX_NAMES = (
+HEX_NAMES = (
     *(f"type_{name.lower()}" for name in _HEX_TYPES),
     "pips", "has_robber", "own_weight", "opponent_weight", "own_pips", "opponent_pips",
 )
@@ -85,9 +85,9 @@ _DISCARD_NAMES = (
 )
 COMPONENT_NAMES = (
     *(f"type_{name.lower()}" for name in _ACTION_TYPES),
-    "has_node", *(f"node.{name}" for name in _NODE_NAMES),
+    "has_node", *(f"node.{name}" for name in NODE_NAMES),
     "has_edge", *(f"edge.{name}" for name in _EDGE_NAMES),
-    "has_hex", *(f"hex.{name}" for name in _HEX_NAMES),
+    "has_hex", *(f"hex.{name}" for name in HEX_NAMES),
     *(f"payload.{name}" for name in _PAYLOAD_NAMES),
     *(f"discard.{name}" for name in _DISCARD_NAMES),
 )
@@ -273,9 +273,9 @@ class BoardView:
         ]
 
 
-_NO_NODE = [0.0] * (1 + len(_NODE_NAMES))
+_NO_NODE = [0.0] * (1 + len(NODE_NAMES))
 _NO_EDGE = [0.0] * (1 + len(_EDGE_NAMES))
-_NO_HEX = [0.0] * (1 + len(_HEX_NAMES))
+_NO_HEX = [0.0] * (1 + len(HEX_NAMES))
 _NO_PAYLOAD = [0.0] * len(_PAYLOAD_NAMES)
 _NO_DISCARD = [0.0] * len(_DISCARD_NAMES)
 
