@@ -36,9 +36,11 @@ python -m catan_bots.train_mcts_nn --profile quick --smoke --seed 0
 python -m catan_bots.train_mcts_nn --evaluate-candidate path/to/ckpt.json --eval-games 40
 ```
 
-> `--eval-report` currently crashes with a `TypeError`: `main()` passes
-> `mirrored=True` to `build_eval_report()`, which doesn't accept that argument.
-> It's tracked in PLAN.md as a P0 fix.
+`--eval-report` evaluates `--output` against `--opponent-checkpoint` when
+provided. Otherwise it selects the newest verified history checkpoint with
+matching board rules, then the newest other verified history checkpoint, then
+the heuristic baseline. Unreadable or incompatible history files are logged
+and skipped.
 
 Useful flags: `--workers N` (default cpu-1), `--games`, `--iterations`,
 `--rollout-depth`, `--branch-limit`, `--eval-games`, `--buffer-samples`,
@@ -72,6 +74,21 @@ Checkpoints are gated at 12 / 5 / 8 and served at 4 / 6 / 6.
 | `data/training/logs/train.out.log` | JSON-lines progress log (continuous mode) |
 | `data/training/logs/train_metrics.csv` | one row per cycle |
 
+## Versioned dataset splits
+
+Use `TrainingDataset.read(split=...)` for training and evaluation splits. It
+groups all games connected by a shared `pair_id` or `(board_suite, runner_seed)`
+before applying `recent_games`. Any arena held-out seed sends the whole group
+to eval. Suite overrides resolve in `eval`, `val`, `train` order. Otherwise the
+smallest `(board_suite, runner_seed)` in the group determines its 80/10/10
+train, validation, or eval bucket using the original seed hash.
+
+Publish both members of each pair before consuming the dataset, and check
+`rejected_headers` before using a split. A late held-out partner can move
+previously published games into eval. An unreadable header can hide a link or
+held-out seed until the shard is restored. Use the same completed dataset for
+all partitions in a training and evaluation run.
+
 ## Checkpoint lifecycle
 
 ```text
@@ -87,8 +104,13 @@ candidate --gate 1: beats incumbent (wins > losses over <= 20 mirrored games)
  add to history pool
 ```
 
-The web server polls the live file's mtime on every bot move. It hot-reloads
-only when `training.serving_ready` is true and the checkpoint loads.
+The web server checks the live file's modification time and size on every bot
+move. A verified checkpoint is served when `training.serving_ready` is true.
+After a retryable I/O failure it retries on the next move. Further failures,
+incomplete JSON, and weight digest mismatches wait one second between retries
+of the same file signature and log once for that signature. A signature change
+allows an immediate read. An incompatible checkpoint is retried only after the
+signature changes.
 
 ## Checkpoint compatibility
 
