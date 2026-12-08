@@ -19,7 +19,7 @@ from catan_engine.observation import OBSERVATION_VERSION
 from catan_engine.replay import REPLAY_VERSION, _engine_git_info, save_replay
 from catan_engine.state import RULES_VERSION, GameConfig
 from catan_eval.agents import AgentIdentity, create_agent
-from catan_eval.runner import play_game
+from catan_eval.runner import GameFailure, play_game
 
 ARENA_REPORT_VERSION = 3
 SUITE_VERSION = 2
@@ -30,6 +30,17 @@ SUITES = {
 DEFAULT_OUTPUT_ROOT = Path("data/eval")
 BOOTSTRAP_REPLICATES = 2000
 MIN_BOOTSTRAP_PAIRS = 5
+
+
+def _failure_record(error: GameFailure | None, a_seat: int) -> dict | None:
+    if error is None:
+        return None
+    role = "a" if error.seat == a_seat else "b"
+    return {
+        **asdict(error),
+        "phase": error.phase.name,
+        "agent": None if error.kind == "recorder_error" else role,
+    }
 
 
 def _play_pair(
@@ -61,14 +72,6 @@ def _play_pair(
                 save_error = {"exception_type": type(exc).__name__, "message": str(exc)}
             else:
                 replay_path = path.as_posix()
-        failure = None
-        if (error := result.failure) is not None:
-            role = "a" if error.seat == a_seat else "b"
-            failure = {
-                **asdict(error),
-                "phase": error.phase.name,
-                "agent": None if error.kind == "recorder_error" else role,
-            }
         games.append({
             "report_version": ARENA_REPORT_VERSION,
             "seed": seed,
@@ -88,7 +91,8 @@ def _play_pair(
             "turn_count": result.state.turn_number,
             "stop_reason": result.stop_reason.value,
             "truncated": result.truncated,
-            "failure": failure,
+            "failure": _failure_record(result.failure, a_seat),
+            "recorder_failure": _failure_record(result.recorder_failure, a_seat),
             "decisions": [{**asdict(decision), "phase": decision.phase.name} for decision in result.decisions],
             "replay_path": replay_path,
             "replay_complete": replay_path is not None and result.replay_complete,
@@ -141,6 +145,7 @@ def _summarize(pairs: list[tuple[dict, dict]]) -> dict:
     scores = Counter()
     errors = Counter()
     errors_by_agent = {"a": Counter(), "b": Counter()}
+    games_with_errors = 0
     telemetry_errors = {"a": 0, "b": 0}
     stop_reasons = Counter()
     margins = []
@@ -150,8 +155,12 @@ def _summarize(pairs: list[tuple[dict, dict]]) -> dict:
     for game in games:
         stop_reasons[game["stop_reason"]] += 1
         a_seat = game["a_seat"]
+        if any(game.get(key) is not None for key in ("failure", "recorder_failure", "replay_save_error")):
+            games_with_errors += 1
         if game.get("replay_save_error") is not None:
             errors["replay_save_error"] += 1
+        if (recorder_failure := game.get("recorder_failure")) is not None:
+            errors[recorder_failure["kind"]] += 1
         if game["failure"] is not None:
             failure = game["failure"]
             errors[failure["kind"]] += 1
@@ -194,6 +203,7 @@ def _summarize(pairs: list[tuple[dict, dict]]) -> dict:
         "starting_seat_wins": starting_seat_wins,
         "stop_reasons": dict(stop_reasons),
         "errors": dict(errors),
+        "games_with_errors": games_with_errors,
         "errors_by_agent": {role: dict(counts) for role, counts in errors_by_agent.items()},
         "telemetry_errors_by_agent": telemetry_errors,
         "deadline_fallbacks": fallbacks,
@@ -220,7 +230,10 @@ def _report(summary: dict) -> str:
         "",
     ]
     if failures:
-        lines.extend([f"**score not valid for gating: {failures} failures**", ""])
+        affected = summary["games_with_errors"]
+        entry = "entry" if failures == 1 else "entries"
+        game = "game" if affected == 1 else "games"
+        lines.extend([f"**score not valid for gating ({failures} failure {entry} in {affected} {game})**", ""])
     lines.extend([
         "| Metric | Result |",
         "| --- | --- |",
@@ -229,10 +242,12 @@ def _report(summary: dict) -> str:
         f"| Complete / excluded pairs | {paired['complete_pairs']} / {paired['excluded_pairs']} |",
         f"| A wins / draws / losses | {summary['wins']} / {summary['draws']} / {summary['losses']} |",
         f"| Game-level A score | {f'{score:.1%}' if score is not None else 'Unavailable'} |",
-        f"| Finished / truncated / errors | {summary['finished_games']} / {summary['truncated_games']} / {failures} |",
+        f"| Finished / truncated / failure entries | {summary['finished_games']} / {summary['truncated_games']} / {failures} |",
         f"| Mean A VP margin | {summary['mean_vp_margin']} |",
         "",
-        "Caps count as draws. Agent failures count as losses. Recorder failures before a winner exclude the game. "
+        "Caps count as draws. Agent failures count as losses. A game stopped by its recorder before a winner "
+        "is excluded from scoring and its pair is dropped from paired scoring. "
+        "The other game can still count toward game-level scores. "
         "Decided winners count even when recording or saving fails. Caps count even when saving fails. "
         f"Paired estimates use complete pairs, with at least {MIN_BOOTSTRAP_PAIRS} required for a confidence interval.",
         "",

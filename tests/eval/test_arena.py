@@ -1,4 +1,5 @@
 import json
+import stat
 from pathlib import Path
 
 import pytest
@@ -94,7 +95,8 @@ def test_summary_scores_caps_as_draws_and_excludes_failed_pairs():
     assert summary["paired"]["score_ci95"] is None
 
 
-def test_arena_failure_is_attributed_to_the_same_agent_in_both_seats(tmp_path, monkeypatch):
+@pytest.mark.parametrize("recorder_method", [None, "__init__", "finish"])
+def test_arena_failure_is_attributed_to_the_same_agent_in_both_seats(tmp_path, monkeypatch, recorder_method):
     real_factory = arena.create_agent
 
     class BrokenAgent:
@@ -103,8 +105,25 @@ def test_arena_failure_is_attributed_to_the_same_agent_in_both_seats(tmp_path, m
         def describe(self):
             return {"name": "broken", "spec": "broken", "registry_version": 1, "config": {}, "model_digest": None}
 
+        def reset(self, seat):
+            if recorder_method == "__init__":
+                raise RuntimeError("fault for attribution test")
+
         def choose_action(self, observation, actions, rng):
             raise RuntimeError("fault for attribution test")
+
+    if recorder_method is not None:
+        original = getattr(runner.ReplayRecorder, recorder_method)
+        failed = False
+
+        def fail_once(self, *args, **kwargs):
+            nonlocal failed
+            if not failed:
+                failed = True
+                raise OSError("recorder unavailable")
+            return original(self, *args, **kwargs)
+
+        monkeypatch.setattr(runner.ReplayRecorder, recorder_method, fail_once)
 
     monkeypatch.setattr(arena, "create_agent", lambda spec: BrokenAgent() if spec == "broken" else real_factory(spec))
     output = tmp_path / "failed"
@@ -115,7 +134,20 @@ def test_arena_failure_is_attributed_to_the_same_agent_in_both_seats(tmp_path, m
     assert summary["errors_by_agent"] == {"a": {}, "b": {"agent_crash": 2}}
     assert summary["score"] == 1 and summary["paired"]["score"] is None
     report = (output / "report.md").read_text(encoding="utf-8")
-    assert "score not valid for gating: 2 failures" in report
+    assert summary["games_with_errors"] == 2
+    assert games[1]["recorder_failure"] is None
+    if recorder_method is None:
+        assert games[0]["recorder_failure"] is None
+        assert summary["errors"] == {"agent_crash": 2}
+        assert "2 failure entries in 2 games" in report
+    else:
+        assert games[0]["replay_path"] is None and not games[0]["replay_complete"]
+        secondary = games[0]["recorder_failure"]
+        assert secondary["kind"] == "recorder_error" and secondary["agent"] is None
+        assert secondary["exception_type"] == "OSError" and secondary["message"] == "recorder unavailable"
+        assert secondary["ply"] == (0 if recorder_method == "__init__" else len(games[0]["decisions"]) - 1)
+        assert summary["errors"] == {"agent_crash": 2, "recorder_error": 1}
+        assert "3 failure entries in 2 games" in report
     assert report.index("Paired A score") < report.index("Game-level A score")
 
 
@@ -267,6 +299,14 @@ def test_replay_atomic_write_preserves_existing_file_on_replace_error(tmp_path, 
         engine_replay.save_replay({"seed": 1}, str(target))
     assert json.loads(target.read_text(encoding="utf-8")) == {"seed": 0}
     assert list(tmp_path.iterdir()) == [target]
+
+
+def test_replay_atomic_write_uses_normal_file_permissions(tmp_path):
+    reference = tmp_path / "reference.json"
+    reference.write_text("{}", encoding="utf-8")
+    replay = tmp_path / "replay.json"
+    engine_replay.save_replay({"seed": 0}, str(replay))
+    assert stat.S_IMODE(replay.stat().st_mode) == stat.S_IMODE(reference.stat().st_mode)
 
 
 def test_arena_cli_reports_run_level_io_error_without_traceback(monkeypatch, capsys):

@@ -164,6 +164,28 @@ def test_runner_replay_reconstructs_with_telemetry():
     assert states[-1].to_dict() == game.state.to_dict()
 
 
+@pytest.mark.parametrize("record_replay", [False, True])
+def test_runner_treats_raising_telemetry_read_as_a_warning(record_replay):
+    class BrokenTelemetry(FixedAgent):
+        def last_decision_info(self):
+            raise RuntimeError("telemetry unavailable")
+
+    observed = []
+
+    def on_action(state, action, info):
+        observed.append(info)
+
+    game = runner.play_game(
+        (BrokenTelemetry(), BrokenTelemetry()), seed=0, max_actions=1, record_replay=record_replay, on_action=on_action,
+    )
+
+    assert game.stop_reason == StopReason.ACTION_CAP and game.failure is None
+    assert len(game.state.action_log) == 1 and observed == [None]
+    assert game.decisions[0].telemetry_error == "RuntimeError: telemetry unavailable"
+    if record_replay:
+        assert game.replay_complete and game.replay.events[0].telemetry["agent"] is None
+
+
 def test_deadline_fallback_is_legal_and_reported_separately():
     game = runner.play_game(("random", "random"), seed=0, max_actions=1, deadline_s=0, record_replay=True)
     assert game.failure is None

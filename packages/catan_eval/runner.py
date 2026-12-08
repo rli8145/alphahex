@@ -51,6 +51,7 @@ class GameResult:
     decisions: tuple[Decision, ...] = ()
     failure: GameFailure | None = None
     replay: Replay | None = None
+    recorder_failure: GameFailure | None = None
 
     @property
     def winner(self) -> int | None:
@@ -65,7 +66,7 @@ class GameResult:
         return self.replay is not None and (self.failure is None or self.failure.kind != "recorder_error")
 
     def errors(self, kind: str) -> int:
-        return int(self.failure is not None and self.failure.kind == kind)
+        return sum(error is not None and error.kind == kind for error in (self.failure, self.recorder_failure))
 
 
 ActionObserver = Callable[[GameState, Action, dict | None], None]
@@ -91,8 +92,10 @@ def play_game(
     action and optional agent telemetry after each successful transition.
     Recording failures retain a decided winner and may return a replay prefix.
     Their ply identifies the attempted move, or the count of committed moves
-    when opening or finalizing the recorder. Replay telemetry errors are logged
-    on the decision and the action still proceeds.
+    when opening or finalizing the recorder. When a game already has a failure,
+    an additional recording failure is reported separately. Telemetry reads
+    that raise are logged on the decision. The action proceeds and the observer
+    receives None for its telemetry.
 
     initialize_game currently takes one seed for the board, shuffled deck and
     default starting seat. All three use the derived board seed unless the
@@ -122,7 +125,7 @@ def play_game(
     rngs = [random.Random(derive_seed(seed, f"agent/{seat}")) for seat in range(2)]
     identities: list[AgentIdentity | None] = [None, None]
     decisions: list[Decision] = []
-    failure = None
+    failure = recorder_failure = None
 
     for seat, bot in enumerate(bots):
         try:
@@ -140,8 +143,11 @@ def play_game(
         try:
             recorder = ReplayRecorder(state, seed=seed, agents=agent_identities, observation_version=OBSERVATION_VERSION)
         except Exception as exc:
+            error = _recorder_failure(exc, state.current_player, state.phase, ply=0)
             if failure is None:
-                failure = _recorder_failure(exc, state.current_player, state.phase, ply=0)
+                failure = error
+            else:
+                recorder_failure = error
     action_count = 0
     stop_reason = StopReason.ERROR
     while failure is None:
@@ -205,9 +211,6 @@ def play_game(
                         raise ValueError("agent telemetry must be a JSON object")
                     replay_info = _normalized_json(info, "agent telemetry")
             except Exception as exc:
-                if recorder is None:
-                    failure = GameFailure("agent_crash", seat, phase, f"{type(exc).__name__}: {exc}")
-                    break
                 decisions[-1] = replace(decisions[-1], telemetry_error=f"{type(exc).__name__}: {exc}")
 
         try:
@@ -245,13 +248,16 @@ def play_game(
             else:
                 replay = recorder.finish(StopReason.ERROR, failure=_replay_failure(failure))
         except Exception as exc:
+            error = _recorder_failure(exc, state.current_player, state.phase, ply=action_count)
             if failure is None:
-                failure = _recorder_failure(exc, state.current_player, state.phase, ply=action_count)
+                failure = error
+            else:
+                recorder_failure = error
             if stop_reason != StopReason.FINISHED:
                 stop_reason = StopReason.ERROR
     return GameResult(
         seed, state, stop_reason, (total_vp(state, 0), total_vp(state, 1)), agent_identities,
-        tuple(decisions), failure, replay,
+        tuple(decisions), failure, replay, recorder_failure,
     )
 
 
