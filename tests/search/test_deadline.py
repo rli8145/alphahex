@@ -9,6 +9,7 @@ import pytest
 from search_fixtures import many_actions_state, trade_heavy_state, winning_road_state
 
 from catan_bots.mcts_bot import DEFAULT_WEIGHTS, MCTSBot
+from catan_engine.observation import create_observation
 from catan_engine.rules import apply_action, get_legal_actions, is_legal_action
 from catan_engine.simulator import run_game
 from catan_engine.state import GameConfig
@@ -24,7 +25,7 @@ def _bot(**kwargs) -> MCTSBot:
 
 
 def _choose(bot: MCTSBot, state, **kwargs):
-    return bot.choose_action({"player_id": state.current_player, "_state": state}, get_legal_actions(state), random.Random(0), **kwargs)
+    return bot.choose_action(create_observation(state, state.current_player), get_legal_actions(state), random.Random(0), **kwargs)
 
 
 def test_fixed_iteration_mode_is_the_default() -> None:
@@ -66,7 +67,7 @@ def test_expired_deadline_returns_the_legal_fallback_and_reports_overshoot() -> 
     state = trade_heavy_state()
     legal = get_legal_actions(state)
     bot = _bot()
-    action = bot.choose_action({"player_id": 0, "_state": state}, legal, random.Random(0), deadline=time.perf_counter() - 0.5)
+    action = bot.choose_action(create_observation(state, 0), legal, random.Random(0), deadline=time.perf_counter() - 0.5)
     assert action == legal[0]
     info = bot.last_decision_info()
     assert info["stopped_by_deadline"] and info["overshoot_s"] >= 0.5
@@ -131,7 +132,7 @@ def test_concurrent_calls_on_one_bot_keep_their_own_progress() -> None:
         legal = get_legal_actions(state)
         barrier.wait()
         for seed in range(4):
-            observation = {"player_id": state.current_player, "_state": state}
+            observation = create_observation(state, state.current_player)
             results[name].append(bot.choose_action(observation, legal, random.Random(seed)))
 
     threads = [threading.Thread(target=play, args=(name,)) for name in states]
@@ -162,7 +163,7 @@ def test_timed_calls_never_reload_the_model() -> None:
         legal = get_legal_actions(state)
         started = time.perf_counter()
         deadline = None if kwargs else started + 0.05
-        action = bot.choose_action({"player_id": 0, "_state": state}, legal, random.Random(0), deadline=deadline)
+        action = bot.choose_action(create_observation(state, 0), legal, random.Random(0), deadline=deadline)
         elapsed = time.perf_counter() - started
         assert action in legal
         assert reloads == []
@@ -198,7 +199,7 @@ def test_decision_info_is_one_consistent_snapshot_under_concurrency() -> None:
         legal = get_legal_actions(state)
         barrier.wait()
         for seed in range(4):
-            bot.choose_action({"player_id": state.current_player, "_state": state}, legal, random.Random(seed))
+            bot.choose_action(create_observation(state, state.current_player), legal, random.Random(seed))
             info = bot.last_decision_info()
             labels = list(info["policy_distribution"] or {})
             placing = [label.startswith("PLACE_SETTLEMENT") for label in labels]
@@ -282,7 +283,7 @@ def test_huge_discard_returns_fast_and_reports_true_time(huge_discard, budget) -
     bot = _bot()
     started = time.perf_counter()
     deadline = started - 0.01 if budget is None else started + budget
-    action = bot.choose_action({"player_id": 0, "_state": state}, legal, random.Random(0), deadline=deadline)
+    action = bot.choose_action(create_observation(state, 0), legal, random.Random(0), deadline=deadline)
     measured = time.perf_counter() - started
     assert action is legal[0] or action in legal
     limit = 0.02 if budget is None else budget

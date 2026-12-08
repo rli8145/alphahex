@@ -26,7 +26,7 @@ from catan_bots.value_network import (
 )
 from catan_engine.actions import Action, ActionType, Phase, action_key
 from catan_engine.dev_cards import DevCard
-from catan_engine.observation import create_observation, determinize
+from catan_engine.observation import determinize
 from catan_engine.resources import Resource
 from catan_engine.rules import (
     CITY_COST,
@@ -268,6 +268,11 @@ class MCTSBot(Bot):
         and ``last_decision_info()`` are published together when the call returns, so
         concurrent calls on one bot can't hand each other their actions.
         """
+        if "_state" in observation or "state" in observation:
+            raise ValueError(
+                "MCTSBot decides from the seat observation only (create_observation); drop the "
+                "'_state'/'state' keys. Only the frozen legacy bot takes a private state snapshot."
+            )
         timed = deadline is not None or self.time_budget_s is not None
         if not timed:
             # Fixed-iteration mode may hot-reload the serving model before deciding. Timed
@@ -392,9 +397,7 @@ class MCTSBot(Bot):
             decision.record_policy({action_policy_label(legal_actions[0]): 1.0})
             return legal_actions[0]
         if seat_observation is None:
-            action = rng.choice(legal_actions)
-            decision.record_policy({action_policy_label(action): 1.0})
-            return action
+            raise ValueError("MCTSBot needs the seat observation from create_observation to choose")
 
         player_id = int(seat_observation["player_id"])
         phase = Phase[seat_observation["phase"]]
@@ -746,21 +749,14 @@ STRICT_DETERMINIZE_ENV = "CATAN_SEARCH_STRICT_DETERMINIZE"
 
 
 def _seat_observation(observation: dict) -> dict | None:
-    """The v3 observation the bot decides from, or None when the caller gave neither.
+    """The seat's v3 observation (``create_observation``), or None if the caller gave none.
 
-    Callers should pass ``create_observation(state, seat)`` (the runner does). A private
-    ``_state`` riding along is ignored. Legacy callers that pass only ``_state`` (or a
-    serialized ``state``) get it converted to that seat's observation right here, at the
-    boundary, and nothing else reads it.
+    ``choose_action`` has already rejected any ``_state``/``state`` key: the true game
+    state never enters the bot.
     """
     if "observation_version" in observation:
-        return {key: value for key, value in observation.items() if key != "_state"}
-    state = observation.get("_state")
-    if state is None and "state" in observation:
-        state = GameState.from_dict(observation["state"])
-    if state is None:
-        return None
-    return create_observation(state, int(observation["player_id"]))
+        return dict(observation)
+    return None
 
 
 def _determinized_world(

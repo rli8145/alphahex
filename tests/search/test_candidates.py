@@ -34,6 +34,7 @@ from catan_bots.mcts_bot import (
     _scored_main_candidates,
 )
 from catan_engine.actions import ActionType, action_key
+from catan_engine.observation import create_observation
 from catan_engine.rules import apply_action, get_legal_actions
 
 
@@ -42,7 +43,7 @@ def _bot(**kwargs) -> MCTSBot:
 
 
 def _choose(bot: MCTSBot, state, seed: int = 0):
-    return bot.choose_action({"player_id": state.current_player, "_state": state}, get_legal_actions(state), random.Random(seed))
+    return bot.choose_action(create_observation(state, state.current_player), get_legal_actions(state), random.Random(seed))
 
 
 def _stolen(state) -> str | None:
@@ -98,7 +99,7 @@ def test_winning_actions_detected_and_kept_as_candidates() -> None:
 def test_bot_plays_the_winning_road(seed: int) -> None:
     state, _edge_id = winning_road_state()
     legal = get_legal_actions(state)
-    action = _bot().choose_action({"player_id": 0, "_state": state}, legal, random.Random(seed))
+    action = _bot().choose_action(create_observation(state, 0), legal, random.Random(seed))
     assert action.action_type == ActionType.BUILD_ROAD
     assert apply_action(state, action).winner == 0
 
@@ -338,7 +339,7 @@ def test_search_does_not_consume_the_callers_rng() -> None:
     state = trade_heavy_state()
     rng = random.Random(5)
     before = rng.getstate()
-    _bot().choose_action({"player_id": 0, "_state": state}, get_legal_actions(state), rng)
+    _bot().choose_action(create_observation(state, 0), get_legal_actions(state), rng)
     assert rng.getstate() == before
 
 
@@ -363,7 +364,7 @@ def test_knight_preview_does_not_replay_the_real_steal(monkeypatch) -> None:
     for seed in range(24):
         previews.clear()
         _bot(iterations=1, branch_limit=len(legal)).choose_action(
-            {"player_id": 0, "_state": state}, legal, random.Random(seed)
+            create_observation(state, 0), legal, random.Random(seed)
         )
         if not previews:
             continue
@@ -385,7 +386,7 @@ def test_hidden_deck_order_does_not_change_the_decision() -> None:
     for seed in range(4):
         bots = [_bot(iterations=4), _bot(iterations=4)]
         actions = [
-            bot.choose_action({"player_id": 0, "_state": st}, get_legal_actions(st), random.Random(seed))
+            bot.choose_action(create_observation(st, 0), get_legal_actions(st), random.Random(seed))
             for bot, st in zip(bots, (state, swapped), strict=True)
         ]
         assert actions[0] == actions[1]
@@ -403,7 +404,7 @@ def test_root_records_are_keyed_by_action() -> None:
     legal = get_legal_actions(state)
     assert _immediate_winning_actions(state, legal) == []
     bot = _bot(iterations=2, branch_limit=6)
-    bot.choose_action({"player_id": 0, "_state": state}, legal, random.Random(0))
+    bot.choose_action(create_observation(state, 0), legal, random.Random(0))
     records = bot.last_root_evaluations
     labels = [record["label"] for record in records.values()]
     assert len(set(labels)) < len(labels), "fixture should produce colliding policy labels"
@@ -460,10 +461,11 @@ sys.path[:0] = [{packages!r}, {tests!r}]
 from search_fixtures import trade_heavy_state
 from catan_bots.mcts_bot import DEFAULT_WEIGHTS, MCTSBot, _search_rng
 from catan_engine.actions import action_key
+from catan_engine.observation import create_observation
 from catan_engine.rules import get_legal_actions
 state = trade_heavy_state()
 bot = MCTSBot(use_value_network=False, weights=DEFAULT_WEIGHTS)
-action = bot.choose_action({{"player_id": 0, "_state": state}}, get_legal_actions(state), random.Random(7))
+action = bot.choose_action(create_observation(state, 0), get_legal_actions(state), random.Random(7))
 print(_search_rng(random.Random(7)).random())
 print(action_key(action))
 print(sorted((repr(k), round(v["q"], 12), v["visits"]) for k, v in bot.last_root_evaluations.items()))
@@ -503,7 +505,7 @@ def test_hidden_allocation_does_not_change_the_search() -> None:
     results = []
     for state in worlds:
         bot = _bot(iterations=6)
-        action = bot.choose_action({"player_id": 0, "_state": state}, get_legal_actions(state), random.Random(3))
+        action = bot.choose_action(create_observation(state, 0), get_legal_actions(state), random.Random(3))
         results.append((action_key(action), bot.last_root_evaluations))
     assert results[0] == results[1]
     buy = next(r for r in results[0][1].values() if r["label"] == "BUY_DEV_CARD")
@@ -546,7 +548,7 @@ def test_hidden_allocation_does_not_change_the_search_after_logged_plays() -> No
     results = []
     for state in worlds:
         bot = _bot(iterations=6)
-        action = bot.choose_action({"player_id": 0, "_state": state}, get_legal_actions(state), random.Random(3))
+        action = bot.choose_action(create_observation(state, 0), get_legal_actions(state), random.Random(3))
         results.append((action_key(action), bot.last_root_evaluations))
     assert results[0] == results[1]
 

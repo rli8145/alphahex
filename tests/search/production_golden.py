@@ -26,6 +26,7 @@ import search_fixtures as fixtures  # noqa: E402
 from catan_bots.mcts_bot import DEFAULT_WEIGHTS, MCTSBot  # noqa: E402
 from catan_engine.actions import Phase, action_key  # noqa: E402
 from catan_engine.chance import SeededChance  # noqa: E402
+from catan_engine.observation import create_observation
 from catan_engine.rules import apply_action, get_legal_actions  # noqa: E402
 from catan_engine.state import RULES_VERSION, GameConfig, initialize_game  # noqa: E402
 
@@ -56,7 +57,7 @@ def record_positions(seed: int) -> dict:
         state = build()
         legal = get_legal_actions(state)
         action = fixed_simulation_bot().choose_action(
-            {"player_id": state.current_player, "_state": state}, legal, random.Random(seed)
+            create_observation(state, state.current_player), legal, random.Random(seed)
         )
         decisions[name] = [len(legal), _jsonable(action_key(action))]
     return decisions
@@ -71,7 +72,7 @@ def record_game(seed: int, target_vp: int = 6) -> dict:
     while state.phase != Phase.GAME_OVER and len(keys) < 2000:
         legal = get_legal_actions(state)
         seat = state.current_player
-        action = bots[seat].choose_action({"player_id": seat, "_state": state}, legal, rngs[seat])
+        action = bots[seat].choose_action(create_observation(state, seat), legal, rngs[seat])
         keys.append(_jsonable(action_key(action)))
         state = apply_action(state, action, chance=chance)
     digest = sha256(json.dumps(keys, separators=(",", ":")).encode()).hexdigest()

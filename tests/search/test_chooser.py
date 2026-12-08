@@ -18,6 +18,7 @@ from catan_bots.mcts_bot import (
 from catan_engine.actions import Action, ActionType, Phase
 from catan_engine.chance import RollOutcome
 from catan_engine.resources import Resource
+from catan_engine.observation import create_observation
 from catan_engine.rules import apply_action, get_legal_actions
 from catan_engine.state import GameConfig, initialize_game
 
@@ -100,7 +101,7 @@ def test_search_tree_has_the_opponent_take_the_contested_spot() -> None:
     opponent_nodes = 0
     for seed in range(3):
         bot = _bot(iterations=40)
-        bot.choose_action({"player_id": 0, "_state": state}, legal, random.Random(seed))
+        bot.choose_action(create_observation(state, 0), legal, random.Random(seed))
         for node in _walk(bot.last_search_root):
             node_state = node.state
             if node_state.phase != Phase.MAIN or node.chooser != 1 or not node.children:
@@ -163,7 +164,7 @@ def test_consecutive_main_builds_keep_the_root_as_chooser() -> None:
     _give(state, 1, lumber=1, brick=1, wool=1, grain=1)
     legal = get_legal_actions(state)
     bot = _bot(iterations=30)
-    bot.choose_action({"player_id": 0, "_state": state}, legal, random.Random(0))
+    bot.choose_action(create_observation(state, 0), legal, random.Random(0))
     root = bot.last_search_root
     after_road = [
         child for child in root.children if child.action.action_type == ActionType.BUILD_ROAD and child.children
@@ -184,7 +185,7 @@ def test_snake_setup_candidates_are_ranked_for_each_chooser() -> None:
         state = apply_action(state, legal[0], random.Random(0))
     assert state.phase == Phase.SETUP_SETTLEMENT and state.current_player == 1
     bot = _bot(iterations=24)
-    bot.choose_action({"player_id": 1, "_state": state}, get_legal_actions(state), random.Random(0))
+    bot.choose_action(create_observation(state, 1), get_legal_actions(state), random.Random(0))
     checked = {0: 0, 1: 0}
     for node in _walk(bot.last_search_root):
         if node.parent is None or node.state.phase != Phase.SETUP_SETTLEMENT or node.chooser is None:

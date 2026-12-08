@@ -14,13 +14,6 @@ from catan_engine.observation import create_observation, observation_to_dict
 from catan_engine.rules import get_legal_actions
 
 
-class _Poison:
-    """Stands in for the private true state: any use of it fails the test."""
-
-    def __getattr__(self, name):
-        raise AssertionError(f"bot read the true state (.{name})")
-
-
 def _bot(**kwargs) -> MCTSBot:
     return MCTSBot(use_value_network=False, weights=DEFAULT_WEIGHTS, **kwargs)
 
@@ -36,7 +29,6 @@ def _tree_signature(node, depth=0, out=None):
 def _search_stats(state, seed: int, iterations: int = 8) -> tuple:
     bot = _bot(iterations=iterations)
     observation = create_observation(state, state.current_player)
-    observation["_state"] = _Poison()
     action = bot.choose_action(observation, get_legal_actions(state), random.Random(seed))
     info = bot.last_decision_info()
     stable = {key: info[key] for key in ("phase", "mode", "iterations", "proven_win", "determinize_fallback", "policy_distribution")}
@@ -76,15 +68,30 @@ def test_same_observation_gives_identical_decisions_and_search_stats(make_pair) 
         assert _search_stats(first, seed) == _search_stats(second, seed)
 
 
-def test_observation_without_state_matches_legacy_state_input() -> None:
+@pytest.mark.parametrize("key", ["_state", "state"])
+def test_true_state_input_is_rejected(key) -> None:
+    # Review: the bot must not accept the true state on any path (only the frozen legacy
+    # bot takes a private snapshot).
     state = logged_dev_plays_state()
     legal = get_legal_actions(state)
-    observed, legacy = _bot(iterations=6), _bot(iterations=6)
-    action_a = observed.choose_action(create_observation(state, 0), legal, random.Random(4))
-    action_b = legacy.choose_action({"player_id": 0, "_state": state}, legal, random.Random(4))
-    assert action_key(action_a) == action_key(action_b)
-    assert observed.last_root_evaluations == legacy.last_root_evaluations
-    assert action_a in legal and any(action_a is item for item in legal)  # the caller's own object
+    for observation in ({**create_observation(state, 0), key: state}, {"player_id": 0, key: state}):
+        with pytest.raises(ValueError, match="seat observation only"):
+            _bot().choose_action(observation, legal, random.Random(0))
+
+
+def test_observation_input_returns_the_callers_action_object() -> None:
+    state = logged_dev_plays_state()
+    legal = get_legal_actions(state)
+    action = _bot(iterations=6).choose_action(create_observation(state, 0), legal, random.Random(4))
+    assert any(action is item for item in legal)  # the caller's own object
+
+
+def test_missing_observation_is_rejected_when_there_is_a_choice() -> None:
+    state = logged_dev_plays_state()
+    legal = get_legal_actions(state)
+    assert len(legal) > 1
+    with pytest.raises(ValueError, match="needs the seat observation"):
+        _bot().choose_action({"player_id": 0, "phase": "MAIN"}, legal, random.Random(0))
 
 
 def test_inconsistent_observation_plays_the_fallback_without_the_true_state(monkeypatch) -> None:
@@ -93,7 +100,6 @@ def test_inconsistent_observation_plays_the_fallback_without_the_true_state(monk
     observation = create_observation(state, 0)
     observation["unseen_dev_card_pool"] = dict(observation["unseen_dev_card_pool"])
     observation["unseen_dev_card_pool"]["KNIGHT"] += 1  # no longer adds up
-    observation["_state"] = _Poison()
     with pytest.raises(ValueError):  # strict in tests (conftest)
         _bot().choose_action(dict(observation), legal, random.Random(0))
     monkeypatch.delenv(STRICT_DETERMINIZE_ENV)
@@ -105,23 +111,13 @@ def test_inconsistent_observation_plays_the_fallback_without_the_true_state(monk
     assert bot.determinize_fallbacks == 1
 
 
-def test_full_game_never_touches_the_true_state() -> None:
+def test_full_game_from_seat_observations_only() -> None:
+    # The runner passes non-legacy agents the seat observation alone; the bot would raise
+    # on any true-state key, so a finished game shows it never needed one.
     from catan_engine.state import GameConfig
     from catan_eval.runner import play_game
 
-    class ObservationOnly:
-        def __init__(self) -> None:
-            self.bot = _bot()
-
-        def choose_action(self, observation, legal, rng, *, deadline=None):
-            observation = dict(observation)
-            observation["_state"] = _Poison()
-            return self.bot.choose_action(observation, legal, rng, deadline=deadline)
-
-        def last_decision_info(self):
-            return self.bot.last_decision_info()
-
-    game = play_game((ObservationOnly(), ObservationOnly()), seed=3, config=GameConfig(target_vp=6), max_turns=200)
+    game = play_game((_bot(), _bot()), seed=3, config=GameConfig(target_vp=6), max_turns=200)
     assert game.failure is None, game.failure
     assert game.winner in (0, 1)
 
@@ -160,7 +156,7 @@ def test_nn_features_for_the_opponent_hide_the_searchers_vp_cards(monkeypatch) -
     state = trade_heavy_state()
     set_dev_cards(state, 0, DevCard.VICTORY_POINT, 2)  # the searching seat's hidden VP
     bot = MCTSBot(use_value_network=False, weights=DEFAULT_WEIGHTS, value_network=FakeNet(), iterations=12)
-    bot.choose_action({"player_id": 0, "_state": state}, get_legal_actions(state), random.Random(0))
+    bot.choose_action(create_observation(state, 0), get_legal_actions(state), random.Random(0))
     opponent_views = [entry for entry in seen if entry[0] == 1]
     own_views = [entry for entry in seen if entry[0] == 0]
     assert opponent_views, "the search should query the NN from the opponent's view"
