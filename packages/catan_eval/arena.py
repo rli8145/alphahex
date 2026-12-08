@@ -197,7 +197,10 @@ def _report(summary: dict) -> str:
         "# Arena report",
         "",
         f"Agent A `{a['spec']}` vs Agent B `{b['spec']}`",
+        "",
         f"Suite `{summary['suite']}` v{summary['suite_version']} with {len(summary['seeds'])} seed pairs",
+        "",
+        f"Seeds {summary['seed_start']} through {summary['seeds'][-1]} (inclusive)",
         "",
     ]
     if failures:
@@ -243,6 +246,7 @@ def run_arena(
     *,
     suite: str = "dev",
     pairs: int = 4,
+    seed_start: int | None = None,
     workers: int = 1,
     config: GameConfig | None = None,
     max_turns: int = 300,
@@ -251,17 +255,26 @@ def run_arena(
 ) -> dict:
     """Run both seat assignments per seed and return the persisted summary.
 
+    Select ``pairs`` consecutive seeds in ``suite`` beginning at ``seed_start``.
+    By default the selection begins at the first seed of the suite.
     Timing and replay creation timestamps vary across runs. Seeds, states and
     decisions are reproducible for fixed-simulation agents with pinned models.
     """
     if suite not in SUITES:
         raise ValueError(f"unknown suite {suite!r}; choose dev or heldout")
-    if not 1 <= pairs <= len(SUITES[suite]):
-        raise ValueError(f"pairs must be between 1 and {len(SUITES[suite])}")
+    suite_seeds = SUITES[suite]
+    if seed_start is None:
+        seed_start = suite_seeds[0]
+    if type(seed_start) is not int or seed_start not in suite_seeds:
+        raise ValueError(f"seed_start must be a seed in suite {suite!r} ({suite_seeds[0]} through {suite_seeds[-1]})")
+    start_index = suite_seeds.index(seed_start)
+    remaining = len(suite_seeds) - start_index
+    if not 1 <= pairs <= remaining:
+        raise ValueError(f"pairs must be between 1 and {remaining} starting at seed {seed_start} in suite {suite!r}")
     if workers < 1 or max_turns < 0 or (max_actions is not None and max_actions < 0):
         raise ValueError("workers must be positive and caps must be nonnegative")
     action_cap = max_actions if max_actions is not None else max_turns * 200
-    seeds = SUITES[suite][:pairs]
+    seeds = suite_seeds[start_index:start_index + pairs]
     agents = create_agent(agent_a), create_agent(agent_b)
     identities = agents[0].describe(), agents[1].describe()
     run_id = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
@@ -291,6 +304,7 @@ def run_arena(
         "report_version": ARENA_REPORT_VERSION,
         "suite": suite,
         "suite_version": SUITE_VERSION,
+        "seed_start": seed_start,
         "seeds": list(seeds),
         "requested_specs": [agent.requested_spec for agent in agents],
         "agents": list(identities),
@@ -313,6 +327,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--agent-b", "--bot-b", required=True)
     parser.add_argument("--suite", choices=SUITES, default="dev")
     parser.add_argument("--pairs", type=int, default=4)
+    parser.add_argument("--seed-start", type=int, help="first seed in the selected suite (default: start of suite)")
     parser.add_argument("--workers", type=int, default=1)
     parser.add_argument("--target-vp", type=int)
     parser.add_argument("--max-turns", type=int, default=300)
@@ -324,8 +339,9 @@ def main(argv: list[str] | None = None) -> int:
     config = GameConfig(target_vp=args.target_vp) if args.target_vp is not None else None
     try:
         summary = run_arena(
-            args.agent_a, args.agent_b, suite=args.suite, pairs=args.pairs, workers=args.workers,
-            config=config, max_turns=args.max_turns, max_actions=args.max_actions, output_dir=args.output_dir,
+            args.agent_a, args.agent_b, suite=args.suite, pairs=args.pairs, seed_start=args.seed_start,
+            workers=args.workers, config=config, max_turns=args.max_turns, max_actions=args.max_actions,
+            output_dir=args.output_dir,
         )
     except (ValueError, NotImplementedError, FileExistsError) as exc:
         parser.error(str(exc))

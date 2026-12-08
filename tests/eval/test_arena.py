@@ -29,6 +29,7 @@ def test_fixed_simulations_reproduce_across_serial_and_process_pool(tmp_path):
     for summary in summaries:
         assert summary["report_version"] == arena.ARENA_REPORT_VERSION
         assert summary["suite_version"] == arena.SUITE_VERSION
+        assert summary["seed_start"] == arena.SUITES["dev"][0]
         assert summary["scored_games"] == summary["finished_games"] == 4
         assert summary["paired"]["complete_pairs"] == 2
         assert summary["versions"]["rules"] == RULES_VERSION
@@ -168,9 +169,28 @@ def test_arena_cli_writes_reports(tmp_path, capsys):
     output = tmp_path / "cli"
     assert arena.main([
         "--agent-a", "random", "--agent-b", "greedy", "--suite", "heldout",
-        "--pairs", "1", "--max-actions", "1", "--output-dir", str(output),
+        "--seed-start", "20039", "--pairs", "2", "--max-actions", "1", "--output-dir", str(output),
     ]) == 0
     summary = json.loads(capsys.readouterr().out)
-    assert summary["seeds"] == [arena.SUITES["heldout"][0]]
-    assert summary["draws"] == summary["truncated_games"] == 2
+    assert summary["seed_start"] == 20039
+    assert summary["seeds"] == [20039, 20040]
+    assert [(game["seed"], game["a_seat"]) for game in _games(output)] == [
+        (20039, 0), (20039, 1), (20040, 0), (20040, 1),
+    ]
+    assert summary["draws"] == summary["truncated_games"] == 4
     assert summary == json.loads((output / "summary.json").read_text(encoding="utf-8"))
+    config = json.loads((output / "config.json").read_text(encoding="utf-8"))
+    assert config["seed_start"] == summary["seed_start"] and config["seeds"] == summary["seeds"]
+    assert "Seeds 20039 through 20040 (inclusive)" in (output / "report.md").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("seed_start,pairs,message", [
+    (10000, 1, "seed_start must be a seed in suite 'heldout'"),
+    (20500, 1, "seed_start must be a seed in suite 'heldout'"),
+    (20499, 2, "pairs must be between 1 and 1"),
+])
+def test_arena_rejects_seed_ranges_outside_the_suite(tmp_path, seed_start, pairs, message):
+    output = tmp_path / "out-of-range"
+    with pytest.raises(ValueError, match=message):
+        arena.run_arena("random", "greedy", suite="heldout", seed_start=seed_start, pairs=pairs, output_dir=output)
+    assert not output.exists()

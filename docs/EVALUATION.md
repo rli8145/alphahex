@@ -8,9 +8,9 @@
 
 A repeatable way to answer "how strong is agent X?" across hundreds of
 games, for **random**, **heuristic MCTS** and **NN-MCTS** agents (and future
-variants). Nothing in this document is implemented yet. It's the spec for Phase 1
-of [../PLAN.md](../PLAN.md). Baseline numbers measured during the audit are at the
-bottom.
+variants). The arena below provides fixed-budget, paired evaluation. The
+remaining sections outline the broader proposal and record the original audit
+measurements.
 
 ## Goals
 
@@ -97,14 +97,35 @@ average VP margin >= 0) accepts a candidate of *exactly equal* strength about
 of the 18% exact ties. Logged history shows candidates accepted on **1-1 over 2
 games**.
 
-## Output layout
+## Arena
+
+```bash
+python -m catan_eval.arena --agent-a greedy --agent-b legacy --suite heldout --seed-start 20039 --pairs 10
+```
+
+The CLI's `--seed-start` and the Python API's `run_arena(..., seed_start=20039)`
+select the first seed in the suite. `pairs` selects that many consecutive seeds,
+with both seat orders played for each seed. The selection must fit within the
+suite. When the start is omitted, it defaults to the suite's first seed. The
+summary and config record the starting seed and full seed list, and the Markdown
+report shows the inclusive range.
+
+| Suite | Seed range | Seeds used in the T1.8 pilot |
+| --- | --- | --- |
+| `dev` | 10000–10499 | 10000–10009 |
+| `heldout` | 20000–20499 | 20000–20038 |
+
+For a fresh held-out benchmark relative to the pilot, start at 20039 or later.
+The pilot ranges remain selectable for reproduction. [T1.8 pilot report](baselines/pilot-post-bank.md)
+
+### Output layout
 
 ```text
 data/eval/<run-id>/
-  config.json        agents, suite, budget, git SHA, engine/encoder versions
+  config.json        agents, suite, starting seed and seed list, game caps, engine versions
   games.jsonl        one line per game (seed, seats, winner, VP, turns, latencies, replay path)
-  replays/<seed>-<seat>.json    replay with dice values recorded (needed for playback)
-  summary.json       aggregate metrics + Elo table
+  replays/<seed>-a<seat>.json   replay including resolved chance events
+  summary.json       run configuration, scores, truncations, errors, latency and paired analysis
   report.md          human-readable table
 ```
 
