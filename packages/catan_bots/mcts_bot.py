@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import math
 import random
 from dataclasses import asdict, dataclass, field
@@ -29,6 +30,9 @@ from catan_engine.rules import (
 )
 from catan_engine.scoring import calculate_longest_road, total_vp, visible_vp
 from catan_engine.state import GameState
+from catan_ml.checkpoint import CheckpointError, RetryableCheckpointError
+
+_LOGGER = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -110,9 +114,9 @@ def save_trained_weights(
     return target
 
 
-def _checkpoint_mtime(path: Path) -> float | None:
+def _checkpoint_mtime(path: Path) -> int | None:
     try:
-        return path.stat().st_mtime
+        return path.stat().st_mtime_ns
     except OSError:
         return None
 
@@ -145,14 +149,10 @@ class MCTSBot(Bot):
         self.last_policy_target: str | None = None
         self.last_policy_distribution: dict[str, float] | None = None
         self.weights = weights or load_trained_weights()
-        if value_network is not None:
-            self.value_network = value_network
-        elif use_value_network:
-            self.value_network = load_value_network(require_serving_ready=True, fallback_on_error=True)
-        else:
-            self.value_network = None
+        self.value_network = value_network
         self._reload_value_network = value_network is None and use_value_network
-        self._value_network_mtime = _checkpoint_mtime(DEFAULT_VALUE_NETWORK_PATH)
+        self._value_network_mtime: int | None = None
+        self._refresh_value_network()
 
     def choose_action(self, observation: dict, legal_actions: list[Action], rng: random.Random) -> Action:
         self.last_policy_target = None
@@ -273,9 +273,15 @@ class MCTSBot(Bot):
         mtime = _checkpoint_mtime(DEFAULT_VALUE_NETWORK_PATH)
         if mtime is None or mtime == self._value_network_mtime:
             return
-        self.value_network = load_value_network(
-            DEFAULT_VALUE_NETWORK_PATH, require_serving_ready=True, fallback_on_error=True, fallback=self.value_network
-        )
+        try:
+            self.value_network = load_value_network(
+                DEFAULT_VALUE_NETWORK_PATH, require_serving_ready=True, missing_ok=False
+            )
+        except CheckpointError as exc:
+            outcome = "continuing without it" if self.value_network is None else "keeping the current network"
+            _LOGGER.error("Rejected value network checkpoint, %s: %s", outcome, exc)
+            if isinstance(exc, RetryableCheckpointError):
+                return
         self._value_network_mtime = mtime
 
     def _active_root_temperature(self, state: GameState) -> float:
