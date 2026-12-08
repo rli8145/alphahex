@@ -1,3 +1,4 @@
+import dataclasses
 import json
 import math
 import shutil
@@ -211,6 +212,25 @@ def test_a_directory_swapped_after_loading_does_not_lend_its_generation_file(dat
     assert summary["splits"]["train"]["first_seed"] == 40_000
     assert _matching_generation(root, load(TrainingDataset(root))[2])["splits"]["train"]["first_seed"] == 40_100
     assert summary["generation"] is None
+
+
+def test_a_shard_rewritten_between_split_reads_is_refused(dataset, monkeypatch):
+    # Each split is its own read. A shard name read by an earlier split that comes back with
+    # other bytes (for example rewritten with a different seed) must not be mixed in.
+    read = TrainingDataset.read
+    first: dict[str, str] = {}
+
+    def read_then_rewrite(self, **kwargs):
+        loaded = read(self, **kwargs)
+        if not first:
+            first.update(loaded.shard_digests)
+            return loaded
+        name = next(iter(first))
+        return dataclasses.replace(loaded, shard_digests={**loaded.shard_digests, name: "0" * 64})
+
+    monkeypatch.setattr(TrainingDataset, "read", read_then_rewrite)
+    with pytest.raises(ValueError, match="changed while the splits were being read"):
+        read_policy_splits(dataset)
 
 
 def test_the_report_takes_search_targets_from_provenance(dataset, tmp_path):

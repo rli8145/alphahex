@@ -74,7 +74,8 @@ def read_policy_splits(
     held-out seeds, and any seed shared between splits. ``symmetry`` expands the
     training split only to its 12 board views. Each split's ``provenance`` counts
     its samples by the source of their targets. The third value is the digest of
-    the shard bytes the samples were read from.
+    the shard bytes the samples were read from. A shard whose bytes differ between
+    the split reads is refused.
     """
     encoded: dict[str, list[PolicySample]] = {}
     stats: dict[str, dict] = {}
@@ -83,12 +84,15 @@ def read_policy_splits(
     arena = {seed for seeds in SUITES.values() for seed in seeds}
     for split in _SPLITS:
         loaded = dataset.read(split=split, suite_splits=POLICY_SUITE_SPLITS)
+        for name, digest in loaded.shard_digests.items():
+            # Each split is a separate read, so a shard rewritten in between would mix two datasets.
+            if shard_digests.setdefault(name, digest) != digest:
+                raise ValueError(f"shard {name} changed while the splits were being read")
         if loaded.rejected_headers or loaded.rejected_rows or loaded.missing_rows:
             raise ValueError(
                 f"dataset has {loaded.rejected_headers} rejected headers, {loaded.rejected_rows} rejected rows "
                 f"and {loaded.missing_rows} missing rows. Check {dataset.root / 'quarantine'}"
             )
-        shard_digests.update(loaded.shard_digests)
         records = sorted(loaded.records, key=lambda row: (row["game"]["game_id"], row["ply"]))
         for record in records:
             seeds = record["game"]["seeds"]
