@@ -339,7 +339,8 @@ def _setup_road_actions(state: GameState) -> list[Action]:
 
 
 def _is_legal_discard(state: GameState, action: Action) -> bool:
-    if action.type != ActionType.DISCARD or not state.pending_discards or action.player_id != min(state.pending_discards):
+    if (action.type != ActionType.DISCARD or not state.pending_discards or type(action.player_id) is not int
+            or action.player_id != min(state.pending_discards)):
         return False
     payload = action.payload
     if not isinstance(payload, dict) or len(payload) != 1:

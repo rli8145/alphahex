@@ -417,9 +417,25 @@ def test_large_discard_has_bounded_iteration_and_direct_checked_apply(monkeypatc
         {"resources": {**resources, "LUMBER": 0}},
         {"resources": resources, "extra": True},
         {"resources": list(resources.items())},
+        {"resources": {**resources, next(iter(resources)): -1}},
+        _bool_count_payload(state, resources),
     ):
         action = Action(ActionType.DISCARD, 0, payload)
         assert not rules.is_legal_action(state, action)
         with pytest.raises(IllegalActionError):
             rules.apply_action(state, action)
     assert not rules.is_legal_action(state, replace(prefix[0], player_id=1))
+    for player_id in (0.0, False):
+        assert not rules.is_legal_action(state, replace(prefix[0], player_id=player_id))
+
+
+def _bool_count_payload(state, resources):
+    """A bundle with the right total where only a bool count makes it illegal."""
+    from catan_engine.resources import ALL_RESOURCES
+
+    held = state.players[0].resources
+    for name, count in resources.items():
+        for resource in ALL_RESOURCES:
+            if count >= 2 and resource.name not in resources and held[resource] >= 1:
+                return {"resources": {**resources, name: count - 1, resource.name: True}}
+    pytest.fail("fixture hand has no room for a bool-count bundle")

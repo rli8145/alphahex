@@ -74,8 +74,8 @@ def record_game(seed):
     raise AssertionError(f"engine game {seed} hit the ply cap")
 
 
-# Keep two seeds in the quick suite and run the other seven with the slow tests.
-@pytest.mark.parametrize("seed", [seed if seed < 2 else pytest.param(seed, marks=pytest.mark.slow) for seed in range(9)])
+# Each engine-only game takes well under a second, so all nine run in the quick suite.
+@pytest.mark.parametrize("seed", range(9))
 def test_seeded_engine_games_match_pass_1(seed):
     baseline = json.loads(GAMES_FIXTURE.read_text(encoding="utf-8"))
     assert baseline["version"] == FIXTURE_VERSION
