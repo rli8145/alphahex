@@ -1,4 +1,5 @@
-"""Cross-lane (search review): the local bot's RNG is independent of the environment."""
+"""Cross-lane (search review): the local bot gets only the seat observation and an RNG
+independent of the environment."""
 
 import random
 
@@ -19,6 +20,8 @@ class _RngBot:
         self.choices = []
 
     def choose_action(self, observation, legal_actions, rng):
+        assert "_state" not in observation and "state" not in observation  # seat observation only
+        assert "observation_version" in observation
         action = legal_actions[int(rng.random() * len(legal_actions))]
         self.choices.append(action_key(action))
         return action

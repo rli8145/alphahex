@@ -90,8 +90,8 @@ def bot_step(request: BotStepRequest, user_id: str | None = Depends(current_user
         if state.current_player == _HUMAN_SEAT:
             raise HTTPException(status_code=409, detail="it is the human's move")
 
+        # The bot decides from the seat observation only; the live state never leaves here.
         observation = create_observation(state, state.current_player)
-        observation["_state"] = state
         agent_rng = random.Random(derive_seed(game.agent_seed, f"agent/{state.current_player}", str(len(state.action_log))))
         action = _BOT.choose_action(observation, get_legal_actions(state), agent_rng)
         rng = random.Random(state.rng_seed + len(state.action_log))
