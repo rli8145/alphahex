@@ -1,5 +1,6 @@
 import json
 import logging
+import os
 import random
 from pathlib import Path
 
@@ -317,3 +318,45 @@ def test_history_skips_bad_snapshots_and_checks_board_rules_after_verifying(tmp_
     assert sorted(reads) == sorted([valid, old_rules, wrong_version, non_object, truncated])
     for bad_path in (wrong_version, non_object, truncated):
         assert str(bad_path) in caplog.text
+
+
+@pytest.mark.parametrize("expected", ["matching.json", "older-rules.json", "heuristic_baseline"])
+def test_eval_report_skips_corrupt_history_and_uses_the_verified_opponent(tmp_path, caplog, monkeypatch, expected):
+    network = _network()
+    metadata = {"board_rule_version": train_mcts_nn.BOARD_RULE_VERSION}
+    candidate = save_value_network(network, tmp_path / "candidate.json", metadata=metadata)
+    paths = [candidate]
+    if expected == "matching.json":
+        paths.append(save_value_network(network, tmp_path / "matching.json", metadata=metadata))
+    if expected != "heuristic_baseline":
+        paths.append(save_value_network(network, tmp_path / "older-rules.json", metadata={"board_rule_version": "old"}))
+    corrupt = [tmp_path / "non-object.json", tmp_path / "invalid-utf8.json", tmp_path / "wrong-version.json"]
+    corrupt[0].write_bytes(b"[]")
+    corrupt[1].write_bytes(b"\xff")
+    save_value_network(network, corrupt[2], metadata=metadata)
+    _rewrite(corrupt[2], lambda data: data.update(format_version=0))
+    for mtime, path in enumerate(paths + corrupt, start=1):
+        os.utime(path, (mtime, mtime))
+
+    read_bytes = Path.read_bytes
+    reads = []
+
+    def track_read(path):
+        reads.append(path)
+        return read_bytes(path)
+
+    def evaluate(**kwargs):
+        assert (kwargs["current"] is None) == (expected == "heuristic_baseline")
+        return {"games": kwargs["games"]}
+
+    monkeypatch.setattr(Path, "read_bytes", track_read)
+    monkeypatch.setattr(train_mcts_nn, "evaluate_candidate", evaluate)
+    report = train_mcts_nn.build_eval_report(
+        candidate_path=candidate, opponent_checkpoint=None, history_dir=tmp_path,
+        seed=0, games=2, iterations=1, rollout_depth=1, branch_limit=2, max_turns=2,
+    )
+
+    assert report["opponent"] == (expected if expected == "heuristic_baseline" else str(tmp_path / expected))
+    assert sorted(reads) == sorted(paths + corrupt)
+    for path in corrupt:
+        assert str(path) in caplog.text

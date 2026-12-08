@@ -8,6 +8,7 @@ import math
 import os
 import random
 import time
+from collections.abc import Iterable, Iterator
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
@@ -30,7 +31,7 @@ from catan_engine.actions import Action, Phase
 from catan_engine.state import RULES_VERSION, GameState, initialize_game
 from catan_eval import SearchOptions, create_agent
 from catan_eval.runner import play_game
-from catan_ml.checkpoint import CheckpointError
+from catan_ml.checkpoint import CheckpointError, CheckpointMetadata
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 TRAINING_DIR = REPO_ROOT / "data" / "training"
@@ -784,10 +785,13 @@ def build_eval_report(
     if candidate is None:
         raise SystemExit(f"could not load candidate checkpoint: {candidate_path}")
 
-    opponent_path = opponent_checkpoint or _select_report_opponent(candidate_path, history_dir)
-    opponent = load_value_network(opponent_path) if opponent_path is not None else None
-    if opponent_path is not None and opponent is None:
-        raise SystemExit(f"could not load opponent checkpoint: {opponent_path}")
+    if opponent_checkpoint is not None:
+        opponent_path = opponent_checkpoint
+        opponent = load_value_network(opponent_path)
+        if opponent is None:
+            raise SystemExit(f"could not load opponent checkpoint: {opponent_path}")
+    else:
+        opponent_path, opponent = _select_report_opponent(candidate_path, history_dir)
 
     result = evaluate_candidate(
         candidate=candidate,
@@ -1111,23 +1115,26 @@ def _unpack_example(example: TrainingExample) -> tuple[list[float], float, str |
     return features, float(target), policy_target
 
 
-def _select_report_opponent(candidate_path: Path, history_dir: Path) -> Path | None:
-    current_rule_paths = _history_checkpoint_paths(history_dir, matching_rules=True)
-    fallback_paths = _history_checkpoint_paths(history_dir, matching_rules=False)
+def _select_report_opponent(candidate_path: Path, history_dir: Path) -> tuple[Path | None, ValueNetwork | None]:
+    logger = logging.getLogger(__name__)
     candidate_resolved = _safe_resolve(candidate_path)
-    for path in current_rule_paths or fallback_paths:
-        if _safe_resolve(path) != candidate_resolved:
-            return path
-    return None
+    history = []
+    for path in history_dir.glob("*.json"):
+        if _safe_resolve(path) == candidate_resolved:
+            continue
+        try:
+            history.append((path.stat().st_mtime_ns, path))
+        except OSError as exc:
+            logger.error("Skipping history checkpoint %s: %s", path, exc)
 
-
-def _history_checkpoint_paths(history_dir: Path, *, matching_rules: bool) -> list[Path]:
-    if not history_dir.exists():
-        return []
-    paths = sorted(history_dir.glob("*.json"), key=lambda path: path.stat().st_mtime, reverse=True)
-    if not matching_rules:
-        return paths
-    return [path for path in paths if _checkpoint_matches_board_rules(path)]
+    fallback: tuple[Path | None, ValueNetwork | None] = (None, None)
+    paths = (path for _, path in sorted(history, reverse=True))
+    for path, network, metadata in _verified_history_checkpoints(paths):
+        if metadata["training"].get("board_rule_version") == BOARD_RULE_VERSION:
+            return path, network
+        if fallback[0] is None:
+            fallback = path, network
+    return fallback
 
 
 def _safe_resolve(path: Path) -> Path:
@@ -1137,17 +1144,25 @@ def _safe_resolve(path: Path) -> Path:
         return path
 
 
-def _load_history_networks(history_dir: Path, *, limit: int) -> list[ValueNetwork]:
-    if limit <= 0 or not history_dir.exists():
-        return []
+def _verified_history_checkpoints(
+    paths: Iterable[Path],
+) -> Iterator[tuple[Path, ValueNetwork, CheckpointMetadata]]:
     logger = logging.getLogger(__name__)
-    networks: list[ValueNetwork] = []
-    for path in sorted(history_dir.glob("*.json"), reverse=True):
+    for path in paths:
         try:
             network, metadata = load_value_checkpoint(path)
         except CheckpointError as exc:
             logger.error("Skipping history checkpoint: %s", exc)
             continue
+        yield path, network, metadata
+
+
+def _load_history_networks(history_dir: Path, *, limit: int) -> list[ValueNetwork]:
+    if limit <= 0:
+        return []
+    networks: list[ValueNetwork] = []
+    paths = sorted(history_dir.glob("*.json"), reverse=True)
+    for _, network, metadata in _verified_history_checkpoints(paths):
         if metadata["training"].get("board_rule_version") != BOARD_RULE_VERSION:
             continue
         networks.append(network)
@@ -1159,9 +1174,9 @@ def _load_history_networks(history_dir: Path, *, limit: int) -> list[ValueNetwor
 def _checkpoint_matches_board_rules(path: Path) -> bool:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+    except (OSError, ValueError):
         return False
-    training = data.get("training", {})
+    training = data.get("training") if isinstance(data, dict) else None
     return isinstance(training, dict) and training.get("board_rule_version") == BOARD_RULE_VERSION
 
 
