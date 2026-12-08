@@ -23,7 +23,7 @@ from catan_engine.dev_cards import DevCard
 from catan_engine.dice import roll_dice
 from catan_engine.resources import ALL_RESOURCES, Resource, normalize_resources
 from catan_engine.robber import can_place_robber_on_hex, eligible_steal_targets, robber_blocks_player
-from catan_engine.scoring import total_vp, update_awards, visible_vp
+from catan_engine.scoring import _assert_road_length_cache, total_vp, update_awards, visible_vp
 from catan_engine.state import GameState
 
 ROAD_COST = {Resource.LUMBER: 1, Resource.BRICK: 1}
@@ -62,8 +62,10 @@ _PHASE_ACTION_TYPES = {
     }),
     Phase.GAME_OVER: frozenset(),
 }
-# Debug switch: make apply_legal_action run is_legal_action too. Set the environment
-# variable before this module is imported, or assign the flag at runtime.
+_DISCARD_RESOURCES = {resource.name: resource for resource in ALL_RESOURCES}
+# Debug switch: check full legality on the fast path and compare cached road
+# lengths against a full traversal. Set the environment variable before import or
+# assign the flag at runtime.
 CHECK_FAST_PATH = os.environ.get("CATAN_ENGINE_CHECK_FAST") == "1"
 
 
@@ -82,7 +84,7 @@ def get_legal_actions(state: GameState) -> list[Action]:
     if state.phase == Phase.ROLL:
         return [Action(ActionType.ROLL_DICE, state.current_player)]
     if state.phase == Phase.DISCARD:
-        return _discard_actions(state)
+        return list(iter_discard_actions(state))
     if state.phase == Phase.MOVE_ROBBER:
         occupied = state.occupied_nodes() if state.config.friendly_robber else {}
         return [
@@ -101,6 +103,8 @@ def get_legal_actions(state: GameState) -> list[Action]:
 
 
 def is_legal_action(state: GameState, action: Action) -> bool:
+    if state.phase == Phase.DISCARD:
+        return _is_legal_discard(state, action)
     legal_actions = get_legal_actions(state)
     legal_keys = {action_key(legal_action) for legal_action in legal_actions}
     if action_key(action) in legal_keys:
@@ -277,6 +281,8 @@ def _apply_action(
     if action.action_type == ActionType.END_TURN and new_state.phase != Phase.GAME_OVER:
         # A player who already sits at the target wins as soon as their turn begins.
         _maybe_win(new_state, new_state.turn_owner())
+    if CHECK_FAST_PATH:
+        _assert_road_length_cache(new_state)
     return new_state
 
 
@@ -332,19 +338,32 @@ def _setup_road_actions(state: GameState) -> list[Action]:
     ]
 
 
-def _discard_actions(state: GameState) -> list[Action]:
-    if not state.pending_discards:
-        return []
+def _is_legal_discard(state: GameState, action: Action) -> bool:
+    if action.type != ActionType.DISCARD or not state.pending_discards or action.player_id != min(state.pending_discards):
+        return False
+    resources = action.payload.get("resources")
+    if len(action.payload) != 1 or not isinstance(resources, dict):
+        return False
+    player = state.players[action.player_id]
+    for name, count in resources.items():
+        resource = _DISCARD_RESOURCES.get(name)
+        if resource is None or count not in range(1, player.resources[resource] + 1):
+            return False
+    return sum(resources.values()) == player.total_resources() // 2
+
+
+def iter_discard_actions(state: GameState) -> Iterator[Action]:
+    """Yield legal discard bundles in list order so callers can stop between bundles."""
+    if state.phase != Phase.DISCARD or not state.pending_discards:
+        return
     player_id = min(state.pending_discards)
     player = state.players[player_id]
     hand = player.resources
     capacity = [0] * (len(ALL_RESOURCES) + 1)
     for index in reversed(range(len(ALL_RESOURCES))):
         capacity[index] = capacity[index + 1] + hand[ALL_RESOURCES[index]]
-    return [
-        Action(ActionType.DISCARD, player_id, {"resources": bundle})
-        for bundle in _discard_bundles(hand, capacity, 0, player.total_resources() // 2, {})
-    ]
+    for bundle in _discard_bundles(hand, capacity, 0, player.total_resources() // 2, {}):
+        yield Action(ActionType.DISCARD, player_id, {"resources": bundle})
 
 
 def _discard_bundles(

@@ -1,0 +1,14 @@
+{
+  "commit": "b1bbe39b8ea2279b5d896935550d3257200b59a4",
+  "seeds": {
+    "0": {"winner": 1, "plies": 212, "turns": 72, "actions_sha256": "92df2fb4cd1eb93182dc6b2fad075fc14eec1faa5df20a2dc0affc299a3cd82d"},
+    "1": {"winner": 1, "plies": 201, "turns": 64, "actions_sha256": "ada8cbccd76e1bb71822923347a86274b29fc28ed1e2cd9b9ca1454eaafc9dc2"},
+    "2": {"winner": 1, "plies": 251, "turns": 78, "actions_sha256": "5c9a11526b56e15ec49698325a00618db7e851e7b9659c2c6d9f40b746b8ab6e"},
+    "3": {"winner": 0, "plies": 333, "turns": 107, "actions_sha256": "3fc4700ce59a900e8c9ed4b63171faf0fc06514e394e42951d31ccfa3481d94b"},
+    "4": {"winner": 0, "plies": 244, "turns": 77, "actions_sha256": "6f976cf42217cb58443499c1980a47ac36e650e32258c6a0485330900327ce14"},
+    "5": {"winner": 1, "plies": 260, "turns": 84, "actions_sha256": "d0c9cf8d60b8aa2c94812f52c3986d055eb64c2abe0eee5e8bf0cd89b6e45add"},
+    "6": {"winner": 0, "plies": 368, "turns": 117, "actions_sha256": "cc270fb76b803f1a866ee66dc2d38f0c506611437b65ebc276fe573eba64ab53"},
+    "7": {"winner": 1, "plies": 279, "turns": 94, "actions_sha256": "507db585f717e787dcc820f735461ac1097dc51d551ac4cca1d0084a606e6314"},
+    "8": {"winner": 1, "plies": 257, "turns": 80, "actions_sha256": "24b551653e106971026a24f06457d768c9755537cea6bb2b548308737dfbe276"}
+  }
+}

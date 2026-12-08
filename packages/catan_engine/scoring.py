@@ -1,5 +1,9 @@
 from __future__ import annotations
 
+from collections.abc import Mapping
+from typing import NamedTuple
+
+from catan_engine.board import Board, Edge
 from catan_engine.dev_cards import DevCard
 from catan_engine.state import GameState
 
@@ -19,7 +23,40 @@ def total_vp(state: GameState, player_id: int) -> int:
     return visible_vp(state, player_id) + player.dev_cards[DevCard.VICTORY_POINT] + player.new_dev_cards[DevCard.VICTORY_POINT]
 
 
-def calculate_longest_road(board, state: GameState, player_id: int) -> int:
+class _RoadLength(NamedTuple):
+    edges: Mapping[int, Edge]
+    roads: frozenset[int]
+    blocked_nodes: frozenset[int]
+    length: int
+
+
+def calculate_longest_road(board: Board, state: GameState, player_id: int) -> int:
+    """Return the road length, reusing a matching geometry and pieces snapshot."""
+    if not isinstance(state, GameState) or not isinstance(board, Board) or board is not state.board:
+        return _recompute_longest_road(board, state, player_id)
+    if player_id not in (0, 1) or len(state.players) != 2:
+        return _recompute_longest_road(board, state, player_id)
+    player, opponent = state.players[player_id], state.players[1 - player_id]
+    if not player.roads:
+        return 0
+    edges = board.edges
+    # Only where the opponent has a building matters, so a city upgrade still hits.
+    blocked_nodes = opponent.settlements | opponent.cities
+    cached = state._road_lengths[player_id]
+    # Every read compares the actual inputs, so no caller has to invalidate and
+    # direct edits to the pieces cannot expose a stale length.
+    if (cached is not None and cached.edges is edges and cached.roads == player.roads
+            and cached.blocked_nodes == blocked_nodes):
+        return cached.length
+    length = _recompute_longest_road(board, state, player_id)
+    result = _RoadLength(edges, frozenset(player.roads), frozenset(blocked_nodes), length)
+    # Entries are immutable and the pair is replaced, never edited, so clones share it safely.
+    first, second = state._road_lengths
+    state._road_lengths = (result, second) if player_id == 0 else (first, result)
+    return length
+
+
+def _recompute_longest_road(board: Board, state: GameState, player_id: int) -> int:
     player = state.players[player_id]
     if not player.roads:
         return 0
@@ -98,3 +135,10 @@ def update_largest_army(state: GameState) -> None:
 def update_awards(state: GameState) -> None:
     update_longest_road(state)
     update_largest_army(state)
+
+
+def _assert_road_length_cache(state: GameState) -> None:
+    """Debug check of the cached road lengths against a full traversal."""
+    for seat in (0, 1):
+        cached = calculate_longest_road(state.board, state, seat)
+        assert cached == _recompute_longest_road(state.board, state, seat), "stale road length"

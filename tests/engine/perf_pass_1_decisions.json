@@ -1,0 +1,9 @@
+{
+  "commit": "8cdd427548583547d4574fbca0c06a881b12dd5a",
+  "seeds": {
+    "0": {"setup": [49, ["PLACE_SETTLEMENT", 1, [["node_id", 21]]]], "MAIN": [95, ["BUILD_CITY", 0, [["node_id", 51]]]], "robber": [14, ["MOVE_ROBBER", 0, [["hex_id", 5]]]], "discard": [381, ["DISCARD", 0, [["resources", [["BRICK", 4], ["LUMBER", 4], ["WOOL", 2]]]]]]},
+    "1": {"setup": [49, ["PLACE_SETTLEMENT", 1, [["node_id", 40]]]], "MAIN": [95, ["BUILD_CITY", 0, [["node_id", 51]]]], "robber": [14, ["MOVE_ROBBER", 0, [["hex_id", 12]]]], "discard": [381, ["DISCARD", 0, [["resources", [["BRICK", 4], ["LUMBER", 4], ["WOOL", 2]]]]]]},
+    "2": {"setup": [49, ["PLACE_SETTLEMENT", 1, [["node_id", 34]]]], "MAIN": [96, ["BUILD_CITY", 0, [["node_id", 51]]]], "robber": [15, ["MOVE_ROBBER", 0, [["hex_id", 6]]]], "discard": [381, ["DISCARD", 0, [["resources", [["BRICK", 4], ["LUMBER", 4], ["WOOL", 2]]]]]]},
+    "3": {"setup": [49, ["PLACE_SETTLEMENT", 1, [["node_id", 40]]]], "MAIN": [96, ["BUILD_CITY", 0, [["node_id", 51]]]], "robber": [15, ["MOVE_ROBBER", 0, [["hex_id", 10]]]], "discard": [381, ["DISCARD", 0, [["resources", [["BRICK", 4], ["LUMBER", 4], ["WOOL", 2]]]]]]}
+  }
+}

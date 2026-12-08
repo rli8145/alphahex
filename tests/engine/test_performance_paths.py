@@ -1,19 +1,21 @@
 from collections import Counter
 from copy import deepcopy
 from dataclasses import replace
-from itertools import product
+from itertools import islice, product
+from pickle import dumps, loads
 from random import Random
 
 import pytest
 
 from catan_engine import rules
-from catan_engine.actions import ActionType, IllegalActionError, Phase
+from catan_engine.actions import Action, ActionType, IllegalActionError, Phase
 from catan_engine.board import Board, create_standard_board
 from catan_engine.chance import RollOutcome, SeededChance, derive_seed
 from catan_engine.dev_cards import DevCard
 from catan_engine.observation import create_observation
 from catan_engine.replay import ReplayRecorder, StopReason, state_digest
 from catan_engine.resources import ALL_RESOURCES, HexType, Resource
+from catan_engine.scoring import _recompute_longest_road, calculate_longest_road, total_vp, visible_vp
 from catan_engine.state import GameConfig, GameState, initialize_game
 
 
@@ -77,6 +79,26 @@ def _assert_search_position(search, full):
     assert replace(search, action_log=full.action_log, rng_seed=full.rng_seed, players=players) == full
 
 
+def _assert_uncached_scoring(before, after):
+    lengths = [_recompute_longest_road(after.board, after, seat) for seat in (0, 1)]
+    assert [calculate_longest_road(after.board, after, seat) for seat in (0, 1)] == lengths
+    leaders = [seat for seat, length in enumerate(lengths) if length >= 5 and length == max(lengths)]
+    road = leaders[0] if len(leaders) == 1 else before.longest_road_owner if leaders else None
+    assert after.longest_road_owner == road
+
+    knights = [player.played_knights for player in after.players]
+    army = before.largest_army_owner
+    if max(knights) >= 3 and knights[0] != knights[1]:
+        army = knights.index(max(knights))
+    assert after.largest_army_owner == army
+
+    for seat, player in enumerate(after.players):
+        visible = len(player.settlements) + 2 * len(player.cities)
+        visible += 2 * (road == seat) + 2 * (army == seat)
+        assert visible_vp(after, seat) == visible
+        assert total_vp(after, seat) == visible + player.dev_cards[DevCard.VICTORY_POINT] + player.new_dev_cards[DevCard.VICTORY_POINT]
+
+
 def _play_all_paths(seed, *, target_vp, choose):
     """Play one game on all three paths in step; return its digest and action counts."""
     config = GameConfig(
@@ -98,9 +120,11 @@ def _play_all_paths(seed, *, target_vp, choose):
         assert legal == fast_legal == search_legal
         index = choose(policies[checked.current_player], legal)
         counts[legal[index].type] += 1
+        before = search
         checked = rules.apply_action(checked, legal[index], chance=chance)
         fast = rules.apply_legal_action(fast, fast_legal[index], chance=chance)
         search = rules.apply_legal_action(search, search_legal[index], chance=chance, record_history=False)
+        _assert_uncached_scoring(before, search)
         assert fast == checked
         assert state_digest(fast) == state_digest(checked)
         _assert_search_position(search, checked)
@@ -161,6 +185,100 @@ def test_fast_path_skips_legal_generation_and_preserves_roll_validation(monkeypa
     assert after.action_log[-1]["chance"] == {"kind": "roll", "total": 8}
     with pytest.raises(ValueError, match="pass only one"):
         rules.apply_legal_action(state, roll, chance=SeededChance(0), outcome=RollOutcome(8))
+
+
+def test_scoring_memos_are_transient_and_guard_direct_mutations():
+    state = initialize_game(seed=0)
+    state.players[0].roads.add(0)
+    state.players[0].roads_remaining -= 1
+    rules.update_awards(state)
+    assert state._road_lengths[0] is not None
+
+    for restored in (GameState.from_dict(state.to_dict()), loads(dumps(state)), deepcopy(state)):
+        assert restored == state
+        assert restored._road_lengths == (None, None)
+        assert calculate_longest_road(restored.board, restored, 0) == 1
+
+    clone = state.clone_for_search()
+    clone.players[0].roads.add(1)
+    assert calculate_longest_road(clone.board, clone, 0) == _recompute_longest_road(clone.board, clone, 0)
+    assert calculate_longest_road(state.board, state, 0) == 1
+
+
+def _chain(board):
+    """A six-edge simple path whose middle node has a spare third edge."""
+    def touching(node_id):
+        return [(edge_id, edge.node_b if edge.node_a == node_id else edge.node_a)
+                for edge_id, edge in sorted(board.edges.items()) if node_id in (edge.node_a, edge.node_b)]
+
+    def paths(nodes, edges):
+        if len(edges) == 6:
+            yield edges, nodes
+            return
+        for edge_id, other in touching(nodes[-1]):
+            if other not in nodes:
+                yield from paths([*nodes, other], [*edges, edge_id])
+
+    for start in sorted(board.nodes):
+        for edges, nodes in paths([start], []):
+            spare = [edge_id for edge_id, _ in touching(nodes[3]) if edge_id not in edges]
+            if spare:
+                return edges, nodes[3], spare[0]
+
+
+def test_opponent_settlement_breaks_a_cached_road_on_the_clone_only():
+    state = initialize_game(GameConfig(starting_player=0), seed=0)
+    state.phase = Phase.MAIN
+    state.setup_step = 8
+    edges, middle, spur = _chain(state.board)
+    state.players[0].roads.update(edges)
+    state.players[0].roads_remaining -= len(edges)
+    rules.update_awards(state)
+    assert calculate_longest_road(state.board, state, 0) == 6
+    assert state.longest_road_owner == 0
+    assert (visible_vp(state, 0), total_vp(state, 0)) == (2, 2)
+    warm = state._road_lengths[0]
+
+    # The opponent connects to the middle of the chain and settles on it.
+    clone = state.clone_for_search()
+    assert clone._road_lengths[0] is warm
+    clone.current_player = 1
+    clone.players[1].roads.add(spur)
+    clone.players[1].roads_remaining -= 1
+    clone.players[1].resources.update(rules.SETTLEMENT_COST)
+    build = next(action for action in rules.get_legal_actions(clone)
+                 if action.type == ActionType.BUILD_SETTLEMENT and action.payload["node_id"] == middle)
+    broken = rules.apply_legal_action(clone, build, record_history=False)
+
+    assert calculate_longest_road(broken.board, broken, 0) == 3
+    assert broken.longest_road_owner is None
+    assert (visible_vp(broken, 0), total_vp(broken, 0)) == (0, 0)
+    assert (visible_vp(broken, 1), total_vp(broken, 1)) == (1, 1)
+    for source in (state, clone):
+        assert source._road_lengths[0] is warm
+        assert calculate_longest_road(source.board, source, 0) == 6
+        assert source.longest_road_owner == 0
+        assert total_vp(source, 0) == 2
+
+    # An upgrade changes no blocked node, so the other player's entry is reused.
+    entry = broken._road_lengths[0]
+    broken.players[1].settlements.remove(middle)
+    broken.players[1].cities.add(middle)
+    assert calculate_longest_road(broken.board, broken, 0) == 3
+    assert broken._road_lengths[0] is entry
+
+
+def test_debug_fast_path_cross_checks_cached_lengths(monkeypatch):
+    state = initialize_game(seed=0)
+    state.phase = Phase.MAIN
+    state.players[0].roads.add(0)
+    assert calculate_longest_road(state.board, state, 0) == 1
+    state._road_lengths = (state._road_lengths[0]._replace(length=9), None)
+    end_turn = next(action for action in rules.get_legal_actions(state) if action.type == ActionType.END_TURN)
+
+    monkeypatch.setattr(rules, "CHECK_FAST_PATH", True)
+    with pytest.raises(AssertionError, match="stale road length"):
+        rules.apply_legal_action(state, end_turn, record_history=False)
 
 
 def test_search_clone_detaches_dynamic_fields_and_keeps_public_dev_history():
@@ -256,3 +374,47 @@ def test_discard_enumerates_the_same_bundles_in_count_order(hand):
         if sum(counts) == sum(hand) // 2
     ]
     assert [action.payload["resources"] for action in rules.get_legal_actions(state)] == expected
+    assert [action.payload["resources"] for action in rules.iter_discard_actions(state)] == expected
+
+
+def test_large_discard_has_bounded_iteration_and_direct_checked_apply(monkeypatch):
+    state = initialize_game(GameConfig(starting_player=0), seed=0)
+    state.players[0].resources.update(dict.fromkeys(ALL_RESOURCES, 19))
+    roll, = rules.get_legal_actions(replace(state, phase=Phase.ROLL))
+    state = rules.apply_action(replace(state, phase=Phase.ROLL), roll, outcome=RollOutcome(7))
+    visited = []
+    action_cls = rules.Action
+
+    def observe(*args):
+        action = action_cls(*args)
+        visited.append(action)
+        return action
+
+    monkeypatch.setattr(rules, "Action", observe)
+    prefix = list(islice(rules.iter_discard_actions(state), 3))
+    assert visited == prefix
+    assert len(prefix) == 3
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("checking a discard must not enumerate any bundles")
+
+    monkeypatch.setattr(rules, "get_legal_actions", forbidden)
+    monkeypatch.setattr(rules, "iter_discard_actions", forbidden)
+    for action in prefix:
+        assert rules.is_legal_action(state, action)
+        after = rules.apply_action(state, action)
+        assert after.phase == Phase.MOVE_ROBBER
+        assert after.players[0].total_resources() == 48
+
+    resources = prefix[0].payload["resources"]
+    for payload in (
+        {"resources": {}},
+        {"resources": {"ORE": 47}},
+        {"resources": {**resources, "INVALID": 1}},
+        {"resources": {**resources, "LUMBER": 0}},
+        {"resources": resources, "extra": True},
+        {"resources": list(resources.items())},
+    ):
+        action = Action(ActionType.DISCARD, 0, payload)
+        assert not rules.is_legal_action(state, action)
+    assert not rules.is_legal_action(state, replace(prefix[0], player_id=1))

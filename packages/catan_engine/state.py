@@ -269,6 +269,13 @@ class GameState:
     pending_road_building: int = 0
     seven_roll_history: list[int] = field(default_factory=list)
     chance_counters: ChanceCounters = field(default_factory=ChanceCounters)
+    # Per-seat road-length cache. Unannotated so it is not a dataclass field: it is
+    # derived data, outside equality, repr, serialization and field-wise transforms.
+    _road_lengths = (None, None)  # tuple[_RoadLength | None, _RoadLength | None]
+
+    def __getstate__(self) -> dict:
+        # Keep the transient road-length cache out of pickle as well as to_dict().
+        return {key: value for key, value in vars(self).items() if key != "_road_lengths"}
 
     def clone(self) -> GameState:
         return self._clone(list(self.action_log))
@@ -309,7 +316,7 @@ class GameState:
                 yield entry["player_id"], card
 
     def _clone(self, action_log: list[dict]) -> GameState:
-        return GameState(
+        clone = GameState(
             board=self.board.clone(),
             config=GameConfig.from_dict(self.config.to_dict()),
             players=[player.clone() for player in self.players],
@@ -332,6 +339,9 @@ class GameState:
             seven_roll_history=list(self.seven_roll_history),
             chance_counters=ChanceCounters(self.chance_counters.roll, self.chance_counters.steal, self.chance_counters.draw),
         )
+        # Immutable entries: a branch replaces its own pair without touching the source.
+        clone._road_lengths = self._road_lengths
+        return clone
 
     def turn_owner(self) -> int:
         """The player whose turn it is, as distinct from the chooser (`current_player`).
