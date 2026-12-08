@@ -158,6 +158,8 @@ def test_discard_probabilities_agree_with_the_listed_legal_set(positions):
     assert listed[best] == pytest.approx(max(listed.values()), rel=1e-4)
     too_many = Action(ActionType.DISCARD, 0, {"resources": {"WOOL": 6}})
     assert discard_log_probability(model, observation, too_many) == float("-inf")
+    with pytest.raises(ValueError, match="does not allow"):
+        action_probabilities(model, observation, [canonical_action_id(too_many)])
 
 
 def test_batched_loss_matches_per_action_probabilities(rows):

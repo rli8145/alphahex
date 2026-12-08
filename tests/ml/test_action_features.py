@@ -17,7 +17,8 @@ from catan_ml.action_features import (
     encode_actions,
     encode_discard,
 )
-from catan_ml.policy_checkpoint import ACTION_ENCODING_VERSION, ACTION_FEATURE_VERSION
+from catan_ml.policy_checkpoint import ACTION_ENCODING_VERSION, ACTION_FEATURE_VERSION, FLAT_FEATURE_VERSION
+from catan_ml.policy_samples import flat_feature_schema, flat_features
 from catan_ml.schema import canonical_action_id
 
 
@@ -42,8 +43,10 @@ def test_encoding_keeps_its_meaning_within_its_versions(golden):
     hint = "run `python tests/ml/policy_encoding_golden.py` after bumping the version in policy_checkpoint.py"
     assert golden["action_feature_version"] == ACTION_FEATURE_VERSION, hint
     assert golden["action_encoding_version"] == ACTION_ENCODING_VERSION, hint
+    assert golden["flat_feature_version"] == FLAT_FEATURE_VERSION, hint
     for index, (found, pinned) in enumerate(zip(outputs(golden["cases"]), golden["outputs"], strict=True)):
         assert found["layout"] == pinned["layout"], f"case {index}: {hint}"
+        assert found["flat"] == pytest.approx(pinned["flat"]), f"case {index}, flat inputs: {hint}"
         for key, names in (("context", CONTEXT_NAMES), ("components", COMPONENT_NAMES)):
             rows = [(found[key], pinned[key])] if key == "context" else zip(found[key], pinned[key], strict=True)
             for now, before in rows:
@@ -78,6 +81,8 @@ def test_hidden_cards_and_deck_order_never_reach_the_inputs(golden):
     # The opponent's own view does differ, so the two worlds are not trivially equal.
     assert create_observation(state, 1)["own_total_vp"] != create_observation(other, 1)["own_total_vp"]
     assert context_features(views[0]) == context_features(views[1])
+    assert flat_features(views[0]) == flat_features(views[1])
+    assert len(flat_features(views[0])) == len(flat_feature_schema()["names"])
     assert encode_actions(views[0], actions) == encode_actions(views[1], actions)
 
     discards = []

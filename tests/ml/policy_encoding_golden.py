@@ -27,7 +27,12 @@ from catan_engine.rules import apply_action, get_legal_actions  # noqa: E402
 from catan_engine.state import GameState, initialize_game  # noqa: E402
 from catan_eval import create_agent  # noqa: E402
 from catan_ml.action_features import context_features, decode_action_id, encode_actions, encode_discard  # noqa: E402
-from catan_ml.policy_checkpoint import ACTION_ENCODING_VERSION, ACTION_FEATURE_VERSION  # noqa: E402
+from catan_ml.policy_checkpoint import (  # noqa: E402
+    ACTION_ENCODING_VERSION,
+    ACTION_FEATURE_VERSION,
+    FLAT_FEATURE_VERSION,
+)
+from catan_ml.policy_samples import flat_features  # noqa: E402
 from catan_ml.schema import canonical_action_id  # noqa: E402
 
 GOLDEN_PATH = Path(__file__).with_name("policy_encoding_golden.json")
@@ -53,6 +58,7 @@ def outputs(cases: list[dict]) -> list[dict]:
             "context": _rounded([context_features(observation)])[0],
             "components": _rounded(encoding.components),
             "layout": layout,
+            "flat": _rounded([flat_features(observation)])[0],
         })
     return results
 
@@ -107,16 +113,16 @@ def main() -> None:
     new = {
         "action_feature_version": ACTION_FEATURE_VERSION,
         "action_encoding_version": ACTION_ENCODING_VERSION,
+        "flat_feature_version": FLAT_FEATURE_VERSION,
         "cases": cases,
         "outputs": outputs(cases),
     }
-    unchanged_versions = old and all(
-        old[key] == new[key] for key in ("action_feature_version", "action_encoding_version")
-    )
+    versions = ("action_feature_version", "action_encoding_version", "flat_feature_version")
+    unchanged_versions = old and all(old[key] == new[key] for key in versions)
     if unchanged_versions and old["outputs"] != new["outputs"]:
         raise SystemExit(
-            "Action encoding changed without a version bump: bump ACTION_FEATURE_VERSION or "
-            "ACTION_ENCODING_VERSION in catan_ml/policy_checkpoint.py first."
+            "Policy inputs changed without a version bump: bump ACTION_FEATURE_VERSION, "
+            "ACTION_ENCODING_VERSION or FLAT_FEATURE_VERSION in catan_ml/policy_checkpoint.py first."
         )
     GOLDEN_PATH.write_text(json.dumps(new, separators=(",", ":")) + "\n", encoding="utf-8", newline="\n")
 

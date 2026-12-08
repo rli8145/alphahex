@@ -306,7 +306,10 @@ def action_probabilities(
     if observation["phase"] == "DISCARD":
         encoding = encode_discard(observation)
         scores = _score(model, context, encoding.components)
-        logits = torch.stack([bundle_score(scores, encoding.options, encoding.counts(action)) for action in actions])
+        bundles = [encoding.counts(action) for action in actions]
+        if None in bundles:
+            raise ValueError("legal_ids contains a discard bundle the observation does not allow")
+        logits = torch.stack([bundle_score(scores, encoding.options, counts) for counts in bundles])
     else:
         encoding = encode_actions(observation, actions)
         scores = _score(model, context, encoding.components)
