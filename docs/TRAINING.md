@@ -49,13 +49,13 @@ Useful flags: `--workers N` (default cpu-1), `--games`, `--iterations`,
 
 ## Observation-only value experiment
 
-T4.3 fits a value-only model and compares its calibration with two logistic
-baselines on whole held-out games. The command below generates the fixed-seed
-greedy pilot and saves an offline checkpoint and a calibration summary under
-`data/training/`.
+T4.3 fits a value-only model and compares it with visible-VP logistic,
+visible-VP-plus-production logistic, and a linear fit on the MLP's full inputs.
+The command below generates the fixed-seed greedy pilot and saves an offline
+checkpoint and a calibration summary under `data/training/`.
 
 ```bash
-python -m catan_ml.value_baseline --generate --dataset data/training/t43-value-pilot --checkpoint data/training/t43-value.json --summary data/training/t43-value.summary.json
+python -m catan_ml.value_baseline --generate --dataset data/training/t43-value-control-pilot --checkpoint data/training/t43-value-control.json --summary data/training/t43-value-control.summary.json
 ```
 
 With existing T4.1 shards, omit `--generate` and set `--dataset` to the shard
@@ -162,6 +162,9 @@ The offline T4.3 encoder has its own feature schema version in
 `source: "observation"` and have a null action schema. Load them with
 `catan_ml.observation_value.load_observation_value`. The MCTS checkpoint loader
 expects the version-1 `full_state` feature schema and its existing policy head.
+The golden test also pins observation vectors from both seats. If the offline
+feature order or meaning changes, bump that encoder's `FEATURE_SCHEMA_VERSION`
+and run `python tests/ml/encoding_golden.py`.
 
 ## Measured throughput (this machine, 12 logical CPUs, 11 workers)
 

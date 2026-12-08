@@ -1,5 +1,5 @@
 {
-  "version": 1,
+  "version": 2,
   "rules_version": 4,
   "observation_version": 3,
   "feature_schema_version": 2,
@@ -9,11 +9,11 @@
   "bootstrap_samples": 1000,
   "splits": {
     "train": {
-      "games": 80,
-      "capped_games": 3,
-      "positions": 6675,
-      "masked_positions": 481,
-      "scored_games": 77
+      "games": 128,
+      "capped_games": 2,
+      "positions": 11023,
+      "masked_positions": 326,
+      "scored_games": 126
     },
     "val": {
       "games": 0,
@@ -23,262 +23,541 @@
       "scored_games": 0
     },
     "eval": {
-      "games": 24,
+      "games": 64,
       "capped_games": 0,
-      "positions": 2032,
+      "positions": 5388,
       "masked_positions": 0,
-      "scored_games": 24
+      "scored_games": 64
+    }
+  },
+  "logistic_features": {
+    "visible_vp_logistic": [
+      "visible_vp_delta"
+    ],
+    "vp_production_logistic": [
+      "visible_vp_delta",
+      "own_production_lumber",
+      "own_production_brick",
+      "own_production_wool",
+      "own_production_grain",
+      "own_production_ore",
+      "opponent_production_lumber",
+      "opponent_production_brick",
+      "opponent_production_wool",
+      "opponent_production_grain",
+      "opponent_production_ore"
+    ],
+    "full_linear": [
+      "visible_vp_delta",
+      "own_hidden_vp",
+      "target_vp",
+      "turn_number",
+      "is_turn_owner",
+      "is_chooser",
+      "setup_step",
+      "dice_roll",
+      "dev_cards_remaining",
+      "phase_setup_settlement",
+      "phase_setup_road",
+      "phase_roll",
+      "phase_discard",
+      "phase_move_robber",
+      "phase_steal",
+      "phase_main",
+      "phase_game_over",
+      "own_visible_vp",
+      "own_settlements",
+      "own_cities",
+      "own_roads",
+      "own_played_knights",
+      "own_old_dev_count",
+      "own_new_dev_count",
+      "own_generic_ports",
+      "own_resource_ports",
+      "own_production_lumber",
+      "own_production_brick",
+      "own_production_wool",
+      "own_production_grain",
+      "own_production_ore",
+      "opponent_visible_vp",
+      "opponent_settlements",
+      "opponent_cities",
+      "opponent_roads",
+      "opponent_played_knights",
+      "opponent_old_dev_count",
+      "opponent_new_dev_count",
+      "opponent_generic_ports",
+      "opponent_resource_ports",
+      "opponent_production_lumber",
+      "opponent_production_brick",
+      "opponent_production_wool",
+      "opponent_production_grain",
+      "opponent_production_ore",
+      "own_hand_lumber",
+      "own_hand_brick",
+      "own_hand_wool",
+      "own_hand_grain",
+      "own_hand_ore"
+    ]
+  },
+  "constant_train_features": {
+    "target_vp": 1.0,
+    "is_chooser": 1.0,
+    "phase_game_over": 0.0,
+    "opponent_new_dev_count": 0.0
+  },
+  "train_metrics": {
+    "observation_mlp": {
+      "brier": 0.14151879795385816,
+      "log_loss": 0.42367942746251347
+    },
+    "visible_vp_logistic": {
+      "brier": 0.20931193989094132,
+      "log_loss": 0.6035527108592165
+    },
+    "vp_production_logistic": {
+      "brier": 0.20518532990045862,
+      "log_loss": 0.5948312384266236
+    },
+    "full_linear": {
+      "brier": 0.18156599752036487,
+      "log_loss": 0.5369794028062091
     }
   },
   "metrics": {
     "observation_mlp": {
-      "positions": 2032,
-      "games": 24,
-      "brier": 0.20577627269535667,
-      "log_loss": 0.6156443701442418,
-      "ece": 0.07546485605428288,
+      "positions": 5388,
+      "games": 64,
+      "brier": 0.2751780906114701,
+      "log_loss": 0.9320576341635446,
+      "ece": 0.1908097091946802,
       "brier_ci95": [
-        0.1631489494813877,
-        0.25209557395763954
+        0.22954550546227365,
+        0.3225448289048178
       ],
       "bins": [
         {
           "lower": 0.0,
           "upper": 0.1,
-          "count": 194,
-          "mean_probability": 0.043188426075350464,
-          "win_rate": 0.18556701030927836
+          "count": 1199,
+          "mean_probability": 0.034147821202734775,
+          "win_rate": 0.2902418682235196
         },
         {
           "lower": 0.1,
           "upper": 0.2,
-          "count": 247,
-          "mean_probability": 0.15326791955549895,
-          "win_rate": 0.2631578947368421
+          "count": 632,
+          "mean_probability": 0.14897280412328165,
+          "win_rate": 0.48417721518987344
         },
         {
           "lower": 0.2,
           "upper": 0.3,
-          "count": 256,
-          "mean_probability": 0.24978842111150817,
-          "win_rate": 0.36328125
+          "count": 529,
+          "mean_probability": 0.25024364475299227,
+          "win_rate": 0.5330812854442344
         },
         {
           "lower": 0.3,
           "upper": 0.4,
-          "count": 257,
-          "mean_probability": 0.3495289977284501,
-          "win_rate": 0.3735408560311284
+          "count": 619,
+          "mean_probability": 0.3522517043696589,
+          "win_rate": 0.5492730210016155
         },
         {
           "lower": 0.4,
           "upper": 0.5,
-          "count": 217,
-          "mean_probability": 0.4479533049404337,
-          "win_rate": 0.5023041474654378
+          "count": 571,
+          "mean_probability": 0.4508308356328704,
+          "win_rate": 0.5131348511383538
         },
         {
           "lower": 0.5,
           "upper": 0.6,
-          "count": 223,
-          "mean_probability": 0.5484695630124451,
-          "win_rate": 0.6233183856502242
+          "count": 433,
+          "mean_probability": 0.5434681756782812,
+          "win_rate": 0.5242494226327945
         },
         {
           "lower": 0.6,
           "upper": 0.7,
-          "count": 153,
-          "mean_probability": 0.6469628021372102,
-          "win_rate": 0.7189542483660131
+          "count": 347,
+          "mean_probability": 0.646818309447882,
+          "win_rate": 0.5677233429394812
         },
         {
           "lower": 0.7,
           "upper": 0.8,
-          "count": 133,
-          "mean_probability": 0.7484852868091484,
-          "win_rate": 0.7142857142857143
+          "count": 263,
+          "mean_probability": 0.7483462356780973,
+          "win_rate": 0.6273764258555133
         },
         {
           "lower": 0.8,
           "upper": 0.9,
-          "count": 142,
-          "mean_probability": 0.852126438378832,
-          "win_rate": 0.8591549295774648
+          "count": 310,
+          "mean_probability": 0.8508730382702674,
+          "win_rate": 0.7322580645161291
         },
         {
           "lower": 0.9,
           "upper": 1.0,
-          "count": 210,
-          "mean_probability": 0.953849552699556,
-          "win_rate": 0.8666666666666667
+          "count": 485,
+          "mean_probability": 0.9642690472169432,
+          "win_rate": 0.7628865979381443
         }
       ]
     },
     "visible_vp_logistic": {
-      "positions": 2032,
-      "games": 24,
-      "brier": 0.19494153755947857,
-      "log_loss": 0.5745018271154938,
-      "ece": 0.07778094020357347,
+      "positions": 5388,
+      "games": 64,
+      "brier": 0.2171406748357084,
+      "log_loss": 0.622446418539995,
+      "ece": 0.04556570886596426,
       "brier_ci95": [
-        0.16463326573033912,
-        0.22461960939692563
+        0.1906444830454267,
+        0.24485861300950448
       ],
       "bins": [
         {
           "lower": 0.0,
           "upper": 0.1,
-          "count": 20,
-          "mean_probability": 0.06977116333634055,
-          "win_rate": 0.0
+          "count": 112,
+          "mean_probability": 0.0776264553388678,
+          "win_rate": 0.017857142857142856
         },
         {
           "lower": 0.1,
           "upper": 0.2,
-          "count": 85,
-          "mean_probability": 0.1704244819511573,
-          "win_rate": 0.17647058823529413
+          "count": 248,
+          "mean_probability": 0.15343104658165826,
+          "win_rate": 0.31451612903225806
         },
         {
           "lower": 0.2,
           "upper": 0.3,
-          "count": 55,
-          "mean_probability": 0.2430028854116902,
-          "win_rate": 0.18181818181818182
+          "count": 461,
+          "mean_probability": 0.26013499499215703,
+          "win_rate": 0.31670281995661603
         },
         {
           "lower": 0.3,
           "upper": 0.4,
-          "count": 346,
-          "mean_probability": 0.34826099959558154,
-          "win_rate": 0.18497109826589594
+          "count": 568,
+          "mean_probability": 0.3545485110434036,
+          "win_rate": 0.2869718309859155
         },
         {
           "lower": 0.4,
           "upper": 0.5,
-          "count": 228,
-          "mean_probability": 0.4390846779791016,
-          "win_rate": 0.34210526315789475
+          "count": 675,
+          "mean_probability": 0.43389104805766726,
+          "win_rate": 0.38814814814814813
         },
         {
           "lower": 0.5,
           "upper": 0.6,
-          "count": 747,
-          "mean_probability": 0.5381209871730522,
-          "win_rate": 0.5528781793842035
+          "count": 1854,
+          "mean_probability": 0.5480314915985853,
+          "win_rate": 0.5420711974110033
         },
         {
           "lower": 0.6,
           "upper": 0.7,
-          "count": 245,
-          "mean_probability": 0.6562282574992857,
-          "win_rate": 0.8326530612244898
+          "count": 570,
+          "mean_probability": 0.6755382777862344,
+          "win_rate": 0.7210526315789474
         },
         {
           "lower": 0.7,
           "upper": 0.8,
-          "count": 174,
-          "mean_probability": 0.7416716790986635,
-          "win_rate": 0.8103448275862069
+          "count": 310,
+          "mean_probability": 0.743921991065581,
+          "win_rate": 0.6548387096774193
         },
         {
           "lower": 0.8,
           "upper": 0.9,
-          "count": 109,
-          "mean_probability": 0.8480292255194417,
-          "win_rate": 0.908256880733945
+          "count": 450,
+          "mean_probability": 0.8404993128426084,
+          "win_rate": 0.7711111111111111
         },
         {
           "lower": 0.9,
           "upper": 1.0,
-          "count": 23,
-          "mean_probability": 0.9389080301645589,
-          "win_rate": 1.0
+          "count": 140,
+          "mean_probability": 0.9307648442229155,
+          "win_rate": 0.9857142857142858
         }
       ]
     },
-    "production_logistic": {
-      "positions": 2032,
-      "games": 24,
-      "brier": 0.18946157526721746,
-      "log_loss": 0.5529903531460744,
-      "ece": 0.02592198603714941,
+    "vp_production_logistic": {
+      "positions": 5388,
+      "games": 64,
+      "brier": 0.22025265712703687,
+      "log_loss": 0.6288830387049655,
+      "ece": 0.03380295401499789,
       "brier_ci95": [
-        0.15741023016725397,
-        0.22333025941540977
+        0.18838104002642928,
+        0.251182168237785
       ],
       "bins": [
         {
           "lower": 0.0,
           "upper": 0.1,
-          "count": 70,
-          "mean_probability": 0.05920228572697038,
-          "win_rate": 0.0
+          "count": 118,
+          "mean_probability": 0.06850119538711043,
+          "win_rate": 0.0423728813559322
         },
         {
           "lower": 0.1,
           "upper": 0.2,
-          "count": 105,
-          "mean_probability": 0.15021131910953203,
-          "win_rate": 0.12380952380952381
+          "count": 305,
+          "mean_probability": 0.15109404830870957,
+          "win_rate": 0.2721311475409836
         },
         {
           "lower": 0.2,
           "upper": 0.3,
-          "count": 187,
-          "mean_probability": 0.2511268866668483,
-          "win_rate": 0.2192513368983957
+          "count": 374,
+          "mean_probability": 0.25298175586911575,
+          "win_rate": 0.32085561497326204
         },
         {
           "lower": 0.3,
           "upper": 0.4,
-          "count": 244,
-          "mean_probability": 0.352754517601243,
-          "win_rate": 0.36065573770491804
+          "count": 644,
+          "mean_probability": 0.3503081035655803,
+          "win_rate": 0.3447204968944099
         },
         {
           "lower": 0.4,
           "upper": 0.5,
-          "count": 342,
-          "mean_probability": 0.44990961462314893,
-          "win_rate": 0.4269005847953216
+          "count": 950,
+          "mean_probability": 0.45201743847989173,
+          "win_rate": 0.4357894736842105
         },
         {
           "lower": 0.5,
           "upper": 0.6,
-          "count": 330,
-          "mean_probability": 0.5484552833857228,
-          "win_rate": 0.5363636363636364
+          "count": 1194,
+          "mean_probability": 0.546311926756006,
+          "win_rate": 0.5309882747068677
         },
         {
           "lower": 0.6,
           "upper": 0.7,
-          "count": 279,
-          "mean_probability": 0.6491962057163625,
-          "win_rate": 0.6129032258064516
+          "count": 705,
+          "mean_probability": 0.6473783598748543,
+          "win_rate": 0.6382978723404256
         },
         {
           "lower": 0.7,
           "upper": 0.8,
-          "count": 194,
-          "mean_probability": 0.7471463151890936,
-          "win_rate": 0.788659793814433
+          "count": 554,
+          "mean_probability": 0.743599044689016,
+          "win_rate": 0.6895306859205776
         },
         {
           "lower": 0.8,
           "upper": 0.9,
-          "count": 157,
-          "mean_probability": 0.8518478659163384,
-          "win_rate": 0.8662420382165605
+          "count": 356,
+          "mean_probability": 0.8533515019630599,
+          "win_rate": 0.7443820224719101
         },
         {
           "lower": 0.9,
           "upper": 1.0,
-          "count": 124,
-          "mean_probability": 0.9389521887872568,
-          "win_rate": 0.9838709677419355
+          "count": 188,
+          "mean_probability": 0.9346496721319318,
+          "win_rate": 0.9574468085106383
         }
       ]
+    },
+    "full_linear": {
+      "positions": 5388,
+      "games": 64,
+      "brier": 0.2284947969911269,
+      "log_loss": 0.6770905488537963,
+      "ece": 0.0678103161411019,
+      "brier_ci95": [
+        0.18933370480794148,
+        0.2713142498258232
+      ],
+      "bins": [
+        {
+          "lower": 0.0,
+          "upper": 0.1,
+          "count": 306,
+          "mean_probability": 0.049853821957109586,
+          "win_rate": 0.21241830065359477
+        },
+        {
+          "lower": 0.1,
+          "upper": 0.2,
+          "count": 326,
+          "mean_probability": 0.1506101515109952,
+          "win_rate": 0.2147239263803681
+        },
+        {
+          "lower": 0.2,
+          "upper": 0.3,
+          "count": 397,
+          "mean_probability": 0.2540194048440287,
+          "win_rate": 0.33249370277078083
+        },
+        {
+          "lower": 0.3,
+          "upper": 0.4,
+          "count": 652,
+          "mean_probability": 0.351274198178023,
+          "win_rate": 0.4187116564417178
+        },
+        {
+          "lower": 0.4,
+          "upper": 0.5,
+          "count": 838,
+          "mean_probability": 0.455277931200894,
+          "win_rate": 0.4630071599045346
+        },
+        {
+          "lower": 0.5,
+          "upper": 0.6,
+          "count": 920,
+          "mean_probability": 0.5493360543016884,
+          "win_rate": 0.5619565217391305
+        },
+        {
+          "lower": 0.6,
+          "upper": 0.7,
+          "count": 671,
+          "mean_probability": 0.6481672190149343,
+          "win_rate": 0.5290611028315947
+        },
+        {
+          "lower": 0.7,
+          "upper": 0.8,
+          "count": 500,
+          "mean_probability": 0.7489231334818228,
+          "win_rate": 0.664
+        },
+        {
+          "lower": 0.8,
+          "upper": 0.9,
+          "count": 365,
+          "mean_probability": 0.8514401148295014,
+          "win_rate": 0.7863013698630137
+        },
+        {
+          "lower": 0.9,
+          "upper": 1.0,
+          "count": 413,
+          "mean_probability": 0.9475721716853984,
+          "win_rate": 0.8135593220338984
+        }
+      ]
+    }
+  },
+  "paired_differences": {
+    "vp_production_logistic": {
+      "observation_mlp": {
+        "brier": {
+          "difference": 0.05492543348443337,
+          "ci95": [
+            0.018841412636577844,
+            0.09431017572923511
+          ]
+        },
+        "log_loss": {
+          "difference": 0.30317459545858116,
+          "ci95": [
+            0.09110204300596995,
+            0.6028606069341509
+          ]
+        }
+      },
+      "visible_vp_logistic": {
+        "brier": {
+          "difference": -0.0031119822913307053,
+          "ci95": [
+            -0.015526926427663115,
+            0.007457319539292623
+          ]
+        },
+        "log_loss": {
+          "difference": -0.006436620164966706,
+          "ci95": [
+            -0.03552417469889408,
+            0.017335542481471695
+          ]
+        }
+      },
+      "full_linear": {
+        "brier": {
+          "difference": 0.008242139864088432,
+          "ci95": [
+            -0.018653121886701065,
+            0.03880402839975302
+          ]
+        },
+        "log_loss": {
+          "difference": 0.04820751014883219,
+          "ci95": [
+            -0.04700976004895501,
+            0.1718893431955613
+          ]
+        }
+      }
+    },
+    "visible_vp_logistic": {
+      "observation_mlp": {
+        "brier": {
+          "difference": 0.05803741577576402,
+          "ci95": [
+            0.017380271543222123,
+            0.09889369689842824
+          ]
+        },
+        "log_loss": {
+          "difference": 0.309611215623549,
+          "ci95": [
+            0.08948625670102665,
+            0.6084781841187665
+          ]
+        }
+      },
+      "vp_production_logistic": {
+        "brier": {
+          "difference": 0.0031119822913307053,
+          "ci95": [
+            -0.007457319539292627,
+            0.015526926427663113
+          ]
+        },
+        "log_loss": {
+          "difference": 0.006436620164966706,
+          "ci95": [
+            -0.017335542481471705,
+            0.035524174698894066
+          ]
+        }
+      },
+      "full_linear": {
+        "brier": {
+          "difference": 0.01135412215541915,
+          "ci95": [
+            -0.021002231949745535,
+            0.04477943919032062
+          ]
+        },
+        "log_loss": {
+          "difference": 0.0546441303137989,
+          "ci95": [
+            -0.05048472802501301,
+            0.1765827640673568
+          ]
+        }
+      }
     }
   }
 }
