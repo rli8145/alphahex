@@ -4,6 +4,7 @@ import pytest
 
 from catan_engine.actions import Action, ActionType
 from catan_engine.chance import SeededChance, derive_seed
+from catan_engine.observation import OBSERVATION_VERSION
 from catan_engine.replay import StopReason, decode_replay, encode_replay, reconstruct
 from catan_engine.robber import eligible_steal_targets
 from catan_engine.rules import roll_context
@@ -95,6 +96,7 @@ def test_runner_replay_reconstructs_with_telemetry():
     game = runner.play_game((FixedAgent(), FixedAgent()), seed=seed, max_turns=4, record_replay=True)
     replay = decode_replay(encode_replay(game.replay))
     assert replay.header.seed == seed
+    assert replay.header.observation_version == OBSERVATION_VERSION
     assert replay.header.initial_state.to_dict() == initialize_game(seed=derive_seed(seed, "board")).to_dict()
     assert replay.events[0].telemetry["agent"] == {"source": "fixture"}
     assert replay.events[0].telemetry["latency_ms"] >= 0

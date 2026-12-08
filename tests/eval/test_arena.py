@@ -5,6 +5,7 @@ import pytest
 
 from catan_engine.actions import ActionType
 from catan_engine.chance import CHANCE_VERSION, RollContext, SeededChance
+from catan_engine.observation import OBSERVATION_VERSION
 from catan_engine.replay import REPLAY_VERSION, decode_replay, reconstruct
 from catan_engine.state import RULES_VERSION, GameConfig
 from catan_eval import arena
@@ -33,7 +34,7 @@ def test_fixed_simulations_reproduce_across_serial_and_process_pool(tmp_path):
         assert summary["versions"]["rules"] == RULES_VERSION
         assert summary["versions"]["chance"] == CHANCE_VERSION
         assert summary["versions"]["replay"] == REPLAY_VERSION
-        assert "observation" in summary["versions"]
+        assert summary["versions"]["observation"] == OBSERVATION_VERSION
         assert not Path(summary["run_dir"]).is_absolute()
         assert Path(summary["run_dir"], "report.md").is_file()
         assert Path(summary["run_dir"], "config.json").is_file()

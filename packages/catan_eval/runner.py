@@ -12,15 +12,13 @@ from typing import Literal
 
 from catan_engine.actions import Action, IllegalActionError, Phase
 from catan_engine.chance import SeededChance, derive_seed
-from catan_engine.observation import create_observation
+from catan_engine.observation import OBSERVATION_VERSION, create_observation
 from catan_engine.replay import FailureKind, Replay, ReplayFailure, ReplayRecorder, StopReason
 from catan_engine.rules import apply_action, get_legal_actions
 from catan_engine.scoring import total_vp
 from catan_engine.state import GameConfig, GameState, initialize_game
 from catan_eval.agents import Agent, AgentIdentity, create_agent
 
-# The engine observation is currently unversioned, pending T2.3.
-OBSERVATION_VERSION: int | None = None
 RUNNER_TELEMETRY_VERSION = 1
 
 
