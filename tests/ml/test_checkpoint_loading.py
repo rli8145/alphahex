@@ -291,3 +291,29 @@ def test_history_pool_skips_incompatible_checkpoints(tmp_path, caplog):
     with caplog.at_level(logging.ERROR):
         assert len(train_mcts_nn._load_history_networks(tmp_path, limit=2)) == 1
     assert "b.json" in caplog.text
+
+
+def test_history_skips_bad_snapshots_and_checks_board_rules_after_verifying(tmp_path, caplog, monkeypatch):
+    network = _network()
+    metadata = {"board_rule_version": train_mcts_nn.BOARD_RULE_VERSION}
+    valid = save_value_network(network, tmp_path / "valid.json", metadata=metadata)
+    old_rules = save_value_network(network, tmp_path / "old-rules.json", metadata={"board_rule_version": "old"})
+    wrong_version = save_value_network(network, tmp_path / "wrong-version.json", metadata=metadata)
+    _rewrite(wrong_version, lambda data: data.update(format_version=0))
+    non_object = tmp_path / "non-object.json"
+    non_object.write_bytes(b"[]")
+    truncated = tmp_path / "truncated.json"
+    truncated.write_bytes(valid.read_bytes()[:20])
+
+    read_bytes = Path.read_bytes
+    reads = []
+
+    def track_read(path):
+        reads.append(path)
+        return read_bytes(path)
+
+    monkeypatch.setattr(Path, "read_bytes", track_read)
+    assert len(train_mcts_nn._load_history_networks(tmp_path, limit=2)) == 1
+    assert sorted(reads) == sorted([valid, old_rules, wrong_version, non_object, truncated])
+    for bad_path in (wrong_version, non_object, truncated):
+        assert str(bad_path) in caplog.text

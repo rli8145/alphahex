@@ -21,6 +21,7 @@ from catan_bots.value_network import (
     action_policy_label,
     checkpoint_serving_ready,
     extract_state_features,
+    load_value_checkpoint,
     load_value_network,
     save_value_network,
     torch_device_name,
@@ -29,6 +30,7 @@ from catan_engine.actions import Action, Phase
 from catan_engine.state import RULES_VERSION, GameState, initialize_game
 from catan_eval import SearchOptions, create_agent
 from catan_eval.runner import play_game
+from catan_ml.checkpoint import CheckpointError
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 TRAINING_DIR = REPO_ROOT / "data" / "training"
@@ -1138,13 +1140,17 @@ def _safe_resolve(path: Path) -> Path:
 def _load_history_networks(history_dir: Path, *, limit: int) -> list[ValueNetwork]:
     if limit <= 0 or not history_dir.exists():
         return []
+    logger = logging.getLogger(__name__)
     networks: list[ValueNetwork] = []
     for path in sorted(history_dir.glob("*.json"), reverse=True):
-        if not _checkpoint_matches_board_rules(path):
+        try:
+            network, metadata = load_value_checkpoint(path)
+        except CheckpointError as exc:
+            logger.error("Skipping history checkpoint: %s", exc)
             continue
-        network = load_value_network(path, fallback_on_error=True)
-        if network is not None:
-            networks.append(network)
+        if metadata["training"].get("board_rule_version") != BOARD_RULE_VERSION:
+            continue
+        networks.append(network)
         if len(networks) >= limit:
             break
     return networks
