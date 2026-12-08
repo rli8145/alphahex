@@ -27,6 +27,7 @@ _STALE_TEMP_S = 3600.0
 # Windows can refuse to open or replace a file while another handle holds it.
 _RETRY_DELAYS_S = (0.01, 0.02, 0.04, 0.08, 0.16, 0.32, 0.64)
 _T = TypeVar("_T")
+_SeedKey = tuple[str, int]
 
 
 def _retry_permission(operation: Callable[[], _T]) -> _T:
@@ -92,24 +93,57 @@ def _split_override(game: GameMetadata, suite_splits: Mapping[str, Split]) -> Sp
     return assignment
 
 
-def split_game(game: GameMetadata, *, suite_splits: Mapping[str, Split] | None = None) -> Split:
-    """Assign a game from its own metadata, with heldout seeds always in eval.
+def _seed_key(game: GameMetadata) -> _SeedKey:
+    return game["board_suite"], game["seeds"]["runner_seed"]
 
-    Suite overrides (including the heldout label's eval default) precede the
-    80/10/10 hash buckets. The hash uses the pair ID when present, or the
-    original [suite, runner_seed] key. Dataset reads propagate overrides from
-    all indexed members of a pair before using this per-game assignment.
-    """
-    if (assignment := _split_override(game, suite_splits or {})) is not None:
-        return assignment
-    group = game.get("pair_id", [game["board_suite"], game["seeds"]["runner_seed"]])
-    key = json.dumps(group, separators=(",", ":"), ensure_ascii=True)
+
+def _hash_split(seed_key: _SeedKey) -> Split:
+    key = json.dumps(seed_key, separators=(",", ":"), ensure_ascii=True)
     bucket = int.from_bytes(hashlib.sha256(key.encode("ascii")).digest(), "big") % 100
     if bucket < 80:
         return "train"
     if bucket < 90:
         return "val"
     return "eval"
+
+
+def split_game(game: GameMetadata, *, suite_splits: Mapping[str, Split] | None = None) -> Split:
+    """Assign a game in isolation using its suite override or seed key.
+
+    Use ``TrainingDataset.read(split=...)`` for training and evaluation. It
+    assigns each group using all indexed games linked by pair ID or seed key.
+    """
+    return _split_override(game, suite_splits or {}) or _hash_split(_seed_key(game))
+
+
+def _group_splits(games: Sequence[GameMetadata], suite_splits: Mapping[str, Split]) -> dict[_SeedKey, Split]:
+    # Each seed key already represents all games that share that suite and seed.
+    parents: dict[_SeedKey, _SeedKey] = {}
+    pair_keys: dict[str, _SeedKey] = {}
+
+    def root(key: _SeedKey) -> _SeedKey:
+        while parents[key] != key:
+            parents[key] = parents[parents[key]]
+            key = parents[key]
+        return key
+
+    for game in games:
+        key = _seed_key(game)
+        parents.setdefault(key, key)
+        if (pair_id := game.get("pair_id")) is not None:
+            smaller, larger = sorted((root(key), root(pair_keys.setdefault(pair_id, key))))
+            parents[larger] = smaller
+
+    overrides: dict[_SeedKey, Split] = {}
+    for game in games:
+        if (assignment := _split_override(game, suite_splits)) is not None:
+            key = root(_seed_key(game))
+            overrides[key] = max(overrides.get(key, "train"), assignment, key=_SPLITS.index)
+
+    # Every union keeps the smallest seed key as the root. Ordinary groups
+    # sharing one seed key retain their original hash assignment.
+    groups = {key: overrides.get(key) or _hash_split(key) for key, parent in parents.items() if key == parent}
+    return {key: groups[root(key)] for key in parents}
 
 
 @dataclass(frozen=True)
@@ -151,7 +185,8 @@ class TrainingDataset:
 
         ``winner`` and ``truncated`` come from the runner result. Every row's
         value target must agree with them. Symmetry-augmented training rows
-        are rejected.
+        are rejected. Publish both members of each pair before consumers read
+        the dataset for training or evaluation.
         """
         validate_game(game)
         self.root.mkdir(parents=True, exist_ok=True)
@@ -210,6 +245,11 @@ class TrainingDataset:
     ) -> DatasetRead:
         """Read the last N games by publication order, optionally filtering by split.
 
+        This is the authoritative split assignment. All valid indexed headers
+        are grouped by shared pair IDs and suite/seed keys before applying
+        the recent-game limit. Adding a missing partner or restoring an invalid
+        header can change the assignment of its group.
+
         Invalid rows are reported under ``quarantine/`` with source, line,
         reason and the original line. A report is named by a hash of the shard's
         name and contents, so repeated reads reuse it. Headers that cannot be
@@ -221,27 +261,15 @@ class TrainingDataset:
         if split is not None and split not in _SPLITS:
             raise ValueError(f"invalid split: {split!r}")
         entries, invalid = self._index()
-        suite_splits = suite_splits or {}
-        pair_overrides: dict[str, Split] = {}
-        if split is not None:
-            for _, header in entries:
-                game = header["game"]
-                pair_id = game.get("pair_id")
-                if pair_id is None or (assignment := _split_override(game, suite_splits)) is None:
-                    continue
-                # Conflicting suite assignments favor eval, then val, then train.
-                previous = pair_overrides.get(pair_id, "train")
-                pair_overrides[pair_id] = max(previous, assignment, key=_SPLITS.index)
+        assignments = _group_splits([header["game"] for _, header in entries], suite_splits or {}) if split else {}
         if recent_games is not None:
             entries = entries[max(0, len(entries) - recent_games):]
 
         indexed_games = {}
         for path, header in entries:
             game = header["game"]
-            if split is not None:
-                assignment = pair_overrides.get(game.get("pair_id", ""))
-                if (assignment or split_game(game, suite_splits=suite_splits)) != split:
-                    continue
+            if split is not None and assignments[_seed_key(game)] != split:
+                continue
             indexed_games[path] = game
         paths = list(indexed_games)
         paths.extend(path for path, _ in invalid)

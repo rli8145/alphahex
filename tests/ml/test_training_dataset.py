@@ -258,10 +258,45 @@ def test_pair_with_different_runner_seeds_stays_together(tmp_path, capped_game):
         entry["pair_id"] = "pair-with-different-seeds"
         append_capped(dataset, entry, [{**records[0], "game": entry}])
 
-    (assignment,) = {split_game(entry) for entry in games}
+    assignment = "val"  # The group uses the lower runner seed, 0.
     for split in ("train", "val", "eval"):
         expected = games if split == assignment else []
         assert [row["game"] for row in dataset.read(split=split).records] == expected
+
+
+@pytest.mark.parametrize("pair_ids", [("arena-a", "arena-b"), ("arena-a", None)])
+def test_games_sharing_a_seed_keep_its_original_split(tmp_path, capped_game, pair_ids):
+    game, records = capped_game
+    dataset = TrainingDataset(tmp_path)
+    for index, pair_id in enumerate(pair_ids):
+        entry = {**game, "game_id": f"game-{index}", "seeds": {**game["seeds"], "runner_seed": 0}}
+        if pair_id is not None:
+            entry["pair_id"] = pair_id
+        append_capped(dataset, entry, [{**records[0], "game": entry}])
+
+    assert len(dataset.read(split="val").records) == 2
+    assert not dataset.read(split="train").records
+    assert not dataset.read(split="eval").records
+
+
+@pytest.mark.parametrize(
+    ("suite_splits", "assignment"),
+    [({}, "val"), ({"dev": "train", "self-play": "val"}, "val"),
+     ({"dev": "eval", "self-play": "val"}, "eval")],
+)
+def test_cross_suite_pair_connects_games_transitively(tmp_path, capped_game, suite_splits, assignment):
+    game, records = capped_game
+    dataset = TrainingDataset(tmp_path)
+    identities = [("self-play", 1, "cross-suite"), ("dev", 0, "cross-suite"), ("dev", 0, "other-pair")]
+    for index, (suite, seed, pair_id) in enumerate(identities):
+        entry = {
+            **game, "game_id": f"game-{index}", "board_suite": suite, "pair_id": pair_id,
+            "seeds": {**game["seeds"], "runner_seed": seed},
+        }
+        append_capped(dataset, entry, [{**records[0], "game": entry}])
+
+    for split in ("train", "val", "eval"):
+        assert len(dataset.read(split=split, suite_splits=suite_splits).records) == (3 if split == assignment else 0)
 
 
 def test_heldout_seed_moves_the_whole_pair_to_eval(tmp_path, capped_game, monkeypatch):
