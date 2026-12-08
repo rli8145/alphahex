@@ -265,3 +265,28 @@ def test_huge_discard_ranking_stops_at_the_deadline() -> None:
     finally:
         _SEARCH_DEADLINE.reset(token)
     assert time.perf_counter() - started <= 0.02 + _TOLERANCE_S
+
+
+@pytest.fixture(scope="module")
+def huge_discard():
+    state = _huge_discard_state()
+    return state, get_legal_actions(state)  # ~96k discard bundles (built once)
+
+
+@pytest.mark.parametrize("budget", [None, 0.05])
+def test_huge_discard_returns_fast_and_reports_true_time(huge_discard, budget) -> None:
+    # Review case: an expired deadline on a 95,875-action discard took 1.11 s to return
+    # while telemetry said ~15 us (an O(n) action map ran after timing was recorded).
+    state, legal = huge_discard
+    assert len(legal) > 90_000
+    bot = _bot()
+    started = time.perf_counter()
+    deadline = started - 0.01 if budget is None else started + budget
+    action = bot.choose_action({"player_id": 0, "_state": state}, legal, random.Random(0), deadline=deadline)
+    measured = time.perf_counter() - started
+    assert action is legal[0] or action in legal
+    limit = 0.02 if budget is None else budget
+    assert measured <= limit + _TOLERANCE_S
+    info = bot.last_decision_info()
+    assert info["stopped_by_deadline"]
+    assert info["elapsed_s"] <= measured and measured - info["elapsed_s"] <= 0.005  # telemetry is real time

@@ -178,6 +178,8 @@ class _Decision:
     proven_win: bool = False
     determinize_fallback: bool = False
     phase: str | None = None
+    # True once the decision works on the determinized world's legal actions.
+    world_actions: bool = False
     policy: dict[str, float] | None = None
     root_evaluations: dict[Any, dict[str, Any]] | None = None
     search_root: _Node | None = None
@@ -288,9 +290,15 @@ class MCTSBot(Bot):
                 action = decision.best_so_far()
             finally:
                 _SEARCH_DEADLINE.reset(token)
+        if decision.world_actions:
+            # Search acted on the determinized world's equal copies; hand back the caller's
+            # own object. Only searched (non-discard) decisions get here, and their legal
+            # lists are small; shortcuts and fallbacks already return the caller's object.
+            key = action_key(action)
+            action = next((item for item in legal_actions if action_key(item) == key), action)
+        # Publish last, so the reported time is the real time to return.
         self._publish(decision, observation, legal_actions, start, deadline)
-        # Hand back the caller's own Action object (search used the world's equal copies).
-        return {action_key(item): item for item in legal_actions}.get(action_key(action), action)
+        return action
 
     def last_decision_info(self) -> dict[str, Any] | None:
         """JSON-serializable timing/search info for the most recent decision (T1.1 protocol).
@@ -406,6 +414,7 @@ class MCTSBot(Bot):
             decision.record_policy({action_policy_label(decision.fallback): 1.0})
             return decision.fallback
         state, legal_actions = world
+        decision.world_actions = True
         # Stop at the first proven win and play it, whatever the clock says afterwards.
         winning_actions = _immediate_winning_actions(state, legal_actions, rng, first_only=True)
         if winning_actions:
