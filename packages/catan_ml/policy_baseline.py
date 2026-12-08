@@ -24,7 +24,7 @@ from catan_engine.state import RULES_VERSION
 from catan_eval.arena import SUITES
 
 from .action_features import COMPONENT_NAMES, CONTEXT_NAMES
-from .dataset import TrainingDataset
+from .dataset import TrainingDataset, shard_set_digest
 from .observation_features import FEATURE_SCHEMA_VERSION as OBSERVATION_FEATURE_VERSION
 from .policy_checkpoint import ACTION_ENCODING_VERSION, ACTION_FEATURE_VERSION, FLAT_FEATURE_VERSION
 from .policy_games import (
@@ -37,7 +37,6 @@ from .policy_games import (
     TEACHER_VERSION,
     FairGreedyTeacher,
     generate_policy_games,
-    shard_set_digest,
 )
 from .policy_metrics import (
     fit_type_prior,
@@ -67,17 +66,19 @@ _FLAT_SENSITIVITY = (
 
 def read_policy_splits(
     dataset: TrainingDataset, *, symmetry: bool = False,
-) -> tuple[dict[str, list[PolicySample]], dict]:
+) -> tuple[dict[str, list[PolicySample]], dict, str]:
     """Read each split with the dataset's grouped assignment and encode it.
 
     Refuses rejected rows, privileged or missing policy teachers, training or
     validation games on arena seeds, evaluation games outside the unused
     held-out seeds, and any seed shared between splits. ``symmetry`` expands the
     training split only to its 12 board views. Each split's ``provenance`` counts
-    its samples by the source of their targets.
+    its samples by the source of their targets. The third value is the digest of
+    the shard bytes the samples were read from.
     """
     encoded: dict[str, list[PolicySample]] = {}
     stats: dict[str, dict] = {}
+    shard_digests: dict[str, str] = {}
     seen_seeds: dict[tuple[str, int], str] = {}
     arena = {seed for seeds in SUITES.values() for seed in seeds}
     for split in _SPLITS:
@@ -87,6 +88,7 @@ def read_policy_splits(
                 f"dataset has {loaded.rejected_headers} rejected headers, {loaded.rejected_rows} rejected rows "
                 f"and {loaded.missing_rows} missing rows. Check {dataset.root / 'quarantine'}"
             )
+        shard_digests.update(loaded.shard_digests)
         records = sorted(loaded.records, key=lambda row: (row["game"]["game_id"], row["ply"]))
         for record in records:
             seeds = record["game"]["seeds"]
@@ -129,16 +131,20 @@ def read_policy_splits(
             # Rows whose target action shares its label with another legal action.
             "targets_sharing_a_label": sum(_shares_label(sample) for sample in samples),
         }
-    return encoded, stats
+    return encoded, stats, shard_set_digest(shard_digests)
 
 
-def _matching_generation(root: Path) -> dict | None:
-    """The generator's summary, only if the dataset holds exactly the shards it wrote."""
+def _matching_generation(root: Path, shards_digest: str) -> dict | None:
+    """The generator's summary, only if it wrote exactly the shards that were loaded.
+
+    ``shards_digest`` comes from the bytes read, so a directory that changes
+    afterwards can't lend its summary to the samples.
+    """
     path = root / GENERATION_FILE
     if not path.exists():
         return None
     generation = json.loads(path.read_text(encoding="utf-8"))
-    if generation.get("version") != GENERATION_VERSION or generation.get("shards_digest") != shard_set_digest(root):
+    if generation.get("version") != GENERATION_VERSION or generation.get("shards_digest") != shards_digest:
         return None
     return generation
 
@@ -168,7 +174,7 @@ def run_policy_baseline(
     if not seeds or not hidden_sizes:
         raise ValueError("at least one seed and one hidden size are required")
     started = perf_counter()
-    samples, splits = read_policy_splits(dataset, symmetry=symmetry)
+    samples, splits, shards_digest = read_policy_splits(dataset, symmetry=symmetry)
     timings = {"read_and_encode_s": perf_counter() - started}
     settings = {
         "epochs": epochs, "batch_size": batch_size, "learning_rate": learning_rate,
@@ -259,7 +265,7 @@ def run_policy_baseline(
     teacher = {
         "agent_spec": identity["spec"], "agent_digest": identity["model_digest"], "version": TEACHER_VERSION,
     }
-    generation = _matching_generation(dataset.root)
+    generation = _matching_generation(dataset.root, shards_digest)
     return {
         "version": SUMMARY_VERSION,
         "task": "T4.4",

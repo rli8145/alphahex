@@ -24,7 +24,7 @@ from catan_eval.agents import AGENT_REGISTRY_VERSION, AgentIdentity, create_agen
 from catan_eval.arena import SUITES
 from catan_eval.runner import play_game
 
-from .dataset import TrainingDataset
+from .dataset import TrainingDataset, shard_content_digest, shard_set_digest
 from .recording import TrainingRecorder
 from .schema import Split, canonical_action_id
 
@@ -123,20 +123,8 @@ def _play_one(job: tuple[str, str, int, int, int]) -> dict:
     }
 
 
-def shard_set_digest(root: str | Path) -> str:
-    """Identify a dataset's shards by name and content.
-
-    Each header's write time is left out, so generating the same games again
-    gives the same digest.
-    """
-    digest = hashlib.sha256()
-    for path in sorted(Path(root).glob("game-*.jsonl"), key=lambda path: path.name):
-        first_line, _, rows = path.read_bytes().partition(b"\n")
-        header = json.loads(first_line)
-        header.pop("written_at_ns", None)
-        content = hashlib.sha256(json.dumps(header, sort_keys=True).encode("utf-8") + b"\n" + rows)
-        digest.update(f"{path.name} {content.hexdigest()};".encode("utf-8"))
-    return digest.hexdigest()
+def _written_shard_digest(root: Path) -> str:
+    return shard_set_digest({path.name: shard_content_digest(path.read_bytes()) for path in root.glob("game-*.jsonl")})
 
 
 def _check_seeds(train: range, validation: range, evaluation: range) -> None:
@@ -204,7 +192,7 @@ def generate_policy_games(
             "unforced_decisions": totals["choices"], "recorded": totals["recorded"],
         }
     summary = {
-        "version": GENERATION_VERSION, "shards_digest": shard_set_digest(dataset.root),
+        "version": GENERATION_VERSION, "shards_digest": _written_shard_digest(dataset.root),
         "teacher": TEACHER_NAME, "teacher_version": TEACHER_VERSION, "max_turns": max_turns,
         "train_stride": train_stride, "eval_stride": eval_stride, "splits": splits,
     }

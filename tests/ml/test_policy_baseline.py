@@ -1,5 +1,6 @@
 import json
 import math
+import shutil
 
 import pytest
 
@@ -10,7 +11,8 @@ import numpy as np
 from catan_engine.chance import derive_seed
 from catan_engine.state import GameConfig
 from catan_eval.runner import play_game
-from catan_ml.dataset import TrainingDataset
+from catan_ml import policy_baseline
+from catan_ml.dataset import TrainingDataset, shard_set_digest
 from catan_ml.policy_baseline import _matching_generation, main, read_policy_splits, run_policy_baseline
 from catan_ml.policy_games import FairGreedyTeacher, generate_policy_games
 from catan_ml.policy_metrics import fit_type_prior, listed_row, type_prior_rows, uniform_rows
@@ -41,7 +43,7 @@ def test_row_metrics_match_a_hand_computed_example():
 
 
 def test_baselines_on_recorded_rows(dataset):
-    samples, stats = read_policy_splits(dataset)
+    samples, stats, _ = read_policy_splits(dataset)
     rows = uniform_rows(samples["eval"])
     for row, sample in zip(rows, samples["eval"], strict=True):
         assert row[0] == pytest.approx(1 / sample.size)
@@ -54,8 +56,8 @@ def test_baselines_on_recorded_rows(dataset):
 
 
 def test_symmetry_expands_only_the_training_split(dataset):
-    plain, _ = read_policy_splits(dataset)
-    augmented, _ = read_policy_splits(dataset, symmetry=True)
+    plain = read_policy_splits(dataset)[0]
+    augmented = read_policy_splits(dataset, symmetry=True)[0]
     assert len(augmented["train"]) == 12 * len(plain["train"])
     assert len(augmented["val"]) == len(plain["val"])
     assert len(augmented["eval"]) == len(plain["eval"])
@@ -147,27 +149,33 @@ def _shift_heldout(row):
     return dict(row, game=moved)
 
 
+def _matched(shards):
+    return _matching_generation(shards.root, read_policy_splits(shards)[2])
+
+
 def test_a_generation_file_matches_only_the_shards_it_was_written_for(dataset, tmp_path):
-    original = _matching_generation(dataset.root)
+    original = _matched(dataset)
     assert original["splits"]["eval"]["first_seed"] == 20_064
     # Publishing the same games again changes only their write times.
-    assert _matching_generation(_relabel(dataset, tmp_path / "copy", dict).root) == original
+    assert _matched(_relabel(dataset, tmp_path / "copy", dict)) == original
 
     shifted = _relabel(dataset, tmp_path / "shifted", _shift_heldout)
-    _, stats = read_policy_splits(shifted)
+    _, stats, _ = read_policy_splits(shifted)
     assert stats["eval"]["first_seed"] == 20_128
     assert stats["eval"]["rows"] == original["splits"]["eval"]["recorded"]
-    assert _matching_generation(shifted.root) is None
+    assert _matched(shifted) is None
 
     partial = _relabel(dataset, tmp_path / "partial", dict)
-    next(partial.root.glob("game-*.jsonl")).unlink()
-    assert _matching_generation(partial.root) is None
+    removed = next(path for path in sorted(partial.root.glob("game-*.jsonl")) if path.stat().st_size)
+    removed.unlink()
+    assert _matching_generation(partial.root, original["shards_digest"]) == original
+    assert _matching_generation(partial.root, shard_set_digest(partial.read().shard_digests)) is None
 
     unbound = _relabel(dataset, tmp_path / "unbound", dict)
     sidecar = unbound.root / "generation.json"
     legacy = {key: value for key, value in original.items() if key not in ("version", "shards_digest")}
     sidecar.write_text(json.dumps(legacy), encoding="utf-8")
-    assert _matching_generation(unbound.root) is None
+    assert _matched(unbound) is None
 
 
 def test_generating_the_same_games_again_gives_the_same_digest(dataset, tmp_path):
@@ -175,7 +183,34 @@ def test_generating_the_same_games_again_gives_the_same_digest(dataset, tmp_path
     summary = generate_policy_games(
         again, train_games=2, validation_games=1, eval_games=2, max_turns=16, train_stride=3, eval_stride=3,
     )
-    assert summary["shards_digest"] == _matching_generation(dataset.root)["shards_digest"]
+    assert summary["shards_digest"] == _matched(dataset)["shards_digest"]
+    assert summary["shards_digest"] == shard_set_digest(again.read().shard_digests)
+
+
+def test_a_directory_swapped_after_loading_does_not_lend_its_generation_file(dataset, tmp_path, monkeypatch):
+    other = TrainingDataset(tmp_path / "other")
+    generate_policy_games(
+        other, train_games=2, validation_games=1, eval_games=2, train_start=40_100,
+        max_turns=16, train_stride=3, eval_stride=3,
+    )
+    root = tmp_path / "live"
+    shutil.copytree(dataset.root, root)
+    load = policy_baseline.read_policy_splits
+
+    def load_then_swap(shards, **kwargs):
+        loaded = load(shards, **kwargs)
+        shutil.rmtree(root)
+        shutil.copytree(other.root, root)
+        return loaded
+
+    monkeypatch.setattr(policy_baseline, "read_policy_splits", load_then_swap)
+    summary = run_policy_baseline(
+        TrainingDataset(root), output_dir=tmp_path, seeds=(0,), hidden_sizes=(8,), epochs=1,
+    )
+    # The samples are the original games, and the file now in the directory is valid for the others.
+    assert summary["splits"]["train"]["first_seed"] == 40_000
+    assert _matching_generation(root, load(TrainingDataset(root))[2])["splits"]["train"]["first_seed"] == 40_100
+    assert summary["generation"] is None
 
 
 def test_the_report_takes_search_targets_from_provenance(dataset, tmp_path):
