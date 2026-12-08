@@ -52,15 +52,15 @@ def _stolen(state) -> str | None:
 
 @pytest.fixture
 def applied_actions(monkeypatch):
-    """Records every successor the bot builds through ``apply_action``."""
+    """Records every successor the bot builds (search uses ``apply_legal_action``)."""
     calls: list = []
-    original = mcts_bot.apply_action
+    original = mcts_bot.apply_legal_action
 
-    def recording(state, action, rng=None):
+    def recording(state, action, rng=None, **kwargs):
         calls.append(action_key(action))
-        return original(state, action, rng)
+        return original(state, action, rng, **kwargs)
 
-    monkeypatch.setattr(mcts_bot, "apply_action", recording)
+    monkeypatch.setattr(mcts_bot, "apply_legal_action", recording)
     return calls
 
 
@@ -353,7 +353,9 @@ def test_knight_preview_does_not_replay_the_real_steal(monkeypatch) -> None:
     def recording(st, action, rng):
         result = original(st, action, rng)
         if result is not None and st is not None and action_key(action) == action_key(knight) and not previews:
-            previews.append(_stolen(result))
+            # Search transitions keep no history: read the steal from the hands.
+            gained = [r for r in result.players[0].resources if result.players[0].resources[r] > st.players[0].resources[r]]
+            previews.append(gained[0].name if gained else None)
         return result
 
     monkeypatch.setattr(mcts_bot, "_successor", recording)

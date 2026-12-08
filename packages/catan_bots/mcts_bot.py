@@ -31,7 +31,7 @@ from catan_engine.rules import (
     DEV_CARD_COST,
     ROAD_COST,
     SETTLEMENT_COST,
-    apply_action,
+    apply_legal_action,
     can_build_road,
     can_place_settlement,
     get_legal_actions,
@@ -442,12 +442,12 @@ class MCTSBot(Bot):
         for _ in range(iterations):
             _check_deadline()
             node = root
-            search_state = state.clone()
+            search_state = state.clone_for_search()
             fresh = False
 
             while not node.untried_actions and node.children:
                 node = node.select_child(self.exploration, rng)
-                search_state = node.state.clone()
+                search_state = node.state.clone_for_search()
                 if node.pending_expansion:
                     # First visit of an eagerly created root child: list its candidates
                     # now and roll out from it, like a newly expanded child.
@@ -460,7 +460,7 @@ class MCTSBot(Bot):
             if not fresh and node.untried_actions and search_state.phase != Phase.GAME_OVER:
                 index = max(range(len(node.untried_actions)), key=lambda i: node.untried_actions[i][1])
                 action, prior = node.untried_actions.pop(index)
-                search_state = apply_action(search_state, action, rng)
+                search_state = _apply(search_state, action, rng)
                 child_candidates, child_chooser = self._expansion_candidates(search_state, player_id, rng)
                 node = node.add_child(action, prior, search_state, child_candidates, child_chooser)
 
@@ -769,7 +769,7 @@ def _dev_card_outcomes(state: GameState, action: Action) -> list[tuple[float, Ga
         drawn_first.dev_card_deck.remove(card)
         drawn_first.dev_card_deck.insert(0, card)
         try:
-            outcomes.append((counts[card] / total, apply_action(drawn_first, action, random.Random(0))))
+            outcomes.append((counts[card] / total, _apply(drawn_first, action, random.Random(0))))
         except Exception:
             return None
     return outcomes
@@ -1087,7 +1087,7 @@ def _rollout(
                 candidates = _candidate_actions(current, mover, legal_actions, branch_limit, weights, value_network, rng, policy_probs)
                 action_scores = _action_values(current, mover, candidates, weights, value_network, rng, policy_probs)
                 action = max(zip(candidates, action_scores, strict=True), key=lambda item: item[1])[0]
-        current = apply_action(current, action, rng)
+        current = _apply(current, action, rng)
     return _reward(current, player_id, weights, value_network)
 
 
@@ -1225,11 +1225,22 @@ _WIN_SCORE = 1e9
 _MIN_PREVIEWS_PER_TYPE = 2
 
 
+def _apply(state: GameState, action: Action, rng: random.Random) -> GameState:
+    """Search-internal transition (T2.6 fast path).
+
+    ``action`` must come from ``get_legal_actions`` on this position (or an identical
+    copy of it), which holds for every caller here: candidates, rollouts and previews all
+    act on lists generated for the state they apply to. No history is recorded; public
+    dev-card totals are kept. Chance resolves exactly as with ``apply_action``.
+    """
+    return apply_legal_action(state, action, rng, record_history=False)
+
+
 def _successor(state: GameState, action: Action, rng: random.Random) -> GameState | None:
     """Apply ``action`` without advancing the caller's RNG stream (like ``_action_value``)."""
     rng_state = rng.getstate()
     try:
-        return apply_action(state, action, rng)
+        return _apply(state, action, rng)
     except Exception:
         return None
     finally:
@@ -1517,7 +1528,7 @@ def _action_values(
         _check_deadline()
         try:
             rng.setstate(rng_state)
-            next_state = apply_action(state, action, rng)
+            next_state = _apply(state, action, rng)
         except Exception:
             scores.append(-float("inf"))
             continue
@@ -1548,7 +1559,7 @@ def _action_value(
     _check_deadline()
     rng_state = rng.getstate()
     try:
-        next_state = apply_action(state, action, rng)
+        next_state = _apply(state, action, rng)
     except Exception:
         return -float("inf")
     finally:
