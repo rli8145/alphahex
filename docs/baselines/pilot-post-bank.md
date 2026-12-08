@@ -103,8 +103,8 @@ an hour, 109 about an hour and 436 about four hours. Cheaper agents run faster.
   8 workers. A first attempt with 9 workers stopped after writing 38 of 39 pairs, so the whole
   pass was rerun. All 77 games the first attempt finished matched the rerun trace for trace. Only
   the rerun is reported.
-- Seeds 20000–20038 have now been looked at. The arena always takes the first N seeds of a suite,
-  so a fresh held-out confirmation needs a way to skip these.
+- Seeds 20000–20038 were used in this pilot. For a fresh held-out confirmation, use
+  `--suite heldout --seed-start 20039` or a later start. [Arena seed selection](../EVALUATION.md#arena)
 - Decision time covers legal-move generation, observation creation and the agent call, measured
   with other arena workers running. Pass 2 also shared the machine with another 3-worker arena
   and test runs. Don't read these as idle-machine latencies.

@@ -12,15 +12,13 @@ from typing import Literal
 
 from catan_engine.actions import Action, IllegalActionError, Phase
 from catan_engine.chance import SeededChance, derive_seed
-from catan_engine.observation import create_observation
-from catan_engine.replay import FailureKind, Replay, ReplayFailure, ReplayRecorder, StopReason
+from catan_engine.observation import OBSERVATION_VERSION, create_observation
+from catan_engine.replay import FailureKind, Replay, ReplayFailure, ReplayRecorder, StopReason, _normalized_json
 from catan_engine.rules import apply_action, get_legal_actions
 from catan_engine.scoring import total_vp
 from catan_engine.state import GameConfig, GameState, initialize_game
 from catan_eval.agents import Agent, AgentIdentity, create_agent
 
-# The engine observation is currently unversioned, pending T2.3.
-OBSERVATION_VERSION: int | None = None
 RUNNER_TELEMETRY_VERSION = 1
 
 
@@ -30,14 +28,17 @@ class Decision:
     phase: Phase
     latency_s: float
     deadline_fallback: bool = False
+    telemetry_error: str | None = None
 
 
 @dataclass(frozen=True)
 class GameFailure:
-    kind: Literal["agent_crash", "illegal_action", "empty_legal_set", "transition_error"]
+    kind: Literal["agent_crash", "illegal_action", "empty_legal_set", "transition_error", "recorder_error"]
     seat: int
     phase: Phase
     message: str
+    ply: int | None = None
+    exception_type: str | None = None
 
 
 @dataclass(frozen=True)
@@ -50,6 +51,7 @@ class GameResult:
     decisions: tuple[Decision, ...] = ()
     failure: GameFailure | None = None
     replay: Replay | None = None
+    recorder_failure: GameFailure | None = None
 
     @property
     def winner(self) -> int | None:
@@ -59,8 +61,12 @@ class GameResult:
     def truncated(self) -> bool:
         return self.stop_reason in (StopReason.TURN_CAP, StopReason.ACTION_CAP)
 
+    @property
+    def replay_complete(self) -> bool:
+        return self.replay is not None and (self.failure is None or self.failure.kind != "recorder_error")
+
     def errors(self, kind: str) -> int:
-        return int(self.failure is not None and self.failure.kind == kind)
+        return sum(error is not None and error.kind == kind for error in (self.failure, self.recorder_failure))
 
 
 ActionObserver = Callable[[GameState, Action, dict | None], None]
@@ -81,9 +87,15 @@ def play_game(
 ) -> GameResult:
     """Play a match. deadline_s is a per-decision budget in seconds.
 
-    Stop at the first failure and preserve the last valid engine state. A
+    Stop at the first failure and preserve the last committed engine state. A
     cap is a draw. on_action receives the read-only pre-move state, accepted
     action and optional agent telemetry after each successful transition.
+    Recording failures retain a decided winner and may return a replay prefix.
+    Their ply identifies the attempted move, or the count of committed moves
+    when opening or finalizing the recorder. When a game already has a failure,
+    an additional recording failure is reported separately. Telemetry reads
+    that raise are logged on the decision. The action proceeds and the observer
+    receives None for its telemetry.
 
     initialize_game currently takes one seed for the board, shuffled deck and
     default starting seat. All three use the derived board seed unless the
@@ -113,7 +125,7 @@ def play_game(
     rngs = [random.Random(derive_seed(seed, f"agent/{seat}")) for seat in range(2)]
     identities: list[AgentIdentity | None] = [None, None]
     decisions: list[Decision] = []
-    failure = None
+    failure = recorder_failure = None
 
     for seat, bot in enumerate(bots):
         try:
@@ -126,11 +138,18 @@ def play_game(
             break
 
     agent_identities = (identities[0], identities[1])
-    recorder = (
-        ReplayRecorder(state, seed=seed, agents=agent_identities, observation_version=OBSERVATION_VERSION)
-        if record_replay else None
-    )
+    recorder = None
+    if record_replay:
+        try:
+            recorder = ReplayRecorder(state, seed=seed, agents=agent_identities, observation_version=OBSERVATION_VERSION)
+        except Exception as exc:
+            error = _recorder_failure(exc, state.current_player, state.phase, ply=0)
+            if failure is None:
+                failure = error
+            else:
+                recorder_failure = error
     action_count = 0
+    stop_reason = StopReason.ERROR
     while failure is None:
         if state.phase == Phase.GAME_OVER:
             stop_reason = StopReason.FINISHED
@@ -182,14 +201,17 @@ def play_game(
         if expired:
             action = legal[0]
 
-        info = None
+        info = replay_info = None
         if asked and (recorder is not None or (on_action is not None and not expired)):
             try:
                 if (read_info := getattr(bot, "last_decision_info", None)) is not None:
                     info = read_info()
+                if recorder is not None and info is not None:
+                    if not isinstance(info, dict):
+                        raise ValueError("agent telemetry must be a JSON object")
+                    replay_info = _normalized_json(info, "agent telemetry")
             except Exception as exc:
-                failure = GameFailure("agent_crash", seat, phase, f"{type(exc).__name__}: {exc}")
-                break
+                decisions[-1] = replace(decisions[-1], telemetry_error=f"{type(exc).__name__}: {exc}")
 
         try:
             successor = apply_action(state, action, chance=chance)
@@ -200,27 +222,47 @@ def play_game(
             failure = GameFailure("transition_error", seat, phase, f"{type(exc).__name__}: {exc}")
             break
         if recorder is not None:
-            recorder.record(successor, telemetry={
-                "version": RUNNER_TELEMETRY_VERSION,
-                "phase": phase.name,
-                "latency_ms": decisions[-1].latency_s * 1000.0,
-                "fallback": expired,
-                "agent": info,
-            })
+            try:
+                recorder.record(successor, telemetry={
+                    "version": RUNNER_TELEMETRY_VERSION,
+                    "phase": phase.name,
+                    "latency_ms": decisions[-1].latency_s * 1000.0,
+                    "fallback": expired,
+                    "agent": replay_info,
+                })
+            except Exception as exc:
+                failure = _recorder_failure(exc, seat, phase, ply=action_count + 1)
+                if successor.phase != Phase.GAME_OVER:
+                    break
+                stop_reason = StopReason.FINISHED
         if on_action is not None:
             on_action(state, action, None if expired else info)
         state = successor
         action_count += 1
 
-    replay_failure = None
-    if failure is not None:
-        stop_reason = StopReason.ERROR
-        replay_failure = _replay_failure(failure)
+    replay = None
+    if recorder is not None:
+        try:
+            if failure is None:
+                replay = recorder.finish(stop_reason)
+            else:
+                replay = recorder.finish(StopReason.ERROR, failure=_replay_failure(failure))
+        except Exception as exc:
+            error = _recorder_failure(exc, state.current_player, state.phase, ply=action_count)
+            if failure is None:
+                failure = error
+            else:
+                recorder_failure = error
+            if stop_reason != StopReason.FINISHED:
+                stop_reason = StopReason.ERROR
     return GameResult(
         seed, state, stop_reason, (total_vp(state, 0), total_vp(state, 1)), agent_identities,
-        tuple(decisions), failure,
-        recorder.finish(stop_reason, failure=replay_failure) if recorder is not None else None,
+        tuple(decisions), failure, replay, recorder_failure,
     )
+
+
+def _recorder_failure(exc: Exception, seat: int, phase: Phase, *, ply: int) -> GameFailure:
+    return GameFailure("recorder_error", seat, phase, str(exc), ply=ply, exception_type=type(exc).__name__)
 
 
 _REPLAY_FAILURE_KINDS = {
@@ -228,10 +270,14 @@ _REPLAY_FAILURE_KINDS = {
     "illegal_action": FailureKind.ILLEGAL_MOVE,
     "empty_legal_set": FailureKind.EMPTY_LEGAL,
     "transition_error": FailureKind.CRASH,
+    "recorder_error": FailureKind.CRASH,
 }
 
 
 def _replay_failure(failure: GameFailure) -> ReplayFailure:
     """Map a runner failure onto the replay contract's failure record."""
     kind = _REPLAY_FAILURE_KINDS.get(failure.kind, FailureKind.CRASH)
-    return ReplayFailure(failure.seat, kind, f"{failure.kind}: {failure.message}")
+    detail = f"{failure.kind}: {failure.message}"
+    if failure.kind == "recorder_error":
+        detail = f"{failure.kind} at {failure.phase.name} ply {failure.ply}: {failure.exception_type}: {failure.message}"
+    return ReplayFailure(failure.seat, kind, detail)

@@ -4,6 +4,7 @@ import pytest
 
 from catan_engine.actions import Action, ActionType
 from catan_engine.chance import SeededChance, derive_seed
+from catan_engine.observation import OBSERVATION_VERSION
 from catan_engine.replay import StopReason, decode_replay, encode_replay, reconstruct
 from catan_engine.robber import eligible_steal_targets
 from catan_engine.rules import roll_context
@@ -90,11 +91,68 @@ def test_runner_stops_and_records_failures(monkeypatch, kind):
     assert not game.state.action_log and not game.replay.events
 
 
+def test_runner_reports_recorder_failure_with_reconstructable_prefix(monkeypatch):
+    record = runner.ReplayRecorder.record
+
+    def fail_replay(self, state, *, telemetry):
+        if len(state.action_log) == 2:
+            raise RuntimeError("broken recorder")
+        record(self, state, telemetry=telemetry)
+
+    monkeypatch.setattr(runner.ReplayRecorder, "record", fail_replay)
+    game = runner.play_game((FixedAgent(), FixedAgent()), seed=0, record_replay=True)
+
+    assert game.stop_reason == StopReason.ERROR
+    assert game.errors("recorder_error") == 1
+    assert not game.replay_complete
+    assert game.failure == runner.GameFailure(
+        "recorder_error", game.state.current_player, game.state.phase,
+        "broken recorder", ply=2, exception_type="RuntimeError",
+    )
+    replay = decode_replay(encode_replay(game.replay))
+    assert len(replay.events) == 1
+    assert replay.result.failure.detail.endswith("ply 2: RuntimeError: broken recorder")
+    assert list(reconstruct(replay))[-1].to_dict() == game.state.to_dict()
+
+
+def test_runner_returns_failure_when_recorder_cannot_open(monkeypatch):
+    def fail_open(*args, **kwargs):
+        raise OSError("cannot open recorder")
+
+    monkeypatch.setattr(runner, "ReplayRecorder", fail_open)
+    game = runner.play_game((FixedAgent(), FixedAgent()), seed=0, record_replay=True)
+
+    assert game.stop_reason == StopReason.ERROR and game.winner is None
+    assert game.replay is None and not game.replay_complete
+    assert not game.decisions
+    assert game.failure == runner.GameFailure(
+        "recorder_error", game.state.current_player, game.state.phase,
+        "cannot open recorder", ply=0, exception_type="OSError",
+    )
+
+
+def test_runner_excludes_unfinished_game_when_recorder_cannot_finish(monkeypatch):
+    def fail_finish(*args, **kwargs):
+        raise OSError("cannot finish recorder")
+
+    monkeypatch.setattr(runner.ReplayRecorder, "finish", fail_finish)
+    game = runner.play_game((FixedAgent(), FixedAgent()), seed=0, max_actions=1, record_replay=True)
+
+    assert game.stop_reason == StopReason.ERROR and game.winner is None and not game.truncated
+    assert game.replay is None and not game.replay_complete
+    assert len(game.state.action_log) == 1
+    assert game.failure == runner.GameFailure(
+        "recorder_error", game.state.current_player, game.state.phase,
+        "cannot finish recorder", ply=1, exception_type="OSError",
+    )
+
+
 def test_runner_replay_reconstructs_with_telemetry():
     seed = 1
     game = runner.play_game((FixedAgent(), FixedAgent()), seed=seed, max_turns=4, record_replay=True)
     replay = decode_replay(encode_replay(game.replay))
     assert replay.header.seed == seed
+    assert replay.header.observation_version == OBSERVATION_VERSION
     assert replay.header.initial_state.to_dict() == initialize_game(seed=derive_seed(seed, "board")).to_dict()
     assert replay.events[0].telemetry["agent"] == {"source": "fixture"}
     assert replay.events[0].telemetry["latency_ms"] >= 0
@@ -104,6 +162,28 @@ def test_runner_replay_reconstructs_with_telemetry():
         if event.action.type == ActionType.ROLL_DICE:
             assert event.outcomes == (chance.roll(state.chance_counters.roll, roll_context(state, event.actor)),)
     assert states[-1].to_dict() == game.state.to_dict()
+
+
+@pytest.mark.parametrize("record_replay", [False, True])
+def test_runner_treats_raising_telemetry_read_as_a_warning(record_replay):
+    class BrokenTelemetry(FixedAgent):
+        def last_decision_info(self):
+            raise RuntimeError("telemetry unavailable")
+
+    observed = []
+
+    def on_action(state, action, info):
+        observed.append(info)
+
+    game = runner.play_game(
+        (BrokenTelemetry(), BrokenTelemetry()), seed=0, max_actions=1, record_replay=record_replay, on_action=on_action,
+    )
+
+    assert game.stop_reason == StopReason.ACTION_CAP and game.failure is None
+    assert len(game.state.action_log) == 1 and observed == [None]
+    assert game.decisions[0].telemetry_error == "RuntimeError: telemetry unavailable"
+    if record_replay:
+        assert game.replay_complete and game.replay.events[0].telemetry["agent"] is None
 
 
 def test_deadline_fallback_is_legal_and_reported_separately():
