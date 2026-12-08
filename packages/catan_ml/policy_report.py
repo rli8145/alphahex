@@ -1,6 +1,8 @@
 """Render the T4.4 Markdown report from its summary JSON.
 
-Every number in the report comes from the summary. Regenerate an existing one
+Every number in the report comes from the summary, and what it says about the
+targets comes from the provenance of the rows that were read. Summaries of
+another ``SUMMARY_VERSION`` are rejected. Regenerate an existing one
 with ``python -m catan_ml.policy_report SUMMARY.json REPORT.md``.
 """
 
@@ -11,6 +13,12 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
+# Version 2 reads target provenance per split instead of assuming the teacher.
+SUMMARY_VERSION = 2
+_TARGET_MEANINGS = {
+    "search_visits": "soft targets, the root visit counts normalized over the legal set",
+    "heuristic_imitation": "one-hot on the action the teacher chose",
+}
 _MODELS = (
     ("scorer", "Legal-action scorer"),
     ("flat", "Flat spatial MLP"),
@@ -77,7 +85,89 @@ def _verdict(entry: dict, first: str, second: str, metric: str) -> str:
     )
 
 
+def _is_pilot(summary: dict) -> bool:
+    """True only if every sample imitates the current pilot teacher."""
+    teacher = summary["pilot_teacher"]
+    expected = ("heuristic_imitation", teacher["agent_spec"], teacher["agent_digest"])
+    return all(
+        (source["teacher_type"], source["agent_spec"], source["agent_digest"]) == expected
+        for split in summary["splits"].values() for source in split["provenance"]
+    )
+
+
+def _cell(value: str | None) -> str:
+    return "—" if value is None else f"`{value}`".replace("|", "\\|")
+
+
+def _target_text(summary: dict) -> dict[str, str]:
+    """The sentences that depend on where the targets came from."""
+    splits = summary["splits"]
+    provenance = _table(
+        ("Split", "Target type", "Teacher observation", "Agent spec", "Agent digest", "Samples"),
+        [
+            (
+                title, source["teacher_type"], source["teacher_observation"], _cell(source["agent_spec"]),
+                _cell(source["agent_digest"] and source["agent_digest"][:12]), f"{source['samples']:,}",
+            )
+            for key, title in (("train", "Train"), ("val", "Validation"), ("eval", "Held-out"))
+            for source in splits[key]["provenance"]
+        ],
+        align="lllllr",
+    )
+    if _is_pilot(summary):
+        teacher = summary["pilot_teacher"]
+        return {
+            "subject": "a fair greedy teacher",
+            "nature": "These are imitation metrics.",
+            "data": f"""Targets are one-hot imitation of `{teacher['agent_spec']}` version {teacher['version']}: the
+registry's greedy heuristic run on one world sampled from the chooser's
+observation with `determinize`, in both seats. Its choice depends only on the
+observation and its own RNG, so rows are recorded as `fair`. Search visit
+targets aren't available yet: `MCTSBot` reads the true state, which the recorder
+treats as privileged, and reports visits per coarse label.
+
+{provenance}""",
+            "limits": """- Agreement is with one heuristic that is itself weak and partly random: it
+  samples hidden cards and chance outcomes, so some of its choices can't be
+  predicted from the observation and cross-entropy has a floor above zero.
+- Its discards follow a fixed resource order, and some action types are rare or
+  absent in its games (see the table above). Results say little about those.""",
+        }
+
+    kinds = sorted({source["teacher_type"] for split in splits.values() for source in split["provenance"]})
+    sources = {
+        key: {tuple(source[field] for field in ("teacher_type", "agent_spec", "agent_digest"))
+              for source in split["provenance"]}
+        for key, split in splits.items()
+    }
+    lines = ["Target types and teachers are read from the rows' provenance:", ""]
+    lines += [f"- `{kind}` rows: {_TARGET_MEANINGS[kind]}." for kind in kinds]
+    if len(set().union(*sources.values())) > 1:
+        lines += ["", "The rows come from more than one source, and every metric pools them."]
+    if sources["train"] != sources["eval"]:
+        lines += ["The training and held-out splits don't have the same sources."]
+    nature = {
+        ("search_visits",): "These are agreement metrics against search visit counts.",
+        ("heuristic_imitation",): "These are imitation metrics.",
+    }.get(tuple(kinds), "These are agreement metrics against a mix of visit counts and imitated actions.")
+    return {
+        "subject": "the recorded policy targets",
+        "nature": nature,
+        "data": "\n".join(lines) + "\n\n" + provenance,
+        "limits": """- Agreement measures how closely the targets are reproduced, not whether they
+  are good moves.
+- Some action types may be rare or absent among the targets (see the table
+  above). Results say little about those.""",
+    }
+
+
 def render_report(summary: dict, *, summary_name: str = "T4.4-action-scorer.summary.json") -> str:
+    if summary.get("version") != SUMMARY_VERSION:
+        raise ValueError(f"unsupported T4.4 summary version: {summary.get('version')!r}")
+    targets = _target_text(summary)
+    used = summary["used_heldout_seeds"]
+    smoke = used["smoke_run"]
+    next_seed = max(summary["splits"]["eval"]["last_seed"], used["pilot_last"]) + 1
     metrics, splits, models = summary["metrics"], summary["splits"], summary["models"]
     held = metrics["eval"]
     inputs, settings, versions = summary["inputs"], summary["settings"], summary["versions"]
@@ -231,7 +321,7 @@ def render_report(summary: dict, *, summary_name: str = "T4.4-action-scorer.summ
     )
     types = sorted({name for split in splits.values() for name in split["target_action_types"]})
     type_table = _table(
-        ("Teacher action", "Train", "Validation", "Held-out"),
+        ("Top target's action type", "Train", "Validation", "Held-out"),
         [
             (name, *(f"{splits[key]['target_action_types'].get(name, 0):,}" for key in ("train", "val", "eval")))
             for name in types
@@ -256,16 +346,16 @@ def render_report(summary: dict, *, summary_name: str = "T4.4-action-scorer.summ
 
 <!-- Generated by catan_ml.policy_report from {summary_name}. Edit the generator, not this file. -->
 
-Held-out agreement with a fair greedy teacher on {held['scorer']['positions']:,} decisions
+Held-out agreement with {targets['subject']} on {held['scorer']['positions']:,} decisions
 from {held['scorer']['games']} games, with the full numbers in [the summary]({summary_name}).
-These are imitation metrics. They say nothing about playing strength, no arena
+{targets['nature']} They say nothing about playing strength, no arena
 games were run, and no bot loads either model.
 
 ## Held-out results
 
 {headline}
 
-Top-1 agreement is with the teacher's action, over the row's legal set.
+Top-1 agreement is with the target's highest-weighted action, over the row's legal set.
 Cross-entropy is over canonical action IDs. The label columns first merge
 probability within each of the {inputs['labels']} policy labels. Intervals are
 95% percentiles of {summary['bootstrap_samples']:,} bootstrap draws of whole held-out games.
@@ -311,8 +401,8 @@ Train to held-out cross-entropy: {gaps}.
 ## Flat model sensitivity
 
 The headline fits tune only the hidden width. These refits of the flat model
-were added after the first held-out run, to check whether its optimizer settings
-explain the gap. They use validation games only and change nothing above.
+were added to the pipeline after the pilot's first held-out run, to check whether
+its optimizer settings explain the gap. They use validation games only and change nothing above.
 
 {sensitivity}
 
@@ -333,8 +423,8 @@ it doesn't bound what a better-regularized flat model could reach.
   order plus the same context) and one logit per label, action label version
   {versions['action_labels']}, with illegal labels masked.
   {models['flat']['parameters']:,} parameters.
-- **Action-type prior.** Each legal type is weighted by how often the teacher
-  chose it when legal in training, and its actions share that weight. Rates: {prior}.
+- **Action-type prior.** Each legal type is weighted by the share of training
+  target weight it got when legal, and its actions share that weight. Rates: {prior}.
 - **Uniform.** One over the legal-set size. The MCTS bot's heuristic priors
   need the simulator state and are uniform outside setup and robber moves, so
   they aren't used as a baseline.
@@ -359,18 +449,13 @@ Width was chosen per model on validation with seed {settings['seeds'][0]}:
   bundles into features (a 95-card hand has over 90,000). A component sees the
   whole hand but not how many cards of other resources the same bundle drops.
   The T4.1 shards still store each row's full legal list, and the loader checks
-  its length against the factorized count.
+  that it names each legal bundle exactly once.
 - **Other actions** (Year of Plenty pairs, trades, Knight with its target) have
   small legal sets and are scored as single components.
 
 ## Data
 
-Targets are one-hot imitation of `{summary['teacher']}` version {versions['teacher']}: the
-registry's greedy heuristic run on one world sampled from the chooser's
-observation with `determinize`, in both seats. Its choice depends only on the
-observation and its own RNG, so rows are recorded as `fair`. Search visit
-targets aren't available yet: `MCTSBot` reads the true state, which the recorder
-treats as privileged, and reports visits per coarse label.
+{targets['data']}
 
 {data}
 
@@ -383,13 +468,10 @@ observation {versions['observation']}, training data {versions['training_data']}
 
 ## Limits
 
-- Agreement is with one heuristic that is itself weak and partly random: it
-  samples hidden cards and chance outcomes, so some of its choices can't be
-  predicted from the observation and cross-entropy has a floor above zero.
-- Its discards follow a fixed resource order, and some action types are rare or
-  absent in its games (see the table above). Results say little about those.
-- Held-out seeds {splits['eval']['first_seed']}–{splits['eval']['last_seed']} are now used. T4.6 should
-  evaluate from seed {splits['eval']['last_seed'] + 1} onward.
+{targets['limits']}
+- Held-out seeds {splits['eval']['first_seed']}–{splits['eval']['last_seed']} are scored by this run. Held-out seeds
+  {smoke[0]}–{smoke[-1]} were also used by a smoke run of this pipeline. T4.6 should
+  evaluate from seed {next_seed} onward and skip those {len(smoke)}.
 - Symmetry augmentation wasn't tried. The flat model learns each board position
   separately, so it may gain more from augmentation or far more games than the
   scorer would. That explanation of the gap is untested.

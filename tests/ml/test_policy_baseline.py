@@ -97,6 +97,74 @@ def test_a_discard_only_holdout_reports_an_empty_subset_and_finishes(tmp_path):
     assert "This subset is empty here" in render_report(summary)
 
 
+def _relabel(source, root, change):
+    """Copy a dataset, rewriting rows. The generation file comes along unchanged."""
+    records = source.read().records
+    target = TrainingDataset(root)
+    for shard in source.manifest()["games"]:
+        rows = sorted((row for row in records if row["game"] == shard["game"]), key=lambda row: row["ply"])
+        target.append_game(
+            shard["game"], [change(row) for row in rows], winner=shard["winner"], truncated=shard["truncated"],
+        )
+    (target.root / "generation.json").write_bytes((source.root / "generation.json").read_bytes())
+    return target
+
+
+def _as_search(row):
+    first, second = row["legal_mask"][:2]
+    provenance = dict(
+        row["provenance"], teacher_type="search_visits", agent_spec="search:other", agent_digest="f" * 64,
+    )
+    return dict(row, visit_counts={first: 3, second: 1}, teacher_action_id=None, provenance=provenance)
+
+
+def _report(shards, tmp_path):
+    summary = run_policy_baseline(shards, output_dir=tmp_path, seeds=(0,), hidden_sizes=(8,), epochs=1)
+    return summary, render_report(summary)
+
+
+def test_the_report_describes_the_pilot_teacher_only_for_its_rows(dataset, tmp_path):
+    summary, report = _report(dataset, tmp_path)
+    assert "one-hot imitation of `ml:fair-greedy`" in report
+    assert summary["generation"] is not None
+    assert "20498–20499 were also used by a smoke run" in report
+    assert "from seed 20128 onward" in report
+
+
+def test_the_report_takes_search_targets_from_provenance(dataset, tmp_path):
+    summary, report = _report(_relabel(dataset, tmp_path / "search", _as_search), tmp_path)
+    assert [source["agent_spec"] for source in summary["splits"]["eval"]["provenance"]] == ["search:other"]
+    # The stale generation file describes other rows, so it is not used.
+    assert summary["generation"] is None
+    assert "agreement metrics against search visit counts" in report
+    assert "root visit counts normalized over the legal set" in report
+    assert "`search:other`" in report and "`ffffffffffff`" in report
+    for claim in ("fair-greedy", "fair greedy", "imitation", "one-hot", "MCTSBot"):
+        assert claim not in report, claim
+
+
+@pytest.mark.parametrize(
+    ("change", "differing_splits"),
+    [
+        (lambda row: _as_search(row) if row["ply"] % 2 else row, False),
+        (lambda row: _as_search(row) if row["game"]["board_suite"] == "policy-pilot" else row, True),
+    ],
+    ids=["within-splits", "between-splits"],
+)
+def test_the_report_lists_mixed_provenance(dataset, tmp_path, change, differing_splits):
+    summary, report = _report(_relabel(dataset, tmp_path / "mixed", change), tmp_path)
+    specs = {source["agent_spec"] for split in summary["splits"].values() for source in split["provenance"]}
+    assert specs == {"search:other", "ml:fair-greedy"}
+    for split in summary["splits"].values():
+        assert sum(source["samples"] for source in split["provenance"]) == split["samples"]
+    assert "mix of visit counts and imitated actions" in report
+    assert "more than one source" in report
+    assert "`search:other`" in report and "`ml:fair-greedy`" in report
+    assert "one-hot imitation of" not in report
+    if differing_splits:
+        assert "don't have the same sources" in report
+
+
 def test_command_writes_summary_report_and_loadable_checkpoints(dataset, tmp_path):
     summary_path, report_path = tmp_path / "t44.summary.json", tmp_path / "t44.md"
     main([

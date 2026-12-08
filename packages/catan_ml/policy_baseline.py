@@ -30,9 +30,11 @@ from .policy_checkpoint import ACTION_ENCODING_VERSION, ACTION_FEATURE_VERSION, 
 from .policy_games import (
     FIRST_UNUSED_HELDOUT_SEED,
     GENERATION_FILE,
+    PILOT_LAST_HELDOUT_SEED,
     POLICY_SUITE_SPLITS,
-    TEACHER_NAME,
+    SMOKE_HELDOUT_SEEDS,
     TEACHER_VERSION,
+    FairGreedyTeacher,
     generate_policy_games,
 )
 from .policy_metrics import (
@@ -45,16 +47,16 @@ from .policy_metrics import (
     uniform_rows,
 )
 from .policy_model import fit_policy, load_policy_model, save_policy_model
-from .policy_report import render_report
+from .policy_report import SUMMARY_VERSION, render_report
 from .policy_samples import PolicySample, flat_feature_schema, policy_sample
 from .schema import TRAINING_DATA_VERSION
 from .symmetry import augment_records
 
-SUMMARY_VERSION = 1
 MODEL_KINDS = ("scorer", "flat")
 _SPLITS = ("train", "val", "eval")
 _BOOTSTRAP_SAMPLES = 1000
 _ROWS = {"scorer": scorer_rows, "flat": flat_rows}
+_SOURCE_FIELDS = ("teacher_type", "teacher_observation", "agent_spec", "agent_digest")
 # (learning rate, weight decay) refits of the flat model, scored on validation only.
 _FLAT_SENSITIVITY = (
     (0.003, 0.01), (0.003, 0.1), (0.003, 1.0), (0.001, 1e-4), (0.001, 0.1), (0.0003, 0.01), (0.0003, 0.1),
@@ -69,7 +71,8 @@ def read_policy_splits(
     Refuses rejected rows, privileged or missing policy teachers, training or
     validation games on arena seeds, evaluation games outside the unused
     held-out seeds, and any seed shared between splits. ``symmetry`` expands the
-    training split only to its 12 board views.
+    training split only to its 12 board views. Each split's ``provenance`` counts
+    its samples by the source of their targets.
     """
     encoded: dict[str, list[PolicySample]] = {}
     stats: dict[str, dict] = {}
@@ -94,7 +97,11 @@ def read_policy_splits(
             if split == "eval" and (seed not in SUITES["heldout"] or seed < FIRST_UNUSED_HELDOUT_SEED):
                 raise ValueError(f"eval game runner_seed {seed} is not an unused arena heldout seed")
         augmented = augment_records(records, symmetry=symmetry and split == "train")
-        samples = [sample for record in augmented if (sample := policy_sample(record)) is not None]
+        samples, sources = [], Counter()
+        for record in augmented:
+            if (sample := policy_sample(record)) is not None:
+                samples.append(sample)
+                sources[tuple(record["provenance"][field] for field in _SOURCE_FIELDS)] += 1
         if not samples:
             raise ValueError(f"the {split} split has no policy targets")
         encoded[split] = samples
@@ -105,6 +112,10 @@ def read_policy_splits(
             "last_seed": max(record["game"]["seeds"]["runner_seed"] for record in records),
             "rows": len(records),
             "samples": len(samples),
+            "provenance": [
+                {**dict(zip(_SOURCE_FIELDS, source, strict=True)), "samples": count}
+                for source, count in sorted(sources.items(), key=lambda item: tuple(map(str, item[0])))
+            ],
             "teacher_types": dict(sorted(Counter(r["provenance"]["teacher_type"] for r in records).items())),
             "teacher_observation": dict(sorted(
                 Counter(r["provenance"]["teacher_observation"] for r in records).items()
@@ -117,6 +128,20 @@ def read_policy_splits(
             "targets_sharing_a_label": sum(_shares_label(sample) for sample in samples),
         }
     return encoded, stats
+
+
+def _matching_generation(path: Path, splits: dict, teacher: dict) -> dict | None:
+    """The generator's summary, unless the rows read are not the ones it wrote."""
+    if not path.exists():
+        return None
+    generation = json.loads(path.read_text(encoding="utf-8"))
+    for split, stats in splits.items():
+        if stats["rows"] != generation["splits"][split]["recorded"] or any(
+            (source["agent_spec"], source["agent_digest"]) != (teacher["agent_spec"], teacher["agent_digest"])
+            for source in stats["provenance"]
+        ):
+            return None
+    return generation
 
 
 def _shares_label(sample: PolicySample) -> bool:
@@ -230,8 +255,12 @@ def run_policy_baseline(
         for name, reference in (("scorer", "flat"), ("scorer", "type_prior"), ("flat", "type_prior"))
     }
     unshared = _unshared_label_metrics(rows, samples["eval"], seed=seeds[0])
-    generation_path = dataset.root / GENERATION_FILE
-    generation = json.loads(generation_path.read_text(encoding="utf-8")) if generation_path.exists() else None
+    identity = FairGreedyTeacher().describe()
+    # What the report may describe as the pilot teacher, if the rows match it.
+    teacher = {
+        "agent_spec": identity["spec"], "agent_digest": identity["model_digest"], "version": TEACHER_VERSION,
+    }
+    generation = _matching_generation(dataset.root / GENERATION_FILE, splits, teacher)
     return {
         "version": SUMMARY_VERSION,
         "task": "T4.4",
@@ -244,9 +273,9 @@ def run_policy_baseline(
             "action_encoding": ACTION_ENCODING_VERSION,
             "flat_features": FLAT_FEATURE_VERSION,
             "action_labels": ACTION_LABEL_VERSION,
-            "teacher": TEACHER_VERSION,
         },
-        "teacher": TEACHER_NAME,
+        "pilot_teacher": teacher,
+        "used_heldout_seeds": {"pilot_last": PILOT_LAST_HELDOUT_SEED, "smoke_run": list(SMOKE_HELDOUT_SEEDS)},
         "inputs": {
             "context": len(CONTEXT_NAMES), "component": len(COMPONENT_NAMES),
             "flat": len(flat_feature_schema()["names"]), "labels": len(POLICY_NAMES),

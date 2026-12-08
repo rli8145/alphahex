@@ -33,6 +33,10 @@ TRAIN_SUITE, VALIDATION_SUITE = "policy-pilot", "policy-val"
 POLICY_SUITE_SPLITS: dict[str, Split] = {TRAIN_SUITE: "train", VALIDATION_SUITE: "val"}
 # Arena held-out seeds below this one were scored by earlier ML experiments.
 FIRST_UNUSED_HELDOUT_SEED = 20_064
+# The T4.4 pilot scored the default evaluation seeds up to this one, and a smoke
+# run of this pipeline also scored the two later seeds. T4.6 should use others.
+PILOT_LAST_HELDOUT_SEED = 20_127
+SMOKE_HELDOUT_SEEDS = (20_498, 20_499)
 GENERATION_FILE = "generation.json"
 
 

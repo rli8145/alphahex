@@ -1,9 +1,17 @@
 import json
 from pathlib import Path
 
-from catan_ml.policy_report import render_report
+import pytest
+
+from catan_ml.policy_report import SUMMARY_VERSION, render_report
 
 _DOCS = Path(__file__).resolve().parents[2] / "docs" / "ml"
+
+
+def test_summaries_of_another_version_are_rejected():
+    for version in (SUMMARY_VERSION - 1, None):
+        with pytest.raises(ValueError, match="unsupported T4.4 summary version"):
+            render_report({"version": version})
 
 
 def test_committed_report_is_generated_from_the_committed_summary():
