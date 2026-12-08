@@ -10,6 +10,7 @@ import torch
 from torch import Tensor, nn
 
 from catan_engine.observation import OBSERVATION_VERSION
+from catan_engine.resources import ALL_RESOURCES
 from catan_engine.state import RULES_VERSION
 
 from .dataset import TrainingDataset, split_game
@@ -17,10 +18,21 @@ from .observation_features import FEATURE_NAMES, FEATURE_SCHEMA_VERSION
 from .observation_value import ValueSamples, fit_value_network, save_observation_value, value_samples
 from .schema import TRAINING_DATA_VERSION
 from .value_games import VALUE_SUITE_SPLITS, generate_value_games
-from .value_metrics import calibration_metrics
+from .value_metrics import calibration_metrics, paired_loss_differences, prediction_losses
 
-SUMMARY_VERSION = 1
-_VISIBLE_VP = (FEATURE_NAMES.index("visible_vp_delta"),)
+SUMMARY_VERSION = 2
+_BOOTSTRAP_SAMPLES = 1000
+_VISIBLE_VP = ("visible_vp_delta",)
+_VP_PRODUCTION = _VISIBLE_VP + tuple(
+    f"{side}_production_{resource.name.lower()}"
+    for side in ("own", "opponent")
+    for resource in ALL_RESOURCES
+)
+_LOGISTIC_FEATURES = {
+    "visible_vp_logistic": _VISIBLE_VP,
+    "vp_production_logistic": _VP_PRODUCTION,
+    "full_linear": FEATURE_NAMES,
+}
 _LOGISTIC_L2 = 1e-4
 
 
@@ -99,20 +111,46 @@ def run_value_baseline(
     margin_weight: float = 0.0,
     final_margins: Mapping[str, int] | None = None,
 ) -> dict:
+    """Fit on train and score the four fixed models on the same held-out positions."""
     train, evaluation, splits = read_value_splits(dataset, final_margins=final_margins if margin_weight else None)
     if train.outcomes.unique().numel() != 2 or not len(evaluation.outcomes):
         raise ValueError("the comparison needs both training outcomes and real heldout outcomes")
     model = fit_value_network(train, seed=seed, margin_weight=margin_weight)
     with torch.inference_mode():
+        train_predictions = {"observation_mlp": model(train.features).double().sigmoid().tolist()}
         predictions = {"observation_mlp": model(evaluation.features).double().sigmoid().tolist()}
-    for name, columns in (("visible_vp_logistic", _VISIBLE_VP), ("production_logistic", slice(None))):
-        coefficients, intercept = _fit_logistic(train.features[:, columns], train.outcomes)
+    for name, feature_names in _LOGISTIC_FEATURES.items():
+        columns = tuple(FEATURE_NAMES.index(feature) for feature in feature_names)
+        train_features = train.features[:, columns].double()
+        coefficients, intercept = _fit_logistic(train_features, train.outcomes)
+        train_predictions[name] = (train_features @ coefficients + intercept).sigmoid().tolist()
         predictions[name] = (evaluation.features[:, columns].double() @ coefficients + intercept).sigmoid().tolist()
 
+    train_outcomes = train.outcomes.tolist()
     outcomes = evaluation.outcomes.tolist()
+    train_metrics = {
+        name: prediction_losses(probabilities, train_outcomes) for name, probabilities in train_predictions.items()
+    }
     metrics = {
-        name: calibration_metrics(probabilities, outcomes, evaluation.game_ids, bootstrap_seed=seed)
+        name: calibration_metrics(
+            probabilities, outcomes, evaluation.game_ids, bootstrap_seed=seed, bootstrap_samples=_BOOTSTRAP_SAMPLES,
+        )
         for name, probabilities in predictions.items()
+    }
+    paired_differences = {
+        reference: {
+            name: paired_loss_differences(
+                probabilities, predictions[reference], outcomes, evaluation.game_ids,
+                bootstrap_seed=seed, bootstrap_samples=_BOOTSTRAP_SAMPLES,
+            )
+            for name, probabilities in predictions.items() if name != reference
+        }
+        for reference in ("vp_production_logistic", "visible_vp_logistic")
+    }
+    minimums, maximums = train.features.amin(dim=0), train.features.amax(dim=0)
+    constant_train_features = {
+        name: low for name, low, high in zip(FEATURE_NAMES, minimums.tolist(), maximums.tolist(), strict=True)
+        if low == high
     }
     training = {"task": "T4.3", "seed": seed, "margin_weight": margin_weight, "train_split": splits["train"]}
     save_observation_value(checkpoint, model, training=training)
@@ -124,9 +162,13 @@ def run_value_baseline(
         "training_data_version": TRAINING_DATA_VERSION,
         "seed": seed,
         "margin_weight": margin_weight,
-        "bootstrap_samples": 1000,
+        "bootstrap_samples": _BOOTSTRAP_SAMPLES,
         "splits": splits,
+        "logistic_features": _LOGISTIC_FEATURES,
+        "constant_train_features": constant_train_features,
+        "train_metrics": train_metrics,
         "metrics": metrics,
+        "paired_differences": paired_differences,
     }
 
 

@@ -14,27 +14,29 @@ VALUE_SUITE_SPLITS: dict[str, Split] = {PILOT_SUITE: "train"}
 def generate_value_games(
     dataset: TrainingDataset,
     *,
-    train_games: int = 80,
-    eval_games: int = 24,
-    start_seed: int = 10_000,
+    train_games: int = 128,
+    eval_games: int = 64,
+    start_seed: int = 30_000,
     agent: str = "greedy",
     max_turns: int = 200,
     stride: int = 4,
 ) -> dict[str, int]:
     """Write pilot games and return completed final VP margins from seat 0.
 
-    Training seeds are consecutive from start_seed. Evaluation uses the first
-    eval_games seeds of the arena heldout suite. Each game records one position
-    per stride decisions, starting at runner_seed % stride. The margin labels
-    are returned for optional in-process training and never added to T4.1 rows.
+    Training seeds are consecutive from start_seed and outside both arena
+    suites. Evaluation uses the first eval_games seeds of the heldout suite.
+    Each game records one position per stride decisions, starting at
+    runner_seed % stride. Margin labels are returned for optional in-process
+    training and never added to T4.1 rows.
     """
     if train_games < 1 or not 1 <= eval_games <= len(SUITES["heldout"]):
         raise ValueError("generation needs positive train/eval counts within the heldout suite size")
     if start_seed < 0 or max_turns < 1 or stride < 1:
         raise ValueError("generation needs a nonnegative seed and positive turn cap and stride")
     train_seeds = range(start_seed, start_seed + train_games)
-    if set(SUITES["heldout"]).intersection(train_seeds):
-        raise ValueError("pilot training seeds overlap the heldout seed suite")
+    for suite in ("dev", "heldout"):
+        if set(SUITES[suite]).intersection(train_seeds):
+            raise ValueError(f"pilot training seeds overlap the arena {suite} seed suite")
 
     margins = {}
     for suite, seeds in ((PILOT_SUITE, train_seeds), ("heldout", SUITES["heldout"][:eval_games])):

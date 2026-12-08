@@ -7,10 +7,11 @@ from catan_engine.state import GameConfig
 from catan_eval.runner import play_game
 from catan_ml.checkpoint import CHECKPOINT_FORMAT_VERSION, CheckpointError
 from catan_ml.dataset import TrainingDataset
+from catan_ml.observation_features import FEATURE_NAMES
 from catan_ml.observation_value import fit_value_network, load_observation_value, save_observation_value, value_samples
 from catan_ml.recording import TrainingRecorder
 from catan_ml.value_baseline import read_value_splits, run_value_baseline
-from catan_ml.value_games import PILOT_SUITE
+from catan_ml.value_games import PILOT_SUITE, generate_value_games
 
 
 def _record_game(dataset, seed, suite, *, max_actions=None):
@@ -75,14 +76,31 @@ def test_training_is_deterministic_and_observation_checkpoint_round_trips(games,
         load_value_checkpoint(path)
 
 
-def test_compares_all_three_models_on_the_same_holdout(games, tmp_path):
+def test_compares_all_four_models_on_the_same_holdout(games, tmp_path):
     dataset, _, _, evaluation, _ = games
     summary = run_value_baseline(dataset, checkpoint=tmp_path / "value.json")
-    assert set(summary["metrics"]) == {"observation_mlp", "visible_vp_logistic", "production_logistic"}
+    names = {"observation_mlp", "visible_vp_logistic", "vp_production_logistic", "full_linear"}
+    assert set(summary["metrics"]) == set(summary["train_metrics"]) == names
+    columns = summary["logistic_features"]
+    assert columns["visible_vp_logistic"] == ("visible_vp_delta",)
+    assert set(columns["vp_production_logistic"]) == {
+        "visible_vp_delta", *(name for name in FEATURE_NAMES if "_production_" in name),
+    }
+    assert len(columns["vp_production_logistic"]) == 11
+    assert columns["full_linear"] == FEATURE_NAMES
+    assert summary["constant_train_features"]["is_chooser"] == 1.0
     for model in summary["metrics"].values():
         assert model["games"] == 1
         assert model["positions"] == len(evaluation)
         assert sum(entry["count"] for entry in model["bins"]) == len(evaluation)
+    for reference in ("visible_vp_logistic", "vp_production_logistic"):
+        comparisons = summary["paired_differences"][reference]
+        assert set(comparisons) == names - {reference}
+        for model, result in comparisons.items():
+            for loss in ("brier", "log_loss"):
+                delta = summary["metrics"][model][loss] - summary["metrics"][reference][loss]
+                assert result[loss]["difference"] == pytest.approx(delta)
+                assert result[loss]["ci95"] == pytest.approx([delta, delta])
 
 
 def test_repeated_runner_seeds_cannot_cross_splits(games):
@@ -90,3 +108,9 @@ def test_repeated_runner_seeds_cannot_cross_splits(games):
     _record_game(dataset, 14, "heldout")
     with pytest.raises(ValueError, match="runner_seed 14 appears in both train and eval"):
         read_value_splits(dataset)
+
+
+@pytest.mark.parametrize(("start_seed", "suite"), [(9_999, "dev"), (19_999, "heldout")])
+def test_generated_training_seeds_stay_outside_arena_suites(tmp_path, start_seed, suite):
+    with pytest.raises(ValueError, match=f"overlap the arena {suite} seed suite"):
+        generate_value_games(TrainingDataset(tmp_path), start_seed=start_seed, train_games=2, eval_games=1)
