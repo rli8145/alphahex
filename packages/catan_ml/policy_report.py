@@ -120,11 +120,13 @@ def _target_text(summary: dict) -> dict[str, str]:
             "subject": "a fair greedy teacher",
             "nature": "These are imitation metrics.",
             "data": f"""Targets are one-hot imitation of `{teacher['agent_spec']}` version {teacher['version']}: the
-registry's greedy heuristic run on one world sampled from the chooser's
-observation with `determinize`, in both seats. Its choice depends only on the
-observation and its own RNG, so rows are recorded as `fair`. Search visit
-targets aren't available yet: `MCTSBot` reads the true state, which the recorder
-treats as privileged, and reports visits per coarse label.
+registry's greedy heuristic in both seats, given only the chooser's observation.
+It samples one hidden world from that observation per decision with its own RNG,
+separate from the environment's chance, and scores the legal actions there. Its
+choice depends only on the observation and that RNG, so rows are recorded as
+`fair`. Search visit targets aren't available yet: the registered search agents
+report visits per coarse label and don't declare how they observed the game, so
+the recorder treats their rows as privileged.
 
 {provenance}""",
             "limits": """- Agreement is with one heuristic that is itself weak and partly random: it
@@ -168,6 +170,13 @@ def render_report(summary: dict, *, summary_name: str = "T4.4-action-scorer.summ
     used = summary["used_heldout_seeds"]
     smoke = used["smoke_run"]
     next_seed = max(summary["splits"]["eval"]["last_seed"], used["pilot_last"]) + 1
+    reused = ""
+    if _is_pilot(summary) and summary["splits"]["eval"]["first_seed"] <= used["pilot_last"]:
+        reused = "\n".join((
+            "",
+            "- This run's held-out seeds had already been scored by earlier runs of this task",
+            "  with teacher version 1. No model setting was changed in response to those results.",
+        ))
     metrics, splits, models = summary["metrics"], summary["splits"], summary["models"]
     held = metrics["eval"]
     inputs, settings, versions = summary["inputs"], summary["settings"], summary["versions"]
@@ -426,7 +435,7 @@ it doesn't bound what a better-regularized flat model could reach.
 - **Action-type prior.** Each legal type is weighted by the share of training
   target weight it got when legal, and its actions share that weight. Rates: {prior}.
 - **Uniform.** One over the legal-set size. The MCTS bot's heuristic priors
-  need the simulator state and are uniform outside setup and robber moves, so
+  need a simulator state and are uniform outside setup and robber moves, so
   they aren't used as a baseline.
 
 Both networks have two ReLU layers and use AdamW (learning rate
@@ -471,7 +480,7 @@ observation {versions['observation']}, training data {versions['training_data']}
 {targets['limits']}
 - Held-out seeds {splits['eval']['first_seed']}–{splits['eval']['last_seed']} are scored by this run. Held-out seeds
   {smoke[0]}–{smoke[-1]} were also used by a smoke run of this pipeline. T4.6 should
-  evaluate from seed {next_seed} onward and skip those {len(smoke)}.
+  evaluate from seed {next_seed} onward and skip those {len(smoke)}.{reused}
 - Symmetry augmentation wasn't tried. The flat model learns each board position
   separately, so it may gain more from augmentation or far more games than the
   scorer would. That explanation of the gap is untested.
