@@ -112,7 +112,7 @@ def _check_seeds(train: range, validation: range, evaluation: range) -> None:
 def generate_policy_games(
     dataset: TrainingDataset,
     *,
-    train_games: int = 400,
+    train_games: int = 480,
     validation_games: int = 48,
     eval_games: int = 64,
     train_start: int = 40_000,

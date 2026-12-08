@@ -1,0 +1,92 @@
+import json
+import math
+
+import pytest
+
+torch = pytest.importorskip("torch")
+
+import numpy as np
+
+from catan_engine.state import GameConfig
+from catan_eval.runner import play_game
+from catan_ml.dataset import TrainingDataset
+from catan_ml.policy_baseline import main, read_policy_splits
+from catan_ml.policy_games import FairGreedyTeacher, generate_policy_games
+from catan_ml.policy_metrics import fit_type_prior, listed_row, type_prior_rows, uniform_rows
+from catan_ml.policy_model import load_policy_model
+from catan_ml.policy_report import render_report
+from catan_ml.recording import TrainingRecorder
+
+
+@pytest.fixture(scope="module")
+def dataset(tmp_path_factory):
+    shards = TrainingDataset(tmp_path_factory.mktemp("policy") / "shards")
+    generate_policy_games(
+        shards, train_games=2, validation_games=1, eval_games=2, max_turns=16, train_stride=3, eval_stride=3,
+    )
+    return shards
+
+
+def test_row_metrics_match_a_hand_computed_example():
+    log_p = np.log([0.4, 0.4, 0.2])
+    target = np.array([0.75, 0.0, 0.25])
+    # Two actions tie for the model's top and one of them is the target's.
+    # The first two share a label.
+    top1, cross_entropy, label_top1, label_ce = listed_row(log_p, target, np.array([7, 7, 9]))
+    assert top1 == 0.5
+    assert cross_entropy == pytest.approx(-(0.75 * math.log(0.4) + 0.25 * math.log(0.2)))
+    assert label_top1 == 1.0
+    assert label_ce == pytest.approx(-(0.75 * math.log(0.8) + 0.25 * math.log(0.2)))
+
+
+def test_baselines_on_recorded_rows(dataset):
+    samples, stats = read_policy_splits(dataset)
+    rows = uniform_rows(samples["eval"])
+    for row, sample in zip(rows, samples["eval"], strict=True):
+        assert row[0] == pytest.approx(1 / sample.size)
+        assert row[1] == pytest.approx(math.log(sample.size))
+    prior = fit_type_prior(samples["train"])
+    assert all(0 < rate < 1 for rate in prior.values())
+    assert np.isfinite(type_prior_rows(prior, samples["eval"])).all()
+    assert stats["eval"]["first_seed"] == 20_064
+    assert stats["train"]["teacher_observation"] == {"fair": stats["train"]["rows"]}
+
+
+def test_symmetry_expands_only_the_training_split(dataset):
+    plain, _ = read_policy_splits(dataset)
+    augmented, _ = read_policy_splits(dataset, symmetry=True)
+    assert len(augmented["train"]) == 12 * len(plain["train"])
+    assert len(augmented["val"]) == len(plain["val"])
+    assert len(augmented["eval"]) == len(plain["eval"])
+
+
+def test_training_games_on_arena_seeds_are_refused(tmp_path):
+    shards = TrainingDataset(tmp_path)
+    recorder = TrainingRecorder(game_id="stale", seed=10_000, board_suite="policy-pilot")
+    teacher = (FairGreedyTeacher(), FairGreedyTeacher())
+    result = play_game(
+        teacher, seed=10_000, config=GameConfig(target_vp=3), max_actions=12, on_action=recorder.on_action,
+    )
+    shards.append_game(recorder.game, recorder.finish(result), winner=result.winner, truncated=result.truncated)
+    with pytest.raises(ValueError, match="arena seed suite"):
+        read_policy_splits(shards)
+
+
+def test_command_writes_summary_report_and_loadable_checkpoints(dataset, tmp_path):
+    summary_path, report_path = tmp_path / "t44.summary.json", tmp_path / "t44.md"
+    main([
+        "--dataset", str(dataset.root), "--output-dir", str(tmp_path), "--summary", str(summary_path),
+        "--report", str(report_path), "--seeds", "0", "1", "--hidden-sizes", "8", "--epochs", "1",
+    ])
+    summary = json.loads(summary_path.read_text(encoding="utf-8"))
+    for split in ("train", "val", "eval"):
+        assert set(summary["metrics"][split]) == {"scorer", "flat", "uniform", "type_prior"}
+    assert summary["metrics"]["eval"]["scorer"]["games"] == 2
+    assert [run["seed"] for run in summary["seed_runs"]["flat"]] == [0, 1]
+    for kind in ("scorer", "flat"):
+        _, metadata = load_policy_model(tmp_path / f"t44-policy-{kind}.json", kind)
+        assert metadata["weights_digest"] == summary["models"][kind]["weights_digest"]
+        assert metadata["training"]["serving_ready"] is False
+    report = report_path.read_text(encoding="utf-8")
+    assert report == render_report(summary, summary_name=summary_path.name)
+    assert "Legal-action scorer" in report and "--epochs 1" in report
