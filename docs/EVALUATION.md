@@ -128,7 +128,9 @@ report shows the inclusive range.
 | `heldout` | 20000–20499 | 20000–20038 |
 
 For a fresh held-out benchmark relative to the pilot, start at 20039 or later.
-The pilot ranges remain selectable for reproduction. [T1.8 pilot report](baselines/pilot-post-bank.md)
+The pilot ranges remain selectable for reproduction. The pilot's `greedy` and `heuristic`
+results came from agent registry v1 and do not reproduce at registry v2 (T2.5b), which
+changed both agents to decide from seat observations. [T1.8 pilot report](baselines/pilot-post-bank.md)
 
 ### T2.5b observation-based agents
 
