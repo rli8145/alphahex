@@ -259,9 +259,12 @@ def test_pair_with_different_runner_seeds_stays_together(tmp_path, capped_game):
         append_capped(dataset, entry, [{**records[0], "game": entry}])
 
     assignment = "val"  # The group uses the lower runner seed, 0.
+    # Membership, not order: two quick writes can share a timestamp on Windows, and the
+    # read order then falls back to game ID.
+    by_id = lambda rows: sorted(rows, key=lambda row: row["game_id"])  # noqa: E731
     for split in ("train", "val", "eval"):
-        expected = games if split == assignment else []
-        assert [row["game"] for row in dataset.read(split=split).records] == expected
+        expected = by_id(games) if split == assignment else []
+        assert by_id([row["game"] for row in dataset.read(split=split).records]) == expected
 
 
 @pytest.mark.parametrize("pair_ids", [("arena-a", "arena-b"), ("arena-a", None)])
