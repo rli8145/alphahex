@@ -11,17 +11,7 @@ from time import perf_counter
 from typing import Literal
 
 from catan_engine.actions import Action, IllegalActionError, Phase
-from catan_engine.chance import (
-    ChanceKind,
-    DrawOutcome,
-    RollOutcome,
-    SeededChance,
-    StealOutcome,
-    derive_seed,
-    draw_distribution,
-    roll_distribution,
-    steal_distribution,
-)
+from catan_engine.chance import SeededChance, derive_seed
 from catan_engine.observation import OBSERVATION_VERSION, create_observation
 from catan_engine.replay import FailureKind, Replay, ReplayFailure, ReplayRecorder, StopReason, _normalized_json
 from catan_engine.rules import apply_action, get_legal_actions, pending_chance
@@ -86,12 +76,13 @@ ActionObserver = Callable[[GameState, Action, dict | None], None]
 
 
 def _is_verified_proven_win(bot, state: GameState, action: Action, seat: int) -> bool:
-    """Whether the agent claims a proven win (DecisionTelemetry.proven_win) *and* the
-    action wins for ``seat`` whatever chance does.
+    """Whether a late action may be kept: the agent claims a proven win
+    (DecisionTelemetry.proven_win) and the action involves no chance at all and wins for
+    ``seat`` on the true state.
 
-    Every possible chance outcome is checked on the true state, so the verdict never
-    depends on the hidden draw, steal or roll: a purchase that wins only on a lucky draw
-    is not a proven win, while a winning knight's incidental steal doesn't matter.
+    Chance-free is the fair rule: the verdict then can't depend on hidden information
+    (the deck order or composition, or the other player's hidden cards). Dev-card
+    purchases and knights that steal are never kept late.
     """
     read_info = getattr(bot, "last_decision_info", None)
     if read_info is None:
@@ -103,22 +94,9 @@ def _is_verified_proven_win(bot, state: GameState, action: Action, seat: int) ->
     if not (isinstance(info, dict) and info.get("proven_win") is True):
         return False
     try:
-        return all(apply_action(state, action, outcome=outcome).winner == seat for outcome in _chance_outcomes(state, action))
+        return pending_chance(state, action) is None and apply_action(state, action).winner == seat
     except Exception:
         return False
-
-
-def _chance_outcomes(state: GameState, action: Action) -> list:
-    """Every possible chance outcome of ``action`` ([None] when it involves no chance)."""
-    pending = pending_chance(state, action)
-    if pending is None:
-        return [None]
-    kind, _ordinal, context = pending
-    if kind == ChanceKind.ROLL:
-        return [RollOutcome(total) for total in roll_distribution(context)]
-    if kind == ChanceKind.STEAL:
-        return [StealOutcome(resource) for resource in steal_distribution(context)] or [StealOutcome(None)]
-    return [DrawOutcome(card) for card in draw_distribution(context)]
 
 
 def play_game(

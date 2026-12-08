@@ -110,24 +110,41 @@ def test_lucky_purchase_is_never_a_proven_win():
     assert not runner._is_verified_proven_win(_Claims(), state, buy, 0)
 
 
-def test_purchase_counts_only_when_every_draw_wins():
+def test_late_purchase_never_depends_on_hidden_cards():
+    # Review repro: one card left and identical seat-0 observations; swapping the VP and the
+    # Knight between the deck and seat 1's hand used to flip accept-and-win vs fallback.
+    from catan_engine.observation import create_observation
+
+    verdicts, observations = [], []
+    for deck_card, hand_card in ((DevCard.VICTORY_POINT, DevCard.KNIGHT), (DevCard.KNIGHT, DevCard.VICTORY_POINT)):
+        state = _vp_purchase_state()
+        state.dev_card_deck = [deck_card]
+        state.players[1].dev_cards[hand_card] += 1
+        buy = next(a for a in get_legal_actions(state) if a.action_type == ActionType.BUY_DEV_CARD)
+        observations.append(create_observation(state, 0))
+        verdicts.append(runner._is_verified_proven_win(_Claims(), state, buy, 0))
+    assert observations[0] == observations[1]
+    assert verdicts == [False, False]
+
+
+def test_chance_actions_are_never_kept_late_even_when_every_outcome_wins():
     state = _vp_purchase_state()
-    state.dev_card_deck = [DevCard.VICTORY_POINT] * 3  # every possible draw is a VP card
+    state.dev_card_deck = [DevCard.VICTORY_POINT] * 3  # every possible draw would win
     buy = next(a for a in get_legal_actions(state) if a.action_type == ActionType.BUY_DEV_CARD)
-    assert runner._is_verified_proven_win(_Claims(), state, buy, 0)
-
-
-def test_winning_knight_with_an_incidental_steal_counts_on_every_draw():
-    # 1 settlement + 1 hidden VP + Largest Army (third knight) = 4 of 4, whatever is stolen.
+    assert not runner._is_verified_proven_win(_Claims(), state, buy, 0)
+    # A winning knight with a steal also involves chance, so it is not kept late either.
     state = _main_state(target_vp=4)
     _take(state, 0, DevCard.VICTORY_POINT)
     _take(state, 0, DevCard.KNIGHT, 3)
-    state.players[0].dev_cards[DevCard.KNIGHT] -= 2  # two were played already
+    state.players[0].dev_cards[DevCard.KNIGHT] -= 2
     state.players[0].played_knights = 2
     state.players[1].resources.update({Resource.ORE: 2, Resource.GRAIN: 1, Resource.WOOL: 1})
-    knights = [a for a in get_legal_actions(state) if a.action_type == ActionType.PLAY_KNIGHT and a.payload.get("target_player") == 1]
-    assert knights, "fixture needs a knight that steals"
-    assert runner._is_verified_proven_win(_Claims(), state, knights[0], 0)
+    knights = [a for a in get_legal_actions(state) if a.action_type == ActionType.PLAY_KNIGHT]
+    stealing = [a for a in knights if a.payload.get("target_player") == 1]
+    quiet = [a for a in knights if a.payload.get("target_player") is None]
+    assert stealing and quiet
+    assert not runner._is_verified_proven_win(_Claims(), state, stealing[0], 0)
+    assert runner._is_verified_proven_win(_Claims(), state, quiet[0], 0)  # chance-free win
 
 
 def test_no_late_win_without_asking_the_agent():
