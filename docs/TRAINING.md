@@ -65,6 +65,32 @@ real final VP margins from the same `--generate` run when enabled. The margin
 head is used during training only. See the [T4.3 report](ml/T4.3-value-baseline.md)
 for the data, feature definitions and reliability bins.
 
+## Observation-only policy experiment
+
+T4.4 fits a scorer over the legal actions and a flat spatial network over the
+522 policy labels, and compares their agreement with a teacher on held-out
+games. The command below generates the fixed-seed pilot (into an empty
+directory), saves two offline checkpoints and writes the summary and report.
+
+```bash
+python -m catan_ml.policy_baseline --generate --workers 4 --dataset data/training/t44-policy-pilot --output-dir data/training/t44-policy --summary data/training/t44.summary.json --report data/training/t44.md
+```
+
+With existing T4.1 shards, omit `--generate`. Rows need fair `search_visits` or
+`heuristic_imitation` targets, and the splits must use the suites in
+`catan_ml/policy_games.py`. `--symmetry` expands the training split with the 12
+board symmetries (off by default, about 12 times the memory and time). The
+pilot imitates a greedy teacher on a determinized observation, since no agent
+records fair search visits yet. See the [T4.4 report](ml/T4.4-action-scorer.md).
+
+Policy checkpoints are format 2 with `kind: "offline_policy_network"` and
+observation features. Load them with `catan_ml.policy_model.load_policy_model`.
+The live MCTS loader rejects them, and no bot uses them. Bump
+`ACTION_FEATURE_VERSION`, `ACTION_ENCODING_VERSION` or `FLAT_FEATURE_VERSION` in
+`catan_ml/policy_checkpoint.py` when an input or the way an action splits into
+components changes meaning. `tests/ml/test_action_features.py` fails until you
+do; re-record with `python tests/ml/policy_encoding_golden.py`.
+
 ## Profiles
 
 | Setting | `quick` | `offline` |

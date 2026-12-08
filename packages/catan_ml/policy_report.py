@@ -333,9 +333,9 @@ it doesn't bound what a better-regularized flat model could reach.
   {models['flat']['parameters']:,} parameters.
 - **Action-type prior.** Each legal type is weighted by how often the teacher
   chose it when legal in training, and its actions share that weight. Rates: {prior}.
-- **Uniform.** One over the legal-set size. The engine's heuristic priors need
-  the simulator state and are zero outside setup and robber moves, so they
-  aren't used as a baseline.
+- **Uniform.** One over the legal-set size. The MCTS bot's heuristic priors
+  need the simulator state and are uniform outside setup and robber moves, so
+  they aren't used as a baseline.
 
 Both networks have two ReLU layers and use AdamW (learning rate
 {settings['learning_rate']}, weight decay {settings['weight_decay']}, batch
