@@ -19,7 +19,7 @@ from catan_engine.resources import (
 )
 
 if TYPE_CHECKING:
-    from catan_engine.scoring import _RoadLength, _VictoryPoints
+    from catan_engine.scoring import _RoadLength
 
 # Version of the rules and chance schedule used by a persisted state.
 #   1: pre-T0.4/T0.5/T0.9. Longest Road could pass through a blocker after a loop and was
@@ -276,16 +276,10 @@ class GameState:
     _road_lengths: tuple[_RoadLength | None, _RoadLength | None] = field(
         default=(None, None), init=False, compare=False, repr=False,
     )
-    _road_award: tuple[int, int, int | None] | None = field(default=None, init=False, compare=False, repr=False)
-    _army_award: tuple[int, int, int | None] | None = field(default=None, init=False, compare=False, repr=False)
-    _victory_points: tuple[_VictoryPoints | None, _VictoryPoints | None] = field(
-        default=(None, None), init=False, compare=False, repr=False,
-    )
 
     def __getstate__(self) -> dict:
-        # Keep transient scoring entries out of pickle as well as to_dict().
-        return {key: value for key, value in vars(self).items()
-                if key not in {"_road_lengths", "_road_award", "_army_award", "_victory_points"}}
+        # Keep the transient road-length cache out of pickle as well as to_dict().
+        return {key: value for key, value in vars(self).items() if key != "_road_lengths"}
 
     def clone(self) -> GameState:
         return self._clone(list(self.action_log))
@@ -349,22 +343,9 @@ class GameState:
             seven_roll_history=list(self.seven_roll_history),
             chance_counters=ChanceCounters(self.chance_counters.roll, self.chance_counters.steal, self.chance_counters.draw),
         )
-        # Entries contain immutable snapshots, so a branch can replace or
-        # invalidate its entries without affecting the source or sibling clones.
+        # Immutable entries: a branch replaces its own pair without touching the source.
         clone._road_lengths = self._road_lengths
-        clone._road_award = self._road_award
-        clone._army_award = self._army_award
-        clone._victory_points = self._victory_points
         return clone
-
-    def _invalidate_road_length(self, player_id: int) -> None:
-        first, second = self._road_lengths
-        self._road_lengths = (None, second) if player_id == 0 else (first, None)
-        self._road_award = None
-
-    def _invalidate_victory_points(self, player_id: int) -> None:
-        first, second = self._victory_points
-        self._victory_points = (None, second) if player_id == 0 else (first, None)
 
     def turn_owner(self) -> int:
         """The player whose turn it is, as distinct from the chooser (`current_player`).

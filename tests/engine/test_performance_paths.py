@@ -192,24 +192,80 @@ def test_scoring_memos_are_transient_and_guard_direct_mutations():
     state.players[0].roads.add(0)
     state.players[0].roads_remaining -= 1
     rules.update_awards(state)
-    assert total_vp(state, 0) == 0
     assert state._road_lengths[0] is not None
-    assert state._victory_points[0] is not None
 
     for restored in (GameState.from_dict(state.to_dict()), loads(dumps(state)), deepcopy(state)):
         assert restored == state
         assert restored._road_lengths == (None, None)
-        assert restored._victory_points == (None, None)
-        assert restored._road_award is restored._army_award is None
         assert calculate_longest_road(restored.board, restored, 0) == 1
 
     clone = state.clone_for_search()
     clone.players[0].roads.add(1)
-    clone.players[0].new_dev_cards[DevCard.VICTORY_POINT] += 1
     assert calculate_longest_road(clone.board, clone, 0) == _recompute_longest_road(clone.board, clone, 0)
-    assert total_vp(clone, 0) == 1
     assert calculate_longest_road(state.board, state, 0) == 1
-    assert total_vp(state, 0) == 0
+
+
+def _chain(board):
+    """A six-edge simple path whose middle node has a spare third edge."""
+    def touching(node_id):
+        return [(edge_id, edge.node_b if edge.node_a == node_id else edge.node_a)
+                for edge_id, edge in sorted(board.edges.items()) if node_id in (edge.node_a, edge.node_b)]
+
+    def paths(nodes, edges):
+        if len(edges) == 6:
+            yield edges, nodes
+            return
+        for edge_id, other in touching(nodes[-1]):
+            if other not in nodes:
+                yield from paths([*nodes, other], [*edges, edge_id])
+
+    for start in sorted(board.nodes):
+        for edges, nodes in paths([start], []):
+            spare = [edge_id for edge_id, _ in touching(nodes[3]) if edge_id not in edges]
+            if spare:
+                return edges, nodes[3], spare[0]
+
+
+def test_opponent_settlement_breaks_a_cached_road_on_the_clone_only():
+    state = initialize_game(GameConfig(starting_player=0), seed=0)
+    state.phase = Phase.MAIN
+    state.setup_step = 8
+    edges, middle, spur = _chain(state.board)
+    state.players[0].roads.update(edges)
+    state.players[0].roads_remaining -= len(edges)
+    rules.update_awards(state)
+    assert calculate_longest_road(state.board, state, 0) == 6
+    assert state.longest_road_owner == 0
+    assert (visible_vp(state, 0), total_vp(state, 0)) == (2, 2)
+    warm = state._road_lengths[0]
+
+    # The opponent connects to the middle of the chain and settles on it.
+    clone = state.clone_for_search()
+    assert clone._road_lengths[0] is warm
+    clone.current_player = 1
+    clone.players[1].roads.add(spur)
+    clone.players[1].roads_remaining -= 1
+    clone.players[1].resources.update(rules.SETTLEMENT_COST)
+    build = next(action for action in rules.get_legal_actions(clone)
+                 if action.type == ActionType.BUILD_SETTLEMENT and action.payload["node_id"] == middle)
+    broken = rules.apply_legal_action(clone, build, record_history=False)
+
+    assert calculate_longest_road(broken.board, broken, 0) == 3
+    assert broken.longest_road_owner is None
+    assert (visible_vp(broken, 0), total_vp(broken, 0)) == (0, 0)
+    assert (visible_vp(broken, 1), total_vp(broken, 1)) == (1, 1)
+    for source in (state, clone):
+        assert source._road_lengths[0] is warm
+        assert calculate_longest_road(source.board, source, 0) == 6
+        assert source.longest_road_owner == 0
+        assert total_vp(source, 0) == 2
+
+    # An upgrade changes no blocked node, so the other player's entry is reused.
+    entry = broken._road_lengths[0]
+    broken.players[1].settlements.remove(middle)
+    broken.players[1].cities.add(middle)
+    assert calculate_longest_road(broken.board, broken, 0) == 3
+    assert broken._road_lengths[0] is entry
 
 
 def test_debug_fast_path_cross_checks_cached_lengths(monkeypatch):
