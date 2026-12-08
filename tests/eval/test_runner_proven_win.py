@@ -60,7 +60,6 @@ def test_late_action_without_proof_still_falls_back():
 # --- The claim is verified with the real chance source (review) ------------------------------
 
 from catan_engine.actions import ActionType, Phase  # noqa: E402
-from catan_engine.chance import SeededChance  # noqa: E402
 from catan_engine.dev_cards import DevCard  # noqa: E402
 from catan_engine.resources import Resource  # noqa: E402
 from catan_engine.rules import get_legal_actions  # noqa: E402
@@ -92,24 +91,30 @@ def _main_state(target_vp):
     return state
 
 
-def test_lucky_purchase_counts_only_if_the_real_draw_wins():
-    # 1 settlement + 2 hidden VP = 3 of 4: buying wins only on a VP draw. The top card is a
-    # VP card (what a throwaway-RNG clone used to draw); the real chance usually isn't.
+def _vp_purchase_state():
+    # 1 settlement + 2 hidden VP = 3 of 4: buying wins only on a VP draw.
     state = _main_state(target_vp=4)
     _take(state, 0, DevCard.VICTORY_POINT, 2)
     for resource in (Resource.WOOL, Resource.GRAIN, Resource.ORE):
         state.players[0].resources[resource] = 1
+    return state
+
+
+def test_lucky_purchase_is_never_a_proven_win():
+    # Review: the verdict must not depend on the hidden draw. With a VP card on top of the
+    # deck (what a lucky draw would give) the purchase is still not a guaranteed win.
+    state = _vp_purchase_state()
     state.dev_card_deck.remove(DevCard.VICTORY_POINT)
     state.dev_card_deck.insert(0, DevCard.VICTORY_POINT)
     buy = next(a for a in get_legal_actions(state) if a.action_type == ActionType.BUY_DEV_CARD)
-    verdicts = set()
-    for seed in range(12):
-        chance = SeededChance(seed)
-        pool = {card: state.dev_card_deck.count(card) for card in DevCard}
-        real_draw_wins = chance.draw(state.chance_counters.draw, pool).card == DevCard.VICTORY_POINT
-        assert runner._is_verified_proven_win(_Claims(), state, buy, 0, chance) == real_draw_wins
-        verdicts.add(real_draw_wins)
-    assert False in verdicts, "some seeds must draw a non-VP card (the reported repro)"
+    assert not runner._is_verified_proven_win(_Claims(), state, buy, 0)
+
+
+def test_purchase_counts_only_when_every_draw_wins():
+    state = _vp_purchase_state()
+    state.dev_card_deck = [DevCard.VICTORY_POINT] * 3  # every possible draw is a VP card
+    buy = next(a for a in get_legal_actions(state) if a.action_type == ActionType.BUY_DEV_CARD)
+    assert runner._is_verified_proven_win(_Claims(), state, buy, 0)
 
 
 def test_winning_knight_with_an_incidental_steal_counts_on_every_draw():
@@ -122,5 +127,35 @@ def test_winning_knight_with_an_incidental_steal_counts_on_every_draw():
     state.players[1].resources.update({Resource.ORE: 2, Resource.GRAIN: 1, Resource.WOOL: 1})
     knights = [a for a in get_legal_actions(state) if a.action_type == ActionType.PLAY_KNIGHT and a.payload.get("target_player") == 1]
     assert knights, "fixture needs a knight that steals"
-    for seed in range(12):
-        assert runner._is_verified_proven_win(_Claims(), state, knights[0], 0, SeededChance(seed))
+    assert runner._is_verified_proven_win(_Claims(), state, knights[0], 0)
+
+
+def test_no_late_win_without_asking_the_agent():
+    # Review: with a zero budget the agent is never asked, so no late win can be granted.
+    agents = (LateAgent(True), LateAgent(True))
+    game = runner.play_game(agents, seed=0, config=GameConfig(target_vp=1), max_actions=1, deadline_s=0)
+    decision = game.decisions[0]
+    assert decision.deadline_fallback and not decision.late_proven_win
+
+
+def test_agent_clock_starts_after_the_legal_actions_are_listed(monkeypatch):
+    # Review: a huge discard list used to eat the whole budget before the agent was asked.
+    real_legal = runner.get_legal_actions
+
+    def slow_legal(state):
+        time.sleep(0.1)
+        return real_legal(state)
+
+    class Prompt:
+        def __init__(self):
+            self.asked = 0
+
+        def choose_action(self, observation, legal, rng, *, deadline=None):
+            self.asked += 1
+            return legal[0]
+
+    monkeypatch.setattr(runner, "get_legal_actions", slow_legal)
+    agents = (Prompt(), Prompt())
+    game = runner.play_game(agents, seed=0, max_actions=1, deadline_s=0.05)
+    assert agents[game.decisions[0].seat].asked == 1
+    assert not game.decisions[0].deadline_fallback
