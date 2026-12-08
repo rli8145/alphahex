@@ -139,17 +139,21 @@ def render_report(summary: dict, *, summary_name: str = "T4.4-action-scorer.summ
     )
 
     unshared = summary["unshared_label_eval"]
-    unshared_table = _table(
-        ("Model", "Top-1 agreement [95% CI]", "Cross-entropy, nats [95% CI]"),
-        [
-            (title, _top1(unshared["metrics"][key]["top1"]), _loss(unshared["metrics"][key]["cross_entropy"]))
-            for key, title in _MODELS
-        ],
-    )
-    unshared_verdict = " ".join(
-        _verdict(unshared["scorer_minus_flat"][metric], "the scorer", "the flat MLP", metric)
-        for metric in ("top1", "cross_entropy")
-    )
+    if unshared["positions"]:
+        unshared_table = _table(
+            ("Model", "Top-1 agreement [95% CI]", "Cross-entropy, nats [95% CI]"),
+            [
+                (title, _top1(unshared["metrics"][key]["top1"]), _loss(unshared["metrics"][key]["cross_entropy"]))
+                for key, title in _MODELS
+            ],
+        )
+        unshared_verdict = " ".join(
+            _verdict(unshared["scorer_minus_flat"][metric], "the scorer", "the flat MLP", metric)
+            for metric in ("top1", "cross_entropy")
+        )
+        unshared_results = "\n\n".join((unshared_table, unshared_verdict))
+    else:
+        unshared_results = "This subset is empty here, so there is nothing to compare on it."
 
     split_metrics = _table(
         ("Model", "Train top-1", "Train CE", "Validation top-1", "Validation CE", "Held-out top-1", "Held-out CE"),
@@ -233,7 +237,7 @@ def render_report(summary: dict, *, summary_name: str = "T4.4-action-scorer.summ
             for name in types
         ],
     )
-    prior = ", ".join(f"{name} {value:.2f}" for name, value in summary["type_prior"].items())
+    prior = ", ".join(f"{name} {value:.2f}" for name, value in summary["type_prior"].items()) or "none"
     strides = (
         f"Training and validation keep one in {generation['train_stride']} unforced decisions of a game and "
         f"held-out one in {generation['eval_stride']}, starting at `runner_seed % stride`. Games stop at "
@@ -292,9 +296,7 @@ bundles, Road Building pairs with the same first edge), and splits the label's
 probability among them. This subset keeps the {unshared['positions']:,} held-out rows
 whose target action has a label to itself.
 
-{unshared_table}
-
-{unshared_verdict}
+{unshared_results}
 
 ## Train, validation and held-out
 

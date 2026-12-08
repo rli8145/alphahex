@@ -229,21 +229,7 @@ def run_policy_baseline(
         )
         for name, reference in (("scorer", "flat"), ("scorer", "type_prior"), ("flat", "type_prior"))
     }
-    # Where the flat head can name the target exactly, collisions don't count against it.
-    exact = np.flatnonzero([not _shares_label(sample) for sample in samples["eval"]])
-    exact_samples = [samples["eval"][index] for index in exact]
-    unshared = {
-        "positions": len(exact),
-        "metrics": {
-            name: summarize(by_split["eval"][exact], exact_samples, seed=seeds[0],
-                            bootstrap_samples=_BOOTSTRAP_SAMPLES)
-            for name, by_split in rows.items()
-        },
-        "scorer_minus_flat": paired_differences(
-            rows["scorer"]["eval"][exact], rows["flat"]["eval"][exact], exact_samples,
-            seed=seeds[0], bootstrap_samples=_BOOTSTRAP_SAMPLES,
-        ),
-    }
+    unshared = _unshared_label_metrics(rows, samples["eval"], seed=seeds[0])
     generation_path = dataset.root / GENERATION_FILE
     generation = json.loads(generation_path.read_text(encoding="utf-8")) if generation_path.exists() else None
     return {
@@ -282,6 +268,30 @@ def run_policy_baseline(
         },
         "timings_s": timings,
         "command": command,
+    }
+
+
+def _unshared_label_metrics(
+    rows: dict[str, dict[str, np.ndarray]], held_out: list[PolicySample], *, seed: int,
+) -> dict:
+    """Score the rows where the flat head can name the target exactly.
+
+    There may be none, for example when every held-out row is a discard.
+    """
+    exact = np.flatnonzero([not _shares_label(sample) for sample in held_out])
+    if not len(exact):
+        return {"positions": 0}
+    chosen = [held_out[index] for index in exact]
+    return {
+        "positions": len(exact),
+        "metrics": {
+            name: summarize(by_split["eval"][exact], chosen, seed=seed, bootstrap_samples=_BOOTSTRAP_SAMPLES)
+            for name, by_split in rows.items()
+        },
+        "scorer_minus_flat": paired_differences(
+            rows["scorer"]["eval"][exact], rows["flat"]["eval"][exact], chosen,
+            seed=seed, bootstrap_samples=_BOOTSTRAP_SAMPLES,
+        ),
     }
 
 

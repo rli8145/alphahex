@@ -10,7 +10,7 @@ import numpy as np
 from catan_engine.state import GameConfig
 from catan_eval.runner import play_game
 from catan_ml.dataset import TrainingDataset
-from catan_ml.policy_baseline import main, read_policy_splits
+from catan_ml.policy_baseline import main, read_policy_splits, run_policy_baseline
 from catan_ml.policy_games import FairGreedyTeacher, generate_policy_games
 from catan_ml.policy_metrics import fit_type_prior, listed_row, type_prior_rows, uniform_rows
 from catan_ml.policy_model import load_policy_model
@@ -70,6 +70,31 @@ def test_training_games_on_arena_seeds_are_refused(tmp_path):
     shards.append_game(recorder.game, recorder.finish(result), winner=result.winner, truncated=result.truncated)
     with pytest.raises(ValueError, match="arena seed suite"):
         read_policy_splits(shards)
+
+
+def _record(shards, seed, suite, *, keep, **game):
+    recorder = TrainingRecorder(game_id=f"{suite}/{seed}", seed=seed, board_suite=suite)
+    teacher = (FairGreedyTeacher(), FairGreedyTeacher())
+    result = play_game(teacher, seed=seed, on_action=recorder.on_action, **game)
+    kept = [row for row in recorder.finish(result) if keep(row)]
+    shards.append_game(recorder.game, kept, winner=result.winner, truncated=result.truncated)
+    return kept
+
+
+def test_a_discard_only_holdout_reports_an_empty_subset_and_finishes(tmp_path):
+    shards = TrainingDataset(tmp_path / "shards")
+    for seed, suite in ((40_000, "policy-pilot"), (41_000, "policy-val")):
+        _record(shards, seed, suite, keep=lambda row: len(row["legal_mask"]) > 1, max_actions=40)
+    held_out = _record(
+        shards, 20_064, "heldout",
+        keep=lambda row: row["observation"]["phase"] == "DISCARD" and len(row["legal_mask"]) > 1,
+    )
+    assert held_out
+
+    summary = run_policy_baseline(shards, output_dir=tmp_path, seeds=(0,), hidden_sizes=(8,), epochs=1)
+    assert summary["unshared_label_eval"] == {"positions": 0}
+    assert summary["metrics"]["eval"]["scorer"]["positions"] == len(held_out)
+    assert "This subset is empty here" in render_report(summary)
 
 
 def test_command_writes_summary_report_and_loadable_checkpoints(dataset, tmp_path):
