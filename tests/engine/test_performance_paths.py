@@ -1,14 +1,14 @@
 from collections import Counter
 from copy import deepcopy
 from dataclasses import replace
-from itertools import product
+from itertools import islice, product
 from pickle import dumps, loads
 from random import Random
 
 import pytest
 
 from catan_engine import rules
-from catan_engine.actions import ActionType, IllegalActionError, Phase
+from catan_engine.actions import Action, ActionType, IllegalActionError, Phase
 from catan_engine.board import Board, create_standard_board
 from catan_engine.chance import RollOutcome, SeededChance, derive_seed
 from catan_engine.dev_cards import DevCard
@@ -318,3 +318,47 @@ def test_discard_enumerates_the_same_bundles_in_count_order(hand):
         if sum(counts) == sum(hand) // 2
     ]
     assert [action.payload["resources"] for action in rules.get_legal_actions(state)] == expected
+    assert [action.payload["resources"] for action in rules.iter_discard_actions(state)] == expected
+
+
+def test_large_discard_has_bounded_iteration_and_direct_checked_apply(monkeypatch):
+    state = initialize_game(GameConfig(starting_player=0), seed=0)
+    state.players[0].resources.update(dict.fromkeys(ALL_RESOURCES, 19))
+    roll, = rules.get_legal_actions(replace(state, phase=Phase.ROLL))
+    state = rules.apply_action(replace(state, phase=Phase.ROLL), roll, outcome=RollOutcome(7))
+    visited = []
+    action_cls = rules.Action
+
+    def observe(*args):
+        action = action_cls(*args)
+        visited.append(action)
+        return action
+
+    monkeypatch.setattr(rules, "Action", observe)
+    prefix = list(islice(rules.iter_discard_actions(state), 3))
+    assert visited == prefix
+    assert len(prefix) == 3
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("checking a discard must not enumerate any bundles")
+
+    monkeypatch.setattr(rules, "get_legal_actions", forbidden)
+    monkeypatch.setattr(rules, "iter_discard_actions", forbidden)
+    for action in prefix:
+        assert rules.is_legal_action(state, action)
+        after = rules.apply_action(state, action)
+        assert after.phase == Phase.MOVE_ROBBER
+        assert after.players[0].total_resources() == 48
+
+    resources = prefix[0].payload["resources"]
+    for payload in (
+        {"resources": {}},
+        {"resources": {"ORE": 47}},
+        {"resources": {**resources, "INVALID": 1}},
+        {"resources": {**resources, "LUMBER": 0}},
+        {"resources": resources, "extra": True},
+        {"resources": list(resources.items())},
+    ):
+        action = Action(ActionType.DISCARD, 0, payload)
+        assert not rules.is_legal_action(state, action)
+    assert not rules.is_legal_action(state, replace(prefix[0], player_id=1))

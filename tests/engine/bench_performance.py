@@ -7,6 +7,7 @@ to measure both revisions. Times are median microseconds per operation.
 import argparse
 import cProfile
 from functools import partial
+from itertools import islice
 from random import Random
 from statistics import median
 from timeit import repeat
@@ -68,6 +69,16 @@ def fixed_seed_game(seed):
     raise RuntimeError(f"benchmark game {seed} hit the ply cap")
 
 
+def discard_prefix(seed, size=8):
+    state = initialize_game(GameConfig(starting_player=0), seed=seed)
+    state.phase = Phase.ROLL
+    state.current_player_state().resources.update(dict.fromkeys(ALL_RESOURCES, 19))
+    roll, = rules.get_legal_actions(state)
+    state = rules.apply_action(state, roll, outcome=RollOutcome(7))
+    generate = getattr(rules, "iter_discard_actions", rules.get_legal_actions)
+    return lambda: list(islice(generate(state), size))
+
+
 def generate_and_apply(state, action_type, transition):
     actions = rules.get_legal_actions(state)
     action = next(action for action in actions if action.type == action_type)
@@ -96,6 +107,8 @@ def main():
     print("fixture   operation             us/op    calls (nodes, edges, legal generation)")
     for name, state, action_type in fixtures(args.seed):
         action = next(action for action in rules.get_legal_actions(state) if action.type == action_type)
+        if name == "MAIN":
+            update_awards(state)
         operations = {
             "generate": partial(rules.get_legal_actions, state),
             "generate + checked": partial(generate_and_apply, state, action_type, rules.apply_action),
@@ -111,7 +124,6 @@ def main():
             operations["clone for search"] = search.clone_for_search
             operations["apply search"] = partial(rules.apply_legal_action, search, action, record_history=False)
             if name == "MAIN":
-                update_awards(search)
                 operations["refresh awards"] = partial(update_awards, search)
                 if hasattr(rules, "SearchSuccessorCache"):
                     cache = rules.SearchSuccessorCache()
@@ -120,6 +132,9 @@ def main():
         for label, operation in operations.items():
             time_us, calls = measure(operation, args.runs, args.iterations)
             print(f"{name:9} {label:20} {time_us:8.2f}    {calls}")
+    prefix = discard_prefix(args.seed)
+    prefix_ms = median(repeat(prefix, repeat=args.runs, number=1)) * 1e3
+    print(f"95-card discard, first 8 legal bundles (seed {args.seed}): {prefix_ms:.3f} ms")
     if args.game_runs:
         run_game = partial(fixed_seed_game, args.seed)
         elapsed = median(repeat(run_game, repeat=args.game_runs, number=1))
