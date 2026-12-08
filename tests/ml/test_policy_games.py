@@ -2,6 +2,7 @@ import random
 
 import pytest
 
+from catan_engine.actions import Action
 from catan_engine.dev_cards import DevCard
 from catan_engine.observation import Observation, create_observation
 from catan_engine.rules import get_legal_actions
@@ -113,6 +114,32 @@ def test_the_other_seats_observation_is_refused(forced):
     teacher = FairGreedyTeacher()
     with pytest.raises(ValueError, match="another seat"):
         teacher.choose_action(create_observation(state, 1 - state.current_player), legal, random.Random(0))
+    assert teacher.last_decision_info() is None
+
+
+@pytest.mark.parametrize(
+    ("changes", "player_id", "message"),
+    [
+        ({"chooser": 0}, 1, "another seat"),
+        ({"chooser": None}, 1, "another seat"),
+        ({"chooser": True}, 1, "acting seat's observation"),
+        ({}, True, "legal actions of the acting seat"),
+        ({}, 0, "legal actions of the acting seat"),
+    ],
+    ids=["chooser-other", "chooser-none", "chooser-bool", "action-bool-seat", "action-other-seat"],
+)
+def test_a_malformed_forced_move_is_never_labelled_fair(changes, player_id, message):
+    state = initialize_game(seed=3)
+    state.current_player = 1
+    observation = create_observation(state, 1)
+    first = get_legal_actions(state)[0]
+    teacher = FairGreedyTeacher()
+    # The unaltered forced move is accepted.
+    assert teacher.choose_action(observation, [first], random.Random(0)) == first
+    assert teacher.last_decision_info()["teacher_observation"] == "fair"
+    forged = Action(first.action_type, player_id, first.payload)
+    with pytest.raises(ValueError, match=message):
+        teacher.choose_action({**observation, **changes}, [forged], random.Random(0))
     assert teacher.last_decision_info() is None
 
 

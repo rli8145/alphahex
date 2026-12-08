@@ -56,9 +56,12 @@ def _seat_observation(observation: dict, legal_actions: list[Action]) -> Observa
         seat_observation = observation_from_dict(public)
     except ValueError as exc:
         raise ValueError(f"the teacher needs the acting seat's observation: {exc}") from exc
-    seat = seat_observation["player_id"]
-    if seat != seat_observation["current_player"] or any(action.player_id != seat for action in legal_actions):
+    seat, chooser = seat_observation["player_id"], seat_observation["chooser"]
+    if type(chooser) is not int or not chooser == seat == seat_observation["current_player"]:
         raise ValueError("the teacher needs the acting seat's observation, not another seat's")
+    # True equals 1, so check the type as the engine does.
+    if any(type(action.player_id) is not int or action.player_id != seat for action in legal_actions):
+        raise ValueError("the teacher needs legal actions of the acting seat")
     return seat_observation
 
 
