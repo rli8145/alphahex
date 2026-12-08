@@ -124,3 +124,46 @@ def test_full_game_never_touches_the_true_state() -> None:
     game = play_game((ObservationOnly(), ObservationOnly()), seed=3, config=GameConfig(target_vp=6), max_turns=200)
     assert game.failure is None, game.failure
     assert game.winner in (0, 1)
+
+
+def test_nn_features_for_the_opponent_hide_the_searchers_vp_cards(monkeypatch) -> None:
+    # Review: the encoder fed the searching seat's exact total VP (including hidden VP
+    # cards) into the simulated opponent's policy and value features.
+    import catan_bots.mcts_bot as mcts_bot
+    from catan_engine.scoring import total_vp, visible_vp
+
+    seen: list[tuple[int, int, int]] = []  # (viewer, searcher total VP, searcher visible VP)
+
+    def record(state, viewer):
+        seen.append((viewer, total_vp(state, 0), visible_vp(state, 0)))
+
+    class FakeNet:
+        def predict_policy(self, features):
+            return {}
+
+        def predict_state(self, state, player_id):
+            record(state, player_id)
+            return 0.5
+
+        def predict_states(self, states, player_id):
+            for state in states:
+                record(state, player_id)
+            return [0.5] * len(states)
+
+    real_features = mcts_bot.extract_state_features
+
+    def features(state, viewer):
+        record(state, viewer)
+        return real_features(state, viewer)
+
+    monkeypatch.setattr(mcts_bot, "extract_state_features", features)
+    state = trade_heavy_state()
+    set_dev_cards(state, 0, DevCard.VICTORY_POINT, 2)  # the searching seat's hidden VP
+    bot = MCTSBot(use_value_network=False, weights=DEFAULT_WEIGHTS, value_network=FakeNet(), iterations=12)
+    bot.choose_action({"player_id": 0, "_state": state}, get_legal_actions(state), random.Random(0))
+    opponent_views = [entry for entry in seen if entry[0] == 1]
+    own_views = [entry for entry in seen if entry[0] == 0]
+    assert opponent_views, "the search should query the NN from the opponent's view"
+    assert all(total == visible for _viewer, total, visible in opponent_views)
+    assert any(total == visible + 2 for _viewer, total, visible in own_views)  # the seat sees its own
+    assert mcts_bot._SEARCH_SEAT.get() is None  # reset after the decision

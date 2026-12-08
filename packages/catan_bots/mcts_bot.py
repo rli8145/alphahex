@@ -25,6 +25,7 @@ from catan_bots.value_network import (
     load_value_network,
 )
 from catan_engine.actions import Action, ActionType, Phase, action_key
+from catan_engine.dev_cards import DevCard
 from catan_engine.observation import create_observation, determinize
 from catan_engine.resources import Resource
 from catan_engine.rules import (
@@ -283,12 +284,14 @@ class MCTSBot(Bot):
             action = legal_actions[0]
         else:
             token = _SEARCH_DEADLINE.set(_soft_deadline(start, deadline) if deadline_mode else None)
+            seat_token = _SEARCH_SEAT.set(observation.get("player_id"))
             try:
                 action = self._decide(decision, observation, legal_actions, rng, deadline_mode)
             except _DeadlineReached:
                 decision.stopped_by_deadline = True
                 action = decision.best_so_far()
             finally:
+                _SEARCH_SEAT.reset(seat_token)
                 _SEARCH_DEADLINE.reset(token)
         if decision.world_actions:
             # Search acted on the determinized world's equal copies; hand back the caller's
@@ -925,8 +928,36 @@ def _policy_probs(
     """Run the NN policy head once for a state; callers reuse it for every action."""
     if value_network is None:
         return None
-    features = extract_state_features(state, state.current_player if chooser is None else chooser)
+    viewer = state.current_player if chooser is None else chooser
+    features = extract_state_features(_viewer_state(state, viewer), viewer)
     return value_network.predict_policy(features)
+
+
+# The seat the current decision searches for (set by choose_action). The NN is only ever
+# shown a position as its viewer may see it: when the viewer is the simulated opponent,
+# the searching seat's hidden VP cards are masked (see _viewer_state).
+_SEARCH_SEAT: ContextVar[int | None] = ContextVar("catan_search_seat", default=None)
+
+
+def _viewer_state(state: GameState, viewer: int) -> GameState:
+    """``state`` as ``viewer`` may see it, for NN features.
+
+    The feature encoder includes both players' total VP. A simulated opponent must not
+    see the searching seat's hidden VP cards, so in a copy they are relabelled as Knights:
+    total dev-card counts (public) stay the same and the searcher's total VP becomes its
+    visible VP. The searching seat sees the position unchanged.
+    """
+    seat = _SEARCH_SEAT.get()
+    if seat is None or viewer == seat:
+        return state
+    player = state.players[seat]
+    if not (player.dev_cards[DevCard.VICTORY_POINT] or player.new_dev_cards[DevCard.VICTORY_POINT]):
+        return state
+    masked = state.clone_for_search()
+    for cards in (masked.players[seat].dev_cards, masked.players[seat].new_dev_cards):
+        cards[DevCard.KNIGHT] += cards[DevCard.VICTORY_POINT]
+        cards[DevCard.VICTORY_POINT] = 0
+    return masked
 
 
 def _chooser(state: GameState, legal_actions: list[Action], default: int | None = None) -> int:
@@ -1437,7 +1468,8 @@ def _score_successors(
             nn_indexes.append(index)
         scores.append(score)
     if value_network is not None and nn_states:
-        for index, prediction in zip(nn_indexes, value_network.predict_states(nn_states, player_id), strict=True):
+        viewed = [_viewer_state(state_, player_id) for state_ in nn_states]
+        for index, prediction in zip(nn_indexes, value_network.predict_states(viewed, player_id), strict=True):
             scores[index] += 8.0 * (prediction - 0.5)
     return scores
 
@@ -1605,7 +1637,8 @@ def _action_values(
         next_states.append(next_state)
         next_indexes.append(index)
 
-    for index, prediction in zip(next_indexes, value_network.predict_states(next_states, player_id), strict=True):
+    viewed = [_viewer_state(state_, player_id) for state_ in next_states]
+    for index, prediction in zip(next_indexes, value_network.predict_states(viewed, player_id), strict=True):
         scores[index] += 8.0 * (prediction - 0.5)
     return scores
 
@@ -1633,7 +1666,7 @@ def _action_value(
         # The NN value head scores the resulting state, while the policy head
         # gives a small prior to exact actions self-play has favored before.
         # policy_probs is computed once per state by the caller.
-        score += 8.0 * (value_network.predict_state(next_state, player_id) - 0.5)
+        score += 8.0 * (value_network.predict_state(_viewer_state(next_state, player_id), player_id) - 0.5)
         score += 3.0 * _action_prior(action, policy_probs)
     return score
 
