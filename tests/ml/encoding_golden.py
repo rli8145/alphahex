@@ -1,4 +1,4 @@
-"""Pinned encoder outputs behind FEATURE_SCHEMA_VERSION and ACTION_LABEL_VERSION.
+"""Pinned full-state and observation encoder outputs and policy labels.
 
 ``encoding_golden.json`` stores game states, actions and what the encoder made
 of them. A checkpoint records only names and these two versions, so a change in
@@ -29,10 +29,12 @@ from catan_bots.value_network import (  # noqa: E402
 )
 from catan_engine.actions import Action, ActionType, Phase  # noqa: E402
 from catan_engine.dev_cards import DevCard  # noqa: E402
+from catan_engine.observation import create_observation  # noqa: E402
 from catan_engine.resources import Resource  # noqa: E402
 from catan_engine.rules import apply_action, get_legal_actions  # noqa: E402
 from catan_engine.state import GameState, initialize_game  # noqa: E402
 from catan_eval import create_agent  # noqa: E402
+from catan_ml import observation_features  # noqa: E402
 
 GOLDEN_PATH = Path(__file__).with_name("encoding_golden.json")
 BUMP_HINT = (
@@ -40,11 +42,23 @@ BUMP_HINT = (
     "would load and be misread: bump {constant} in catan_bots/value_network.py, then run "
     "`python tests/ml/encoding_golden.py`."
 )
+OBSERVATION_BUMP_HINT = (
+    "Observation features changed within schema version {version}. Bump FEATURE_SCHEMA_VERSION in "
+    "catan_ml/observation_features.py, then run `python tests/ml/encoding_golden.py`."
+)
 
 
 def feature_outputs(states: list[dict]) -> list[list[float]]:
     """Features of every stored state from both seats."""
     return [extract_state_features(GameState.from_dict(data), seat) for data in states for seat in (0, 1)]
+
+
+def observation_feature_outputs(states: list[dict]) -> list[list[float]]:
+    """Observation features of the same stored snapshots from both seats."""
+    return [
+        observation_features.extract_observation_features(create_observation(GameState.from_dict(data), seat))
+        for data in states for seat in (0, 1)
+    ]
 
 
 def label_outputs(states: list[dict], actions: list[dict]) -> dict:
@@ -126,6 +140,9 @@ def main() -> None:
         "actions": actions,
         "features": feature_outputs(states),
         "labels": label_outputs(states, actions),
+        "observation_feature_schema_version": observation_features.FEATURE_SCHEMA_VERSION,
+        "observation_feature_names": list(observation_features.FEATURE_NAMES),
+        "observation_features": observation_feature_outputs(states),
     }
     if old:
         pins = (
@@ -135,6 +152,11 @@ def main() -> None:
         for output, version, what, constant in pins:
             if new[output] != old[output] and new[version] == old[version]:
                 raise SystemExit(BUMP_HINT.format(what=what, constant=constant, version=new[version]))
+        version = new["observation_feature_schema_version"]
+        if version == old.get("observation_feature_schema_version") and any(
+            new[field] != old[field] for field in ("observation_feature_names", "observation_features")
+        ):
+            raise SystemExit(OBSERVATION_BUMP_HINT.format(version=version))
     GOLDEN_PATH.write_text(json.dumps(new, separators=(",", ":")) + "\n", encoding="utf-8", newline="\n")
 
 
