@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import os
 import random
-from collections import Counter, OrderedDict
+from collections import Counter
 from collections.abc import Iterator, Mapping
 from typing import Literal
 
@@ -192,43 +192,6 @@ def apply_legal_action(
     ``rules.CHECK_FAST_PATH = True`` to run the full ``is_legal_action`` check here.
     """
     return _apply_action(state, action, rng, chance=chance, outcome=outcome, checked=False, record_history=record_history)
-
-
-class SearchSuccessorCache:
-    """Bounded LRU for history-free successors, scoped to a search decision.
-
-    Supply an unchanged generated action, as for ``apply_legal_action``. For a
-    chance action, resolve the event first and supply its outcome explicitly.
-    Every call returns a mutable, detached search state. Scope each instance to
-    one search worker and discard it when the decision is over.
-    """
-
-    def __init__(self, maxsize: int = 128) -> None:
-        if type(maxsize) is not int or maxsize < 1:
-            raise ValueError("maxsize must be a positive integer")
-        self._maxsize = maxsize
-        self._entries: OrderedDict[tuple, GameState] = OrderedDict()
-
-    def apply(self, state: GameState, action: Action, *, outcome: ChanceOutcome | None = None) -> GameState:
-        invalid_steal = isinstance(outcome, StealOutcome) and not isinstance(outcome.resource, (Resource, type(None)))
-        invalid_draw = isinstance(outcome, DrawOutcome) and not isinstance(outcome.card, DevCard)
-        if invalid_steal or invalid_draw or not isinstance(outcome, (RollOutcome, StealOutcome, DrawOutcome, type(None))):
-            # Validate malformed outcomes on the same path as an uncached transition.
-            return apply_legal_action(state, action, outcome=outcome, record_history=False)
-        key = (state._search_key(), action_key(action), outcome)
-        cached = self._entries.get(key)
-        if cached is not None:
-            if CHECK_FAST_PATH:
-                if not is_legal_action(state, action):
-                    raise IllegalActionError(f"illegal action: {action}")
-                _assert_scoring_cache(state, cached, awards_updated=action.type in _AWARD_UPDATE_ACTIONS)
-            self._entries.move_to_end(key)
-            return cached.clone_for_search()
-        successor = apply_legal_action(state, action, outcome=outcome, record_history=False)
-        self._entries[key] = successor.clone_for_search()
-        if len(self._entries) > self._maxsize:
-            self._entries.popitem(last=False)
-        return successor
 
 
 def _apply_action(

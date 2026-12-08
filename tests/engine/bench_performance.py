@@ -139,10 +139,6 @@ def main():
             operations["apply search"] = partial(rules.apply_legal_action, search, action, record_history=False)
             if name == "MAIN":
                 operations["refresh awards"] = partial(update_awards, search)
-                if hasattr(rules, "SearchSuccessorCache"):
-                    cache = rules.SearchSuccessorCache()
-                    cache.apply(search, action)
-                    operations["reuse successor"] = partial(cache.apply, search, action)
         for label, operation in operations.items():
             time_us, calls = measure(operation, args.runs, args.iterations, timer)
             print(f"{name:9} {label:20} {time_us:8.2f}    {calls}")
