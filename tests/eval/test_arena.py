@@ -3,6 +3,7 @@ from pathlib import Path
 
 import pytest
 
+from catan_engine import replay as engine_replay
 from catan_engine.actions import ActionType
 from catan_engine.chance import CHANCE_VERSION, RollContext, SeededChance
 from catan_engine.observation import OBSERVATION_VERSION
@@ -20,7 +21,7 @@ def test_fixed_simulations_reproduce_across_serial_and_process_pool(tmp_path):
     serial, parallel = tmp_path / "serial", tmp_path / "parallel"
     summaries = [
         arena.run_arena(
-            "random", "heuristic:it=1,d=1,b=2", suite="dev", pairs=2,
+            "random", "heuristic:it=1,d=1,b=2", suite="dev", pairs=2, seed_start=10007,
             workers=workers, config=config, max_turns=3, output_dir=directory,
         )
         for directory, workers in ((serial, 1), (parallel, 2))
@@ -29,7 +30,7 @@ def test_fixed_simulations_reproduce_across_serial_and_process_pool(tmp_path):
     for summary in summaries:
         assert summary["report_version"] == arena.ARENA_REPORT_VERSION
         assert summary["suite_version"] == arena.SUITE_VERSION
-        assert summary["seed_start"] == arena.SUITES["dev"][0]
+        assert summary["seed_start"] == 10007
         assert summary["scored_games"] == summary["finished_games"] == 4
         assert summary["paired"]["complete_pairs"] == 2
         assert summary["versions"]["rules"] == RULES_VERSION
@@ -43,7 +44,7 @@ def test_fixed_simulations_reproduce_across_serial_and_process_pool(tmp_path):
     assert summaries[0]["paired"] == summaries[1]["paired"]
     assert set(arena.SUITES["dev"]).isdisjoint(arena.SUITES["heldout"])
     assert [(game["seed"], game["a_seat"]) for game in records[0]] == [
-        (seed, seat) for seed in arena.SUITES["dev"][:2] for seat in (0, 1)
+        (seed, seat) for seed in (10007, 10008) for seat in (0, 1)
     ]
     for left, right in zip(*records, strict=True):
         for game in (left, right):
@@ -133,17 +134,151 @@ def test_arena_continues_after_recorder_failure(tmp_path, monkeypatch):
     output = tmp_path / "recorder-failure"
     summary = arena.run_arena("random", "greedy", pairs=2, max_actions=1, output_dir=output)
     games = _games(output)
+    assert summary["seed_start"] == arena.SUITES["dev"][0]
     assert len(games) == summary["games"] == 4
     assert games[0]["failure"] == {
         "kind": "recorder_error", "seat": games[0]["starting_seat"], "phase": "SETUP_SETTLEMENT",
         "message": "invalid recording", "ply": 1, "exception_type": "ValueError", "agent": None,
     }
     assert all(game["failure"] is None for game in games[1:])
+    assert games[0]["replay_path"] is not None and not games[0]["replay_complete"]
     assert summary["errors"] == {"recorder_error": 1}
     assert summary["errors_by_agent"] == {"a": {}, "b": {}}
     assert summary["scored_games"] == summary["draws"] == 3
     assert summary["paired"]["complete_pairs"] == summary["paired"]["excluded_pairs"] == 1
     assert "Recorder failures (1)." in (output / "report.md").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("method", ["record", "finish"])
+def test_arena_scores_a_winner_after_a_recorder_error(tmp_path, monkeypatch, method):
+    original = getattr(runner.ReplayRecorder, method)
+    failed = False
+
+    def fail_once(self, *args, **kwargs):
+        nonlocal failed
+        if not failed:
+            failed = True
+            raise OSError("recorder fault")
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(runner.ReplayRecorder, method, fail_once)
+    output = tmp_path / "winner-with-recorder-error"
+    summary = arena.run_arena("random", "greedy", pairs=1, config=GameConfig(target_vp=1), output_dir=output)
+    failed_game, other_game = _games(output)
+
+    assert failed_game["winner"] == failed_game["starting_seat"]
+    assert failed_game["final_vp"][failed_game["winner"]] == 1
+    assert failed_game["stop_reason"] == "finished"
+    assert failed_game["failure"]["kind"] == "recorder_error"
+    assert failed_game["failure"]["agent"] is None
+    assert not failed_game["replay_complete"] and other_game["replay_complete"]
+    if method == "record":
+        replay = decode_replay(json.loads((output / failed_game["replay_path"]).read_text(encoding="utf-8")))
+        assert replay.result.stop_reason.value == "error"
+        assert replay.result.winner is None and not replay.events
+    else:
+        assert failed_game["replay_path"] is None
+        assert failed_game["versions"] == other_game["versions"]
+    assert summary["errors"] == {"recorder_error": 1}
+    assert summary["scored_games"] == summary["finished_games"] == 2
+    assert summary["paired"]["complete_pairs"] == 1 and summary["paired"]["score"] == 0.5
+    assert "score not valid for gating" in (output / "report.md").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("bad_info,message", [
+    ({"value": float("nan")}, "Out of range float"),
+    ({"visits": {3: 1}}, "must use string keys"),
+])
+def test_arena_omits_invalid_telemetry_and_still_scores_games(tmp_path, monkeypatch, bad_info, message):
+    real_factory = arena.create_agent
+
+    def create_agent(spec):
+        agent = real_factory(spec)
+        if spec == "random":
+            agent.last_decision_info = lambda: bad_info
+        return agent
+
+    monkeypatch.setattr(arena, "create_agent", create_agent)
+    output = tmp_path / "bad-telemetry"
+    summary = arena.run_arena("random", "greedy", pairs=1, config=GameConfig(target_vp=1), output_dir=output)
+    games = _games(output)
+
+    assert summary["errors"] == {}
+    assert summary["telemetry_errors_by_agent"] == {"a": 1, "b": 0}
+    assert summary["scored_games"] == summary["finished_games"] == 2
+    assert summary["paired"]["score"] == 0.5
+    for game in games:
+        assert game["failure"] is None and game["replay_complete"]
+        error = game["decisions"][0]["telemetry_error"]
+        if game["winner"] == game["a_seat"]:
+            assert message in error
+            replay = decode_replay(json.loads((output / game["replay_path"]).read_text(encoding="utf-8")))
+            assert replay.events[0].telemetry["agent"] is None
+        else:
+            assert error is None
+    report = (output / "report.md").read_text(encoding="utf-8")
+    assert "Agent A decisions with omitted telemetry (1)." in report
+    assert "not valid for gating" not in report
+
+
+def test_arena_reports_save_failure_and_keeps_every_game(tmp_path, monkeypatch, capsys):
+    save_replay = arena.save_replay
+    attempts = 0
+
+    def fail_fourth_save(replay, path):
+        nonlocal attempts
+        attempts += 1
+        if attempts == 4:
+            raise OSError("replay destination unavailable")
+        return save_replay(replay, path)
+
+    monkeypatch.setattr(arena, "save_replay", fail_fourth_save)
+    output = tmp_path / "save-error"
+    assert arena.main([
+        "--agent-a", "random", "--agent-b", "greedy", "--pairs", "3",
+        "--target-vp", "1", "--output-dir", str(output),
+    ]) == 1
+    summary = json.loads(capsys.readouterr().out)
+    games = _games(output)
+
+    assert len(games) == attempts == summary["scored_games"] == summary["finished_games"] == 6
+    assert games[3]["winner"] == games[3]["starting_seat"]
+    assert games[3]["replay_path"] is None and not games[3]["replay_complete"]
+    assert games[3]["replay_save_error"] == {"exception_type": "OSError", "message": "replay destination unavailable"}
+    assert games[3]["failure"] is None and all(game["replay_path"] for game in games[:3] + games[4:])
+    assert summary["errors"] == {"replay_save_error": 1}
+    assert summary["paired"]["complete_pairs"] == 3 and summary["paired"]["score"] == 0.5
+    assert (output / "summary.json").is_file() and (output / "config.json").is_file()
+    report = (output / "report.md").read_text(encoding="utf-8")
+    assert "Replay save failures (1)." in report and "score not valid for gating" in report
+
+
+def test_replay_atomic_write_preserves_existing_file_on_replace_error(tmp_path, monkeypatch):
+    target = tmp_path / "replay.json"
+    engine_replay.save_replay({"seed": 0}, str(target))
+
+    def fail_replace(source, destination):
+        assert Path(source).parent == destination.parent
+        assert json.loads(Path(source).read_text(encoding="utf-8")) == {"seed": 1}
+        raise OSError("replace failed")
+
+    monkeypatch.setattr(engine_replay.os, "replace", fail_replace)
+    with pytest.raises(OSError, match="replace failed"):
+        engine_replay.save_replay({"seed": 1}, str(target))
+    assert json.loads(target.read_text(encoding="utf-8")) == {"seed": 0}
+    assert list(tmp_path.iterdir()) == [target]
+
+
+def test_arena_cli_reports_run_level_io_error_without_traceback(monkeypatch, capsys):
+    def fail_run(*args, **kwargs):
+        raise OSError("arena destination unavailable")
+
+    monkeypatch.setattr(arena, "run_arena", fail_run)
+    with pytest.raises(SystemExit) as exc:
+        arena.main(["--agent-a", "random", "--agent-b", "greedy"])
+    assert exc.value.code == 2
+    error = capsys.readouterr().err
+    assert "arena destination unavailable" in error and "Traceback" not in error
 
 
 def test_balanced_dice_couple_the_variate_within_a_mirrored_pair(tmp_path):
@@ -194,3 +329,12 @@ def test_arena_rejects_seed_ranges_outside_the_suite(tmp_path, seed_start, pairs
     with pytest.raises(ValueError, match=message):
         arena.run_arena("random", "greedy", suite="heldout", seed_start=seed_start, pairs=pairs, output_dir=output)
     assert not output.exists()
+
+
+def test_arena_can_play_the_last_seed_of_a_suite(tmp_path):
+    output = tmp_path / "last-seed"
+    summary = arena.run_arena(
+        "random", "greedy", suite="heldout", seed_start=20499, pairs=1, max_actions=1, output_dir=output,
+    )
+    assert summary["seeds"] == [20499]
+    assert [(game["seed"], game["a_seat"]) for game in _games(output)] == [(20499, 0), (20499, 1)]

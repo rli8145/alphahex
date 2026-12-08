@@ -14,8 +14,10 @@ from functools import partial
 from pathlib import Path
 from statistics import mean
 
-from catan_engine.replay import save_replay
-from catan_engine.state import GameConfig
+from catan_engine.chance import CHANCE_VERSION
+from catan_engine.observation import OBSERVATION_VERSION
+from catan_engine.replay import REPLAY_VERSION, _engine_git_info, save_replay
+from catan_engine.state import RULES_VERSION, GameConfig
 from catan_eval.agents import AgentIdentity, create_agent
 from catan_eval.runner import play_game
 
@@ -50,9 +52,15 @@ def _play_pair(
             seats, seed=seed, config=config, max_turns=max_turns, max_actions=max_actions, record_replay=True,
         )
         replay = result.replay
-        assert replay is not None
-        path = Path("replays") / f"{seed}-a{a_seat}.json"
-        save_replay(replay, str(directory / path))
+        replay_path = save_error = None
+        if replay is not None:
+            path = Path("replays") / f"{seed}-a{a_seat}.json"
+            try:
+                save_replay(replay, str(directory / path))
+            except Exception as exc:
+                save_error = {"exception_type": type(exc).__name__, "message": str(exc)}
+            else:
+                replay_path = path.as_posix()
         failure = None
         if (error := result.failure) is not None:
             role = "a" if error.seat == a_seat else "b"
@@ -69,11 +77,11 @@ def _play_pair(
             "config": result.state.config.to_dict(),
             "agents_by_seat": result.agents,
             "versions": {
-                "engine_git_sha": replay.header.engine_git_sha,
-                "rules": replay.header.rules_version,
-                "chance": replay.header.chance_version,
-                "observation": replay.header.observation_version,
-                "replay": replay.header.replay_version,
+                "engine_git_sha": replay.header.engine_git_sha if replay is not None else _engine_git_info()[0],
+                "rules": RULES_VERSION,
+                "chance": CHANCE_VERSION,
+                "observation": OBSERVATION_VERSION,
+                "replay": REPLAY_VERSION,
             },
             "winner": result.winner,
             "final_vp": result.final_score,
@@ -82,13 +90,16 @@ def _play_pair(
             "truncated": result.truncated,
             "failure": failure,
             "decisions": [{**asdict(decision), "phase": decision.phase.name} for decision in result.decisions],
-            "replay_path": path.as_posix(),
+            "replay_path": replay_path,
+            "replay_complete": replay_path is not None and result.replay_complete,
+            "replay_save_error": save_error,
         })
     return games[0], games[1]
 
 
 def _game_score(game: dict) -> float | None:
-    if game["failure"] is not None:
+    failure = game["failure"]
+    if failure is not None and (failure["kind"] != "recorder_error" or game["winner"] is None):
         return None
     if game["winner"] is None:
         return 0.5
@@ -130,6 +141,7 @@ def _summarize(pairs: list[tuple[dict, dict]]) -> dict:
     scores = Counter()
     errors = Counter()
     errors_by_agent = {"a": Counter(), "b": Counter()}
+    telemetry_errors = {"a": 0, "b": 0}
     stop_reasons = Counter()
     margins = []
     latencies = {"a": defaultdict(list), "b": defaultdict(list)}
@@ -138,6 +150,8 @@ def _summarize(pairs: list[tuple[dict, dict]]) -> dict:
     for game in games:
         stop_reasons[game["stop_reason"]] += 1
         a_seat = game["a_seat"]
+        if game.get("replay_save_error") is not None:
+            errors["replay_save_error"] += 1
         if game["failure"] is not None:
             failure = game["failure"]
             errors[failure["kind"]] += 1
@@ -145,14 +159,15 @@ def _summarize(pairs: list[tuple[dict, dict]]) -> dict:
                 role = "a" if failure["seat"] == a_seat else "b"
                 errors_by_agent[role][failure["kind"]] += 1
                 scores[float(role == "b")] += 1
-        else:
-            scores[_game_score(game)] += 1
+        if (score := _game_score(game)) is not None:
+            scores[score] += 1
             margins.append(game["final_vp"][a_seat] - game["final_vp"][1 - a_seat])
             starting_seat_wins += game["winner"] == game["starting_seat"]
         for decision in game["decisions"]:
             role = "a" if decision["seat"] == game["a_seat"] else "b"
             latencies[role][decision["phase"]].append(decision["latency_s"])
             fallbacks += decision["deadline_fallback"]
+            telemetry_errors[role] += decision.get("telemetry_error") is not None
 
     by_agent = {}
     for role, phases in latencies.items():
@@ -180,6 +195,7 @@ def _summarize(pairs: list[tuple[dict, dict]]) -> dict:
         "stop_reasons": dict(stop_reasons),
         "errors": dict(errors),
         "errors_by_agent": {role: dict(counts) for role, counts in errors_by_agent.items()},
+        "telemetry_errors_by_agent": telemetry_errors,
         "deadline_fallbacks": fallbacks,
         "latency_by_agent_and_phase": by_agent,
         "paired": _paired_analysis(pairs),
@@ -213,15 +229,21 @@ def _report(summary: dict) -> str:
         f"| Complete / excluded pairs | {paired['complete_pairs']} / {paired['excluded_pairs']} |",
         f"| A wins / draws / losses | {summary['wins']} / {summary['draws']} / {summary['losses']} |",
         f"| Game-level A score | {f'{score:.1%}' if score is not None else 'Unavailable'} |",
-        f"| Finished / truncated / failed | {summary['finished_games']} / {summary['truncated_games']} / {failures} |",
+        f"| Finished / truncated / errors | {summary['finished_games']} / {summary['truncated_games']} / {failures} |",
         f"| Mean A VP margin | {summary['mean_vp_margin']} |",
         "",
-        "Caps count as draws. Agent failures count as losses. Recorder failures are excluded from scoring. "
+        "Caps count as draws. Agent failures count as losses. Recorder failures before a winner exclude the game. "
+        "Decided winners count even when recording or saving fails. Caps count even when saving fails. "
         f"Paired estimates use complete pairs, with at least {MIN_BOOTSTRAP_PAIRS} required for a confidence interval.",
         "",
     ])
     if recorder_errors := summary["errors"].get("recorder_error"):
         lines.extend([f"Recorder failures ({recorder_errors}).", ""])
+    if save_errors := summary["errors"].get("replay_save_error"):
+        lines.extend([f"Replay save failures ({save_errors}).", ""])
+    for role, count in summary["telemetry_errors_by_agent"].items():
+        if count:
+            lines.extend([f"Agent {role.upper()} decisions with omitted telemetry ({count}).", ""])
     if summary["errors"]:
         for role, counts in summary["errors_by_agent"].items():
             if counts:
@@ -343,7 +365,7 @@ def main(argv: list[str] | None = None) -> int:
             workers=args.workers, config=config, max_turns=args.max_turns, max_actions=args.max_actions,
             output_dir=args.output_dir,
         )
-    except (ValueError, NotImplementedError, FileExistsError) as exc:
+    except (ValueError, NotImplementedError, OSError) as exc:
         parser.error(str(exc))
     print(json.dumps(summary, indent=2, allow_nan=False))
     return int(bool(summary["errors"]))
