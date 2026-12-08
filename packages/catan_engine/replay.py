@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import subprocess
 from collections.abc import Iterator
 from copy import deepcopy
@@ -35,6 +36,7 @@ from enum import Enum
 from functools import lru_cache
 from itertools import islice
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 from time import time
 
 from catan_engine.actions import Action, ActionType, Phase, canonicalize_action
@@ -608,7 +610,7 @@ def state_at(replay: Replay, ply: int) -> GameState:
 
 
 def save_replay(result: Replay | LegacyReplay | dict, path: str | None = None) -> str:
-    """Save a typed archive or a legacy simulator result without changing old call sites."""
+    """Atomically save a typed archive or a legacy simulator result."""
     payload = result if isinstance(result, dict) else encode_replay(result)
     if payload.get("kind") == "archive":
         decode_replay(payload)
@@ -622,7 +624,15 @@ def save_replay(result: Replay | LegacyReplay | dict, path: str | None = None) -
     else:
         target = Path(path)
     target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(json.dumps(payload, separators=(",", ":"), allow_nan=False), encoding="utf-8")
+    temp = NamedTemporaryFile(
+        mode="w", encoding="utf-8", dir=target.parent, prefix=".replay-", suffix=".tmp", delete=False,
+    )
+    try:
+        with temp:
+            temp.write(json.dumps(payload, separators=(",", ":"), allow_nan=False))
+        os.replace(temp.name, target)
+    finally:
+        Path(temp.name).unlink(missing_ok=True)
     return str(target)
 
 
