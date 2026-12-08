@@ -594,6 +594,23 @@ def test_record_transform_rejects_other_versions():
         transform_record(record, ROTATE_60)
 
 
+def test_record_transform_rejects_unknown_and_missing_fields():
+    record = _records()[0]
+    with pytest.raises(ValueError, match="unknown=\['_state'\]"):
+        transform_record(dict(record, _state=object()), ROTATE_60)
+    partial = dict(record)
+    del partial["outcome"]
+    with pytest.raises(ValueError, match="missing=\['outcome'\]"):
+        transform_record(partial, ROTATE_60)
+
+
+@pytest.mark.parametrize("bad", [-1, 12, True, 1.0, "1", None])
+def test_record_transform_rejects_bad_previous_symmetry(bad):
+    record = dict(_records()[0], symmetry=bad)
+    with pytest.raises(ValueError, match="symmetry index"):
+        transform_record(record, ROTATE_60)
+
+
 def test_augmentation_is_off_by_default():
     records = _records()[:3]
     assert list(augment_records(records)) == records

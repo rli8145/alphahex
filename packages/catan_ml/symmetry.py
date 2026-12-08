@@ -323,6 +323,12 @@ def transform_record(record: TrainingRecord, symmetry: Symmetry) -> AugmentedTra
     When transforming a previously augmented row, compose the symmetry indices.
     """
     _version(record["version"])
+    keys = set(record)
+    expected = set(TrainingRecord.__required_keys__)
+    if keys - {"symmetry"} != expected:
+        unknown = sorted(keys - expected - {"symmetry"})
+        missing = sorted(expected - keys)
+        raise ValueError(f"training record fields do not match the schema: unknown={unknown}, missing={missing}")
     teacher = record["teacher_action_id"]
     # Discard-heavy masks repeat across targets, so transform each ID once.
     moved = {item: transform_action_id(item, symmetry) for item in record["legal_mask"]}
@@ -338,7 +344,10 @@ def transform_record(record: TrainingRecord, symmetry: Symmetry) -> AugmentedTra
     result["teacher_action_id"] = None if teacher is None else moved[teacher]
     applied = symmetry
     if "symmetry" in record:
-        previous = SYMMETRIES[cast(AugmentedTrainingRecord, record)["symmetry"]]
+        index = cast(AugmentedTrainingRecord, record)["symmetry"]
+        if type(index) is not int or not 0 <= index < len(SYMMETRIES):
+            raise ValueError(f"symmetry index must be an int in [0, {len(SYMMETRIES)}), got {index!r}")
+        previous = SYMMETRIES[index]
         applied = compose(symmetry, previous)
     result["symmetry"] = applied.index
     return cast(AugmentedTrainingRecord, result)
