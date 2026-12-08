@@ -5,6 +5,7 @@ import math
 import random
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
+from time import monotonic
 from typing import Any
 
 from catan_bots.base import Bot
@@ -33,6 +34,7 @@ from catan_engine.state import GameState
 from catan_ml.checkpoint import CheckpointError, RetryableCheckpointError
 
 _LOGGER = logging.getLogger(__name__)
+_CHECKPOINT_RETRY_SECONDS = 1.0
 
 
 @dataclass(frozen=True)
@@ -114,9 +116,10 @@ def save_trained_weights(
     return target
 
 
-def _checkpoint_mtime(path: Path) -> int | None:
+def _checkpoint_signature(path: Path) -> tuple[int, int] | None:
     try:
-        return path.stat().st_mtime_ns
+        stat = path.stat()
+        return stat.st_mtime_ns, stat.st_size
     except OSError:
         return None
 
@@ -151,7 +154,9 @@ class MCTSBot(Bot):
         self.weights = weights or load_trained_weights()
         self.value_network = value_network
         self._reload_value_network = value_network is None and use_value_network
-        self._value_network_mtime: int | None = None
+        self._value_network_signature: tuple[int, int] | None = None
+        self._retry_checkpoint_signature: tuple[int, int] | None = None
+        self._checkpoint_retry_at = 0.0
         self._refresh_value_network()
 
     def choose_action(self, observation: dict, legal_actions: list[Action], rng: random.Random) -> Action:
@@ -270,19 +275,30 @@ class MCTSBot(Bot):
     def _refresh_value_network(self) -> None:
         if not self._reload_value_network:
             return
-        mtime = _checkpoint_mtime(DEFAULT_VALUE_NETWORK_PATH)
-        if mtime is None or mtime == self._value_network_mtime:
+        signature = _checkpoint_signature(DEFAULT_VALUE_NETWORK_PATH)
+        if signature is None or signature == self._value_network_signature:
+            return
+        retrying = signature == self._retry_checkpoint_signature
+        if retrying and monotonic() < self._checkpoint_retry_at:
             return
         try:
             self.value_network = load_value_network(
                 DEFAULT_VALUE_NETWORK_PATH, require_serving_ready=True, missing_ok=False
             )
         except CheckpointError as exc:
-            outcome = "continuing without it" if self.value_network is None else "keeping the current network"
-            _LOGGER.error("Rejected value network checkpoint, %s: %s", outcome, exc)
+            if not retrying:
+                outcome = "continuing without it" if self.value_network is None else "keeping the current network"
+                _LOGGER.error("Rejected value network checkpoint, %s: %s", outcome, exc)
             if isinstance(exc, RetryableCheckpointError):
+                self._retry_checkpoint_signature = signature
+                # Give a temporary file lock or missing file one immediate retry.
+                if retrying or not isinstance(exc.__cause__, OSError):
+                    self._checkpoint_retry_at = monotonic() + _CHECKPOINT_RETRY_SECONDS
+                else:
+                    self._checkpoint_retry_at = 0.0
                 return
-        self._value_network_mtime = mtime
+        self._retry_checkpoint_signature = None
+        self._value_network_signature = signature
 
     def _active_root_temperature(self, state: GameState) -> float:
         if self.temperature_turns is not None and state.turn_number > self.temperature_turns:

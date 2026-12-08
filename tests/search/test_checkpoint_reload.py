@@ -42,6 +42,8 @@ def test_hot_reload_retries_the_same_publish_after_a_transient_failure(live_chec
     _publish(live_checkpoint, bias=1.0, mtime=2 * 10**9)
     read_bytes = Path.read_bytes
     reads = 0
+    now = 0.0
+    monkeypatch.setattr(mcts_bot, "monotonic", lambda: now)
 
     def read_checkpoint(path):
         nonlocal reads
@@ -62,10 +64,58 @@ def test_hot_reload_retries_the_same_publish_after_a_transient_failure(live_chec
 
     monkeypatch.setattr(Path, "read_bytes", read_checkpoint)
     assert _move(agent) == previous_digest
+    if failure in {"partial", "digest"}:
+        assert _move(agent) == previous_digest
+        assert reads == 1
+        now += mcts_bot._CHECKPOINT_RETRY_SECONDS
     recovered = _move(agent)
     assert recovered is not None and recovered != previous_digest
     assert _move(agent) == recovered
     assert reads == 2
+
+
+def test_corrupt_checkpoint_retries_and_logs_at_a_bounded_rate(live_checkpoint, monkeypatch, caplog):
+    _publish(live_checkpoint, bias=0.0, mtime=10**9)
+    agent = create_agent("mcts", reload=True)
+    previous_digest = agent.config["value_network_digest"]
+    mtime = 2 * 10**9
+    _publish(live_checkpoint, bias=1.0, mtime=mtime)
+    read_bytes = Path.read_bytes
+    reads = 0
+    corrupt = True
+    now = 0.0
+
+    def read_checkpoint(path):
+        nonlocal reads
+        raw = read_bytes(path)
+        if path != live_checkpoint:
+            return raw
+        reads += 1
+        if corrupt:
+            data = json.loads(raw)
+            data["weights"]["output_bias"] = 0.5
+            return json.dumps(data).encode("utf-8")
+        return raw
+
+    monkeypatch.setattr(Path, "read_bytes", read_checkpoint)
+    monkeypatch.setattr(mcts_bot, "monotonic", lambda: now)
+    for _ in range(4):
+        assert _move(agent) == previous_digest
+    assert reads == 1
+    now += mcts_bot._CHECKPOINT_RETRY_SECONDS
+    assert _move(agent) == previous_digest
+    assert _move(agent) == previous_digest
+    assert reads == 2
+    assert caplog.text.count("weights digest mismatch") == 1
+
+    # A changed size bypasses the cooldown even if the mtime is identical.
+    with live_checkpoint.open("ab") as stream:
+        stream.write(b"\n")
+    os.utime(live_checkpoint, ns=(mtime, mtime))
+    corrupt = False
+    recovered = _move(agent)
+    assert recovered is not None and recovered != previous_digest
+    assert reads == 3
 
 
 def test_hot_reload_rejects_an_incompatible_publish_once(live_checkpoint, monkeypatch, caplog):
