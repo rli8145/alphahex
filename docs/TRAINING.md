@@ -47,6 +47,24 @@ Useful flags: `--workers N` (default cpu-1), `--games`, `--iterations`,
 `--dataset-max-games` (default 4000), `--fresh`, `--lr-decay`, `--no-dataset`,
 `--output` (default `packages/catan_bots/mcts_value_network.json`).
 
+## Observation-only value experiment
+
+T4.3 fits a value-only model and compares it with visible-VP logistic,
+visible-VP-plus-production logistic, and a linear fit on the MLP's full inputs.
+The command below generates the fixed-seed greedy pilot and saves an offline
+checkpoint and a calibration summary under `data/training/`.
+
+```bash
+python -m catan_ml.value_baseline --generate --dataset data/training/t43-value-control-pilot --checkpoint data/training/t43-value-control.json --summary data/training/t43-value-control.summary.json
+```
+
+With existing T4.1 shards, omit `--generate` and set `--dataset` to the shard
+directory. Cap-truncated games contribute to dataset counts and have no target
+in the comparison. The optional `--margin-weight` defaults to zero and uses
+real final VP margins from the same `--generate` run when enabled. The margin
+head is used during training only. See the [T4.3 report](ml/T4.3-value-baseline.md)
+for the data, feature definitions and reliability bins.
+
 ## Profiles
 
 | Setting | `quick` | `offline` |
@@ -138,6 +156,15 @@ Names alone don't show a change of meaning. In `value_network.py`, bump
 scaling, and `ACTION_LABEL_VERSION` when an action maps to a different label.
 `tests/ml/test_encoding_golden.py` fails until you do; see
 `tests/ml/encoding_golden.py` for re-recording.
+
+The offline T4.3 encoder has its own feature schema version in
+`catan_ml/observation_features.py`. Its format-2 checkpoints declare
+`source: "observation"` and have a null action schema. Load them with
+`catan_ml.observation_value.load_observation_value`. The MCTS checkpoint loader
+expects the version-1 `full_state` feature schema and its existing policy head.
+The golden test also pins observation vectors from both seats. If the offline
+feature order or meaning changes, bump that encoder's `FEATURE_SCHEMA_VERSION`
+and run `python tests/ml/encoding_golden.py`.
 
 ## Measured throughput (this machine, 12 logical CPUs, 11 workers)
 
