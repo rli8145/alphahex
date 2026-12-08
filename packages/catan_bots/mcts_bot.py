@@ -175,6 +175,7 @@ class _Decision:
     stopped_by_deadline: bool = False
     proven_win: bool = False
     determinize_fallback: bool = False
+    phase: str | None = None
     policy: dict[str, float] | None = None
     root_evaluations: dict[Any, dict[str, Any]] | None = None
     search_root: _Node | None = None
@@ -229,8 +230,8 @@ class MCTSBot(Bot):
         self.last_policy_target: str | None = None
         self.last_policy_distribution: dict[str, float] | None = None
         self.last_root_evaluations: dict[str, dict[str, Any]] | None = None
-        # Times the search could not determinize the seat's observation and fell back to
-        # the true state (should stay 0; see _search_root_state).
+        # Times the search could not determinize the seat's observation and played its
+        # legal fallback instead (should stay 0; see _determinized_world).
         self.determinize_fallbacks = 0
         self.last_determinize_fallback = False
         # Root of the most recent search tree (None when no search ran); for tests/analysis.
@@ -286,7 +287,8 @@ class MCTSBot(Bot):
             finally:
                 _SEARCH_DEADLINE.reset(token)
         self._publish(decision, observation, legal_actions, start, deadline)
-        return action
+        # Hand back the caller's own Action object (search used the world's equal copies).
+        return {action_key(item): item for item in legal_actions}.get(action_key(action), action)
 
     def last_decision_info(self) -> dict[str, Any] | None:
         """JSON-serializable timing/search info for the most recent decision (T1.1 protocol).
@@ -319,8 +321,11 @@ class MCTSBot(Bot):
         deadline: float | None,
     ) -> None:
         end = time.perf_counter()
-        state = observation.get("_state")
-        phase = state.phase.name if state is not None else str(observation.get("phase", "UNKNOWN"))
+        phase = decision.phase or observation.get("phase")
+        if phase is None:
+            seat_observation = _seat_observation(observation)
+            phase = seat_observation["phase"] if seat_observation is not None else "UNKNOWN"
+        phase = str(phase)
         overshoot = None if deadline is None else max(0.0, end - deadline)
         info: dict[str, Any] = {
             "phase": phase,
@@ -366,36 +371,39 @@ class MCTSBot(Bot):
         rng: random.Random,
         deadline_mode: bool,
     ) -> Action:
+        # Decide from this seat's observation only (T2.5): the true GameState is never read.
+        seat_observation = _seat_observation(observation)
+        if seat_observation is not None:
+            decision.phase = str(seat_observation["phase"])
         if len(legal_actions) == 1:
             decision.record_policy({action_policy_label(legal_actions[0]): 1.0})
             return legal_actions[0]
-
-        state = observation.get("_state")
-        if state is None and "state" in observation:
-            state = GameState.from_dict(observation["state"])
-        if state is None:
+        if seat_observation is None:
             action = rng.choice(legal_actions)
             decision.record_policy({action_policy_label(action): 1.0})
             return action
 
-        player_id = observation["player_id"]
-        # History-free copy that keeps public dev-card totals (logged Year of Plenty,
-        # Monopoly and Road Building plays), so the seat's observation stays consistent.
-        state = state.clone_for_search()
-        if state.phase == Phase.DISCARD:
+        player_id = int(seat_observation["player_id"])
+        phase = Phase[seat_observation["phase"]]
+        if phase == Phase.DISCARD:
             action = _least_valuable_discard(legal_actions)
             decision.record_policy({action_policy_label(action): 1.0})
             return action
-        if state.phase in {Phase.ROLL, Phase.STEAL}:
+        if phase in {Phase.ROLL, Phase.STEAL}:
             decision.record_policy({action_policy_label(legal_actions[0]): 1.0})
             return legal_actions[0]
         # Search draws all chance (previews, rollouts, tie-breaks) from its own stream,
         # derived from the caller's RNG state without consuming it, so a preview can't
-        # replay the real dice/steal/draw outcome. Hidden information is never read: the
-        # search plays in a world sampled from this seat's observation (deck and the
-        # opponent's hidden dev cards drawn from the unseen pool).
+        # replay the real dice/steal/draw outcome. The search plays in a world sampled
+        # from the observation: opponent dev slots and the deck are drawn without
+        # replacement from the seat's unseen pool.
         rng = _search_rng(rng)
-        state, decision.determinize_fallback = _search_root_state(state, player_id, rng)
+        world = _determinized_world(seat_observation, legal_actions, rng)
+        if world is None:
+            decision.determinize_fallback = True
+            decision.record_policy({action_policy_label(decision.fallback): 1.0})
+            return decision.fallback
+        state, legal_actions = world
         # Stop at the first proven win and play it, whatever the clock says afterwards.
         winning_actions = _immediate_winning_actions(state, legal_actions, rng, first_only=True)
         if winning_actions:
@@ -715,43 +723,51 @@ def _search_rng(rng: random.Random) -> random.Random:
 STRICT_DETERMINIZE_ENV = "CATAN_SEARCH_STRICT_DETERMINIZE"
 
 
-def _search_root_state(state: GameState, player_id: int, rng: random.Random) -> tuple[GameState, bool]:
-    """The world the search plays in, built only from ``player_id``'s observation.
+def _seat_observation(observation: dict) -> dict | None:
+    """The v3 observation the bot decides from, or None when the caller gave neither.
 
-    ``determinize`` resamples the deck and the opponent's hidden development cards from
-    the seat's unseen pool (observation v3), so neither the deck order nor its true
-    composition, nor the opponent's actual cards, can influence the search. Full
-    observation-only search (beliefs over many worlds) is T2.5.
+    Callers should pass ``create_observation(state, seat)`` (the runner does). A private
+    ``_state`` riding along is ignored. Legacy callers that pass only ``_state`` (or a
+    serialized ``state``) get it converted to that seat's observation right here, at the
+    boundary, and nothing else reads it.
+    """
+    if "observation_version" in observation:
+        return {key: value for key, value in observation.items() if key != "_state"}
+    state = observation.get("_state")
+    if state is None and "state" in observation:
+        state = GameState.from_dict(observation["state"])
+    if state is None:
+        return None
+    return create_observation(state, int(observation["player_id"]))
 
-    ``state`` must keep public dev-card totals (``clone_for_search``, not a clone with the
-    log cleared). Returns ``(world, fell_back)``. Falling back means the observation was
-    inconsistent: it warns, is counted in the bot's telemetry, and raises when
+
+def _determinized_world(
+    seat_observation: dict, legal_actions: list[Action], rng: random.Random
+) -> tuple[GameState, list[Action]] | None:
+    """A world sampled from the observation, with its own legal actions.
+
+    ``determinize`` assigns the opponent's hidden dev slots and the deck from the unseen
+    pool without replacement. Legal actions are regenerated on that world (the search's
+    fast-path transitions require actions generated for the position) and must match the
+    caller's set. On an inconsistent observation this warns and returns None (the caller
+    plays its legal fallback; the true state is never consulted), or raises when
     ``CATAN_SEARCH_STRICT_DETERMINIZE=1`` (set for the search tests).
     """
     try:
-        return determinize(create_observation(state, player_id), rng), False
+        world = determinize(seat_observation, rng)
+        world_legal = get_legal_actions(world)
+        if {action_key(action) for action in world_legal} != {action_key(action) for action in legal_actions}:
+            raise ValueError("legal actions in the determinized world differ from the caller's")
+        return world, world_legal
     except ValueError as exc:
         if os.environ.get(STRICT_DETERMINIZE_ENV) == "1":
             raise
         warnings.warn(
-            f"search could not determinize the observation ({exc}); falling back to the true state",
+            f"search could not determinize the observation ({exc}); playing the legal fallback",
             RuntimeWarning,
             stacklevel=2,
         )
-        world = state.clone_for_search()
-        _determinize_dev_deck(world, rng)
-        return world, True
-
-
-def _determinize_dev_deck(state: GameState, rng: random.Random) -> None:
-    """Replace the hidden deck order with a search-only shuffle (in place, on a clone).
-
-    The deck is sorted first so the result depends only on its contents and ``rng``,
-    never on the real (hidden) order.
-    """
-    deck = sorted(state.dev_card_deck, key=lambda card: card.value)
-    rng.shuffle(deck)
-    state.dev_card_deck = deck
+        return None
 
 
 def _dev_card_outcomes(state: GameState, action: Action) -> list[tuple[float, GameState]] | None:
