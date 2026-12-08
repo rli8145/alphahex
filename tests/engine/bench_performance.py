@@ -10,7 +10,8 @@ from functools import partial
 from itertools import islice
 from random import Random
 from statistics import median
-from timeit import repeat
+from time import process_time
+from timeit import Timer, default_timer, repeat
 
 from catan_bots.mcts_bot import DEFAULT_WEIGHTS, MCTSBot
 from catan_engine import rules
@@ -85,8 +86,14 @@ def generate_and_apply(state, action_type, transition):
     return transition(state, action)
 
 
-def measure(operation, runs, iterations):
-    samples = repeat(operation, repeat=runs, number=iterations)
+def measure(operation, runs, iterations, timer=default_timer):
+    benchmark = Timer(operation, timer=timer)
+    if timer is process_time:
+        # Windows reports CPU time in ticks even when the clock advertises
+        # finer resolution. Keep fast operations above several ticks per sample.
+        while benchmark.timeit(number=iterations) < 0.125:
+            iterations *= 2
+    samples = benchmark.repeat(repeat=runs, number=iterations)
     with cProfile.Profile() as profile:
         operation()
     calls = {"occupied_nodes": 0, "occupied_edges": 0, "get_legal_actions": 0}
@@ -100,11 +107,16 @@ def measure(operation, runs, iterations):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--runs", type=int, default=9)
-    parser.add_argument("--iterations", type=int, default=250)
+    parser.add_argument("--iterations", type=int, default=250, help="minimum iterations per sample")
     parser.add_argument("--game-runs", type=int, default=3)
     parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--cpu-time", action="store_true", help="use process CPU time for repeated timings")
     args = parser.parse_args()
-    print("fixture   operation             us/op    calls (nodes, edges, legal generation)")
+    if args.runs < 1 or args.iterations < 1 or args.game_runs < 0:
+        parser.error("runs and iterations must be positive, and game runs must be nonnegative")
+    timer = process_time if args.cpu_time else default_timer
+    clock = "CPU" if args.cpu_time else "wall"
+    print(f"{clock} timing | fixture   operation             us/op    calls (nodes, edges, legal generation)")
     for name, state, action_type in fixtures(args.seed):
         action = next(action for action in rules.get_legal_actions(state) if action.type == action_type)
         if name == "MAIN":
@@ -130,16 +142,16 @@ def main():
                     cache.apply(search, action)
                     operations["reuse successor"] = partial(cache.apply, search, action)
         for label, operation in operations.items():
-            time_us, calls = measure(operation, args.runs, args.iterations)
+            time_us, calls = measure(operation, args.runs, args.iterations, timer)
             print(f"{name:9} {label:20} {time_us:8.2f}    {calls}")
     prefix = discard_prefix(args.seed)
     prefix_ms = median(repeat(prefix, repeat=args.runs, number=1)) * 1e3
     print(f"95-card discard, first 8 legal bundles (seed {args.seed}): {prefix_ms:.3f} ms")
     if args.game_runs:
         run_game = partial(fixed_seed_game, args.seed)
-        elapsed = median(repeat(run_game, repeat=args.game_runs, number=1))
+        elapsed = median(Timer(run_game, timer=timer).repeat(repeat=args.game_runs, number=1))
         winner, plies, turns = run_game()
-        print(f"fixed-simulation game (seed {args.seed}): {elapsed:.3f} s, winner {winner}, {plies} plies, {turns} turns")
+        print(f"fixed-simulation game (seed {args.seed}): {elapsed:.3f} {clock} s, winner {winner}, {plies} plies, {turns} turns")
 
 
 if __name__ == "__main__":
