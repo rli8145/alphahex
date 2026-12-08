@@ -50,7 +50,9 @@ class _RoadLength(NamedTuple):
 
 def calculate_longest_road(board: Board, state: GameState, player_id: int) -> int:
     """Return the road length, reusing a matching geometry and pieces snapshot."""
-    if board is not state.board or player_id not in (0, 1) or len(state.players) != 2:
+    if not isinstance(state, GameState) or not isinstance(board, Board) or board is not state.board:
+        return _recompute_longest_road(board, state, player_id)
+    if player_id not in (0, 1) or len(state.players) != 2:
         return _recompute_longest_road(board, state, player_id)
     player, opponent = state.players[player_id], state.players[1 - player_id]
     if not player.roads:
