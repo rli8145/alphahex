@@ -13,6 +13,7 @@ from statistics import NormalDist, mean, variance
 from catan_eval.arena import ARENA_REPORT_VERSION, _game_score, _percentile
 
 PILOT_SUMMARY_VERSION = 1
+LEGACY_ARENA_REPORT_VERSION = 2
 ALPHA = 0.05
 POWER = 0.80
 TARGET_SCORES = (0.55, 0.60, 0.65)
@@ -67,26 +68,30 @@ def _trace_digest(replay_path: Path) -> str:
 
 def _load_run(run_dir: Path) -> tuple[dict, list[dict]]:
     summary = json.loads((run_dir / "summary.json").read_text(encoding="utf-8"))
-    if summary["report_version"] not in (2, ARENA_REPORT_VERSION):
+    if summary["report_version"] not in (LEGACY_ARENA_REPORT_VERSION, ARENA_REPORT_VERSION):
         raise ValueError(f"unsupported arena report version in {run_dir}")
     with (run_dir / "games.jsonl").open(encoding="utf-8") as stream:
         games = [json.loads(line) for line in stream if line.strip()]
     if len(games) != summary["games"]:
         raise ValueError(f"arena summary and game records disagree on game count in {run_dir}")
     for game in games:
-        game["trace_digest"] = _trace_digest(run_dir / game["replay_path"])
+        path = game["replay_path"]
+        complete = path is not None and game.get("replay_complete", True)
+        game["trace_digest"] = _trace_digest(run_dir / path) if complete else None
     return summary, games
 
 
-def _seed_traces(summary: dict, games: list[dict]) -> tuple:
-    """Identify a run by its games, whichever names the agents were given."""
+def _seed_traces(summary: dict, games: list[dict]) -> tuple | None:
+    """Identify a run by its complete replay traces, independent of agent names."""
     traces = defaultdict(list)
     for game in games:
-        traces[game["seed"]].append(game["trace_digest"])
+        if (digest := game["trace_digest"]) is None:
+            return None
+        traces[game["seed"]].append(digest)
     return (summary["suite"], *((seed, tuple(sorted(traces[seed]))) for seed in summary["seeds"]))
 
 
-def _matchup(summary: dict, games: list[dict]) -> dict:
+def _matchup(summary: dict, games: list[dict], seed_traces: tuple | None) -> dict:
     scores = _pair_scores(games, summary["seeds"])
     paired = summary["paired"]
     if len(scores) != paired["complete_pairs"] or (mean(scores.values()) if scores else None) != paired["score"]:
@@ -108,7 +113,7 @@ def _matchup(summary: dict, games: list[dict]) -> dict:
         "mean_turns": mean(game["turn_count"] for game in games),
         # Both seatings played out identically, so each decisive pair scores 0.5
         # by construction and its variance says nothing about distinct agents.
-        "identical_seatings": all(len(set(traces)) == 1 for _, traces in _seed_traces(summary, games)[1:]),
+        "identical_seatings": seed_traces is not None and all(len(set(traces)) == 1 for _, traces in seed_traces[1:]),
     }
 
 
@@ -170,9 +175,10 @@ def _pass_summary(run_dirs: list[Path]) -> dict:
     runs = [_load_run(path) for path in run_dirs]
     matchups, seen = [], {}
     for summary, games in runs:
-        row = _matchup(summary, games)
+        seed_traces = _seed_traces(summary, games)
+        row = _matchup(summary, games, seed_traces)
         specs = [agent["spec"] for agent in row["agents"]]
-        original = seen.setdefault(_seed_traces(summary, games), specs)
+        original = seen.setdefault(seed_traces, specs) if seed_traces is not None else specs
         row["duplicate_of"] = None if original is specs else original
         matchups.append(row)
     return {"matchups": matchups, "agents": _agent_stats(runs)}

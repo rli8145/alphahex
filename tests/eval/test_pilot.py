@@ -6,6 +6,7 @@ import pytest
 from catan_eval.arena import ARENA_REPORT_VERSION, _summarize
 from catan_eval.pilot import (
     INDEPENDENT_PAIR_VARIANCE,
+    LEGACY_ARENA_REPORT_VERSION,
     PILOT_SUMMARY_VERSION,
     build_summary,
     main,
@@ -67,10 +68,11 @@ def _write_run(directory: Path, agents, pairs, *, suite="dev", report_version=AR
     games = ""
     for pair in pairs:
         for game in pair:
-            replay_path = f"replays/{game['seed']}-a{game['a_seat']}.json"
-            action = game.get("trace", [directory.name, game["seed"], game["a_seat"]])
-            replay = {"events": [{"action": action, "outcomes": []}], "result": {"final_state_digest": "x"}}
-            (directory / replay_path).write_text(json.dumps(replay), encoding="utf-8")
+            replay_path = game.get("replay_path", f"replays/{game['seed']}-a{game['a_seat']}.json")
+            if replay_path is not None:
+                action = game.get("trace", [directory.name, game["seed"], game["a_seat"]])
+                replay = {"events": [{"action": action, "outcomes": []}], "result": {"final_state_digest": "x"}}
+                (directory / replay_path).write_text(json.dumps(replay), encoding="utf-8")
             games += json.dumps({**game, "replay_path": replay_path}) + "\n"
     (directory / "games.jsonl").write_text(games, encoding="utf-8")
     return directory
@@ -84,7 +86,7 @@ def test_summary_scores_caps_as_draws_and_excludes_failed_pairs(tmp_path):
     ])
     follow_up = _write_run(tmp_path / "follow_up", ["legacy", "greedy"], [
         (_game(4, 0, 0), _game(4, 1, 0)),
-    ], suite="heldout", report_version=2)
+    ], suite="heldout", report_version=LEGACY_ARENA_REPORT_VERSION)
 
     report = build_summary([primary], [follow_up])
     row = report["pass1"]["matchups"][0]
@@ -106,6 +108,27 @@ def test_summary_scores_caps_as_draws_and_excludes_failed_pairs(tmp_path):
     assert greedy["latency_by_phase"]["MAIN"]["p50_s"] == pytest.approx(0.2)
     assert report["pass2"]["matchups"][0]["suite"] == "heldout"
     assert report["pass2"]["agents"]["legacy"]["games"] == 2
+
+
+def test_pilot_keeps_scored_results_and_skips_trace_comparison_when_replays_are_missing(tmp_path):
+    recorder_failure = {
+        **_game(1, 0, failure={"seat": 0, "kind": "recorder_error", "agent": None}),
+        "replay_path": None,
+    }
+    save_failure = {
+        **_game(2, 0, 0), "replay_path": None,
+        "replay_save_error": {"exception_type": "OSError", "message": "missing replay"},
+    }
+    pairs = [(recorder_failure, _game(1, 1, 1)), (save_failure, _game(2, 1, 1))]
+    primary = _write_run(tmp_path / "primary", ["legacy", "greedy"], pairs)
+    other = _write_run(tmp_path / "other", ["heuristic", "greedy"], pairs)
+
+    report = build_summary([primary, other])["pass1"]
+    for matchup in report["matchups"]:
+        assert matchup["pair_scores"] == {2: 1.0}
+        assert matchup["errors"] == {"recorder_error": 1, "replay_save_error": 1}
+        assert matchup["duplicate_of"] is None and not matchup["identical_seatings"]
+    assert all(agent["failures"] == {} for agent in report["agents"].values())
 
 
 def test_sizing_excludes_random_and_pools_by_degrees_of_freedom(tmp_path):

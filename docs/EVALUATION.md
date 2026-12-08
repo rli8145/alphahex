@@ -118,6 +118,33 @@ report shows the inclusive range.
 For a fresh held-out benchmark relative to the pilot, start at 20039 or later.
 The pilot ranges remain selectable for reproduction. [T1.8 pilot report](baselines/pilot-post-bank.md)
 
+### Recording and scoring errors
+
+Arena output uses report version 3. The pilot reader also accepts version 2.
+
+- `recorder_error` covers replay recorder setup, recording a move, or finalizing
+  the replay. The game record includes `failure.agent: null`, `phase`, `ply`,
+  `exception_type`, and `message`. Ply is one-based for a move, zero for setup of
+  the recorder, and the number of committed moves at finalization. A recorder
+  failure before a winner excludes that game and its pair from scoring. If the
+  engine has already decided a winner, the result and final VP count in both
+  scores. Either type makes the run invalid for gating.
+- `replay_complete` is false when recording fails. `replay_path` can point to
+  a reconstructable prefix, or it can be `null` if no replay is available.
+  Archives currently encode recorder faults using `kind: "crash"` and the
+  acting seat. The player view omits the detail that identifies the recorder
+  fault. A neutral replay failure kind is an engine follow-up.
+- Replays are written to a temporary file and published atomically. A failed save
+  leaves `replay_path: null`, `replay_complete: false`, and a separate
+  `replay_save_error` with the exception type and message. The game and pair
+  keep their gameplay scores, and the run is invalid for gating. The pilot can
+  score games with missing replays and skips trace comparisons for those runs.
+- Agent telemetry must be JSON-safe, including finite numbers and string object
+  keys. Invalid replay telemetry is omitted and logged in the decision's
+  `telemetry_error` field. Reports count these omissions by agent. The
+  move, replay event, and scores are retained, and the warning alone does not
+  invalidate gating.
+
 ### Output layout
 
 ```text
