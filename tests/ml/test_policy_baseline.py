@@ -7,10 +7,11 @@ torch = pytest.importorskip("torch")
 
 import numpy as np
 
+from catan_engine.chance import derive_seed
 from catan_engine.state import GameConfig
 from catan_eval.runner import play_game
 from catan_ml.dataset import TrainingDataset
-from catan_ml.policy_baseline import main, read_policy_splits, run_policy_baseline
+from catan_ml.policy_baseline import _matching_generation, main, read_policy_splits, run_policy_baseline
 from catan_ml.policy_games import FairGreedyTeacher, generate_policy_games
 from catan_ml.policy_metrics import fit_type_prior, listed_row, type_prior_rows, uniform_rows
 from catan_ml.policy_model import load_policy_model
@@ -103,8 +104,10 @@ def _relabel(source, root, change):
     target = TrainingDataset(root)
     for shard in source.manifest()["games"]:
         rows = sorted((row for row in records if row["game"] == shard["game"]), key=lambda row: row["ply"])
+        changed = [change(row) for row in rows]
         target.append_game(
-            shard["game"], [change(row) for row in rows], winner=shard["winner"], truncated=shard["truncated"],
+            changed[0]["game"] if changed else shard["game"], changed,
+            winner=shard["winner"], truncated=shard["truncated"],
         )
     (target.root / "generation.json").write_bytes((source.root / "generation.json").read_bytes())
     return target
@@ -129,6 +132,50 @@ def test_the_report_describes_the_pilot_teacher_only_for_its_rows(dataset, tmp_p
     assert summary["generation"] is not None
     assert "20498–20499 were also used by a smoke run" in report
     assert "from seed 20128 onward" in report
+
+
+def _shift_heldout(row):
+    """The same rows and teacher, filed under held-out seeds 64 later."""
+    game = row["game"]
+    if game["board_suite"] != "heldout":
+        return row
+    seed = game["seeds"]["runner_seed"] + 64
+    moved = {
+        **game, "game_id": f"moved-{seed}",
+        "seeds": {"runner_seed": seed, "board_seed": derive_seed(seed, "board")},
+    }
+    return dict(row, game=moved)
+
+
+def test_a_generation_file_matches_only_the_shards_it_was_written_for(dataset, tmp_path):
+    original = _matching_generation(dataset.root)
+    assert original["splits"]["eval"]["first_seed"] == 20_064
+    # Publishing the same games again changes only their write times.
+    assert _matching_generation(_relabel(dataset, tmp_path / "copy", dict).root) == original
+
+    shifted = _relabel(dataset, tmp_path / "shifted", _shift_heldout)
+    _, stats = read_policy_splits(shifted)
+    assert stats["eval"]["first_seed"] == 20_128
+    assert stats["eval"]["rows"] == original["splits"]["eval"]["recorded"]
+    assert _matching_generation(shifted.root) is None
+
+    partial = _relabel(dataset, tmp_path / "partial", dict)
+    next(partial.root.glob("game-*.jsonl")).unlink()
+    assert _matching_generation(partial.root) is None
+
+    unbound = _relabel(dataset, tmp_path / "unbound", dict)
+    sidecar = unbound.root / "generation.json"
+    legacy = {key: value for key, value in original.items() if key not in ("version", "shards_digest")}
+    sidecar.write_text(json.dumps(legacy), encoding="utf-8")
+    assert _matching_generation(unbound.root) is None
+
+
+def test_generating_the_same_games_again_gives_the_same_digest(dataset, tmp_path):
+    again = TrainingDataset(tmp_path / "again")
+    summary = generate_policy_games(
+        again, train_games=2, validation_games=1, eval_games=2, max_turns=16, train_stride=3, eval_stride=3,
+    )
+    assert summary["shards_digest"] == _matching_generation(dataset.root)["shards_digest"]
 
 
 def test_the_report_takes_search_targets_from_provenance(dataset, tmp_path):

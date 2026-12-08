@@ -30,12 +30,14 @@ from .policy_checkpoint import ACTION_ENCODING_VERSION, ACTION_FEATURE_VERSION, 
 from .policy_games import (
     FIRST_UNUSED_HELDOUT_SEED,
     GENERATION_FILE,
+    GENERATION_VERSION,
     PILOT_LAST_HELDOUT_SEED,
     POLICY_SUITE_SPLITS,
     SMOKE_HELDOUT_SEEDS,
     TEACHER_VERSION,
     FairGreedyTeacher,
     generate_policy_games,
+    shard_set_digest,
 )
 from .policy_metrics import (
     fit_type_prior,
@@ -130,17 +132,14 @@ def read_policy_splits(
     return encoded, stats
 
 
-def _matching_generation(path: Path, splits: dict, teacher: dict) -> dict | None:
-    """The generator's summary, unless the rows read are not the ones it wrote."""
+def _matching_generation(root: Path) -> dict | None:
+    """The generator's summary, only if the dataset holds exactly the shards it wrote."""
+    path = root / GENERATION_FILE
     if not path.exists():
         return None
     generation = json.loads(path.read_text(encoding="utf-8"))
-    for split, stats in splits.items():
-        if stats["rows"] != generation["splits"][split]["recorded"] or any(
-            (source["agent_spec"], source["agent_digest"]) != (teacher["agent_spec"], teacher["agent_digest"])
-            for source in stats["provenance"]
-        ):
-            return None
+    if generation.get("version") != GENERATION_VERSION or generation.get("shards_digest") != shard_set_digest(root):
+        return None
     return generation
 
 
@@ -260,7 +259,7 @@ def run_policy_baseline(
     teacher = {
         "agent_spec": identity["spec"], "agent_digest": identity["model_digest"], "version": TEACHER_VERSION,
     }
-    generation = _matching_generation(dataset.root / GENERATION_FILE, splits, teacher)
+    generation = _matching_generation(dataset.root)
     return {
         "version": SUMMARY_VERSION,
         "task": "T4.4",

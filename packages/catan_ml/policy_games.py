@@ -41,6 +41,8 @@ FIRST_UNUSED_HELDOUT_SEED = 20_064
 PILOT_LAST_HELDOUT_SEED = 20_127
 SMOKE_HELDOUT_SEEDS = (20_498, 20_499)
 GENERATION_FILE = "generation.json"
+# Version 2 binds the summary to its shards with shards_digest.
+GENERATION_VERSION = 2
 
 
 def _seat_observation(observation: dict, legal_actions: list[Action]) -> Observation:
@@ -121,6 +123,22 @@ def _play_one(job: tuple[str, str, int, int, int]) -> dict:
     }
 
 
+def shard_set_digest(root: str | Path) -> str:
+    """Identify a dataset's shards by name and content.
+
+    Each header's write time is left out, so generating the same games again
+    gives the same digest.
+    """
+    digest = hashlib.sha256()
+    for path in sorted(Path(root).glob("game-*.jsonl"), key=lambda path: path.name):
+        first_line, _, rows = path.read_bytes().partition(b"\n")
+        header = json.loads(first_line)
+        header.pop("written_at_ns", None)
+        content = hashlib.sha256(json.dumps(header, sort_keys=True).encode("utf-8") + b"\n" + rows)
+        digest.update(f"{path.name} {content.hexdigest()};".encode("utf-8"))
+    return digest.hexdigest()
+
+
 def _check_seeds(train: range, validation: range, evaluation: range) -> None:
     for name, seeds in (("train", train), ("validation", validation)):
         for suite, arena_seeds in SUITES.items():
@@ -186,6 +204,7 @@ def generate_policy_games(
             "unforced_decisions": totals["choices"], "recorded": totals["recorded"],
         }
     summary = {
+        "version": GENERATION_VERSION, "shards_digest": shard_set_digest(dataset.root),
         "teacher": TEACHER_NAME, "teacher_version": TEACHER_VERSION, "max_turns": max_turns,
         "train_stride": train_stride, "eval_stride": eval_stride, "splits": splits,
     }
