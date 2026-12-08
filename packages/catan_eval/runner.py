@@ -17,7 +17,7 @@ from catan_engine.replay import FailureKind, Replay, ReplayFailure, ReplayRecord
 from catan_engine.rules import apply_action, get_legal_actions
 from catan_engine.scoring import total_vp
 from catan_engine.state import GameConfig, GameState, initialize_game
-from catan_eval.agents import Agent, AgentIdentity, create_agent
+from catan_eval.agents import Agent, AgentIdentity, _RegisteredAgent, create_agent
 
 RUNNER_TELEMETRY_VERSION = 1
 
@@ -161,9 +161,9 @@ def play_game(
             stop_reason = StopReason.ACTION_CAP
             break
 
-        # The compatibility state is private to this decision. Verify it after
-        # the agent returns so even nested mutation leaves the engine untouched.
-        agent_state = deepcopy(state)
+        bot = bots[state.current_player]
+        # Only the frozen legacy adapter gets a detached private snapshot.
+        legacy_state = deepcopy(state) if isinstance(bot, _RegisteredAgent) and bot.name == "legacy" else None
         started = perf_counter()
         seat, phase = state.current_player, state.phase
         legal = get_legal_actions(state)
@@ -171,8 +171,8 @@ def play_game(
             failure = GameFailure("empty_legal_set", seat, phase, "nonterminal state has no legal actions")
             break
         observation = create_observation(state, seat)
-        observation["_state"] = agent_state
-        bot = bots[seat]
+        if legacy_state is not None:
+            observation["_state"] = legacy_state
         deadline = started + deadline_s if deadline_s is not None else None
         asked = deadline is None or perf_counter() < deadline
         try:
@@ -188,7 +188,7 @@ def play_game(
             break
 
         ended = perf_counter()
-        if agent_state != state:
+        if legacy_state is not None and legacy_state != state:
             decisions.append(Decision(seat, phase, ended - started))
             failure = GameFailure("agent_crash", seat, phase, "agent mutated its observation state")
             break

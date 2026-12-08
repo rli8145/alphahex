@@ -21,6 +21,8 @@ from catan_engine import (
     initialize_game,
     simulator,
 )
+from catan_engine.observation import create_observation, determinize
+from catan_engine.scoring import total_vp
 from catan_eval import AGENT_REGISTRY_VERSION, create_agent
 from catan_eval import agents
 
@@ -98,6 +100,47 @@ def test_nn_is_reserved():
         create_agent("nn:ckpt=model.json,sims=4")
 
 
+@pytest.mark.usefixtures("no_live_checkpoint")
+@pytest.mark.parametrize("spec", ["random", "greedy", "heuristic:it=1,d=1,b=2", "mcts", "optimal"])
+@pytest.mark.parametrize("hidden_change", ["deck order", "old dev hand", "new dev hand"])
+def test_registered_agents_ignore_hidden_state(spec, hidden_change):
+    state = initialize_game(config=GameConfig(starting_player=0), seed=3)
+    state.phase = Phase.MAIN
+    state.players[0].resources.update({Resource.ORE: 1, Resource.WOOL: 1, Resource.GRAIN: 1})
+    state.dev_card_deck.remove(DevCard.KNIGHT)
+    if hidden_change == "deck order":
+        state.dev_card_deck.insert(0, DevCard.KNIGHT)
+        alternate = state.clone()
+        vp_index = alternate.dev_card_deck.index(DevCard.VICTORY_POINT)
+        alternate.dev_card_deck[0], alternate.dev_card_deck[vp_index] = (
+            alternate.dev_card_deck[vp_index], alternate.dev_card_deck[0]
+        )
+    else:
+        hand = "dev_cards" if hidden_change == "old dev hand" else "new_dev_cards"
+        getattr(state.players[1], hand)[DevCard.KNIGHT] = 1
+        alternate = state.clone()
+        alternate_hand = getattr(alternate.players[1], hand)
+        alternate_hand[DevCard.KNIGHT] = 0
+        alternate_hand[DevCard.VICTORY_POINT] = 1
+        alternate.dev_card_deck[alternate.dev_card_deck.index(DevCard.VICTORY_POINT)] = DevCard.KNIGHT
+        assert total_vp(alternate, 1) == total_vp(state, 1) + 1
+
+    observation = create_observation(state, 0)
+    legal = get_legal_actions(state)
+    assert observation == create_observation(alternate, 0)
+    assert legal == get_legal_actions(alternate)
+    assert {action.type for action in legal} == {ActionType.BUY_DEV_CARD, ActionType.END_TURN}
+
+    agent = create_agent(spec)
+    expected = agent.choose_action(observation, legal, random.Random(0))
+    expected_info = agent.last_decision_info()
+    for private in (state, alternate):
+        # The API still attaches a snapshot. It must have no effect on play.
+        agent.reset(0)
+        assert agent.choose_action({**observation, "_state": private}, legal, random.Random(0)) == expected
+        assert agent.last_decision_info() == expected_info
+
+
 def test_greedy_evaluates_all_actions_from_same_rng_state(monkeypatch):
     state = initialize_game(config=GameConfig(starting_player=0), seed=0)
     state.action_log.append({"prior": "action"})
@@ -114,7 +157,7 @@ def test_greedy_evaluates_all_actions_from_same_rng_state(monkeypatch):
         return apply_action(trial_root, action, trial_rng)
 
     monkeypatch.setattr(agents, "apply_action", apply_and_record)
-    chosen = create_agent("greedy").choose_action({"_state": state, "player_id": 0}, legal_actions, rng)
+    chosen = create_agent("greedy").choose_action(create_observation(state, 0), legal_actions, rng)
 
     assert len(legal_actions) > 1
     trial_state = trials[0][1]
@@ -147,7 +190,7 @@ def test_greedy_uses_discard_heuristic_without_trials(monkeypatch):
     monkeypatch.setattr(agents, "apply_action", unexpected_trial)
     rng = random.Random(0)
     rng_state = rng.getstate()
-    action = create_agent("greedy").choose_action({"_state": state, "player_id": 0}, legal_actions, rng)
+    action = create_agent("greedy").choose_action(create_observation(state, 0), legal_actions, rng)
     assert len(legal_actions) > 1
     assert action in legal_actions
     assert action.payload["resources"] == {"LUMBER": 5}
@@ -158,6 +201,7 @@ def test_greedy_knight_trial_does_not_see_actual_steal(monkeypatch):
     state = initialize_game(config=GameConfig(friendly_robber=False, starting_player=0), seed=0)
     state.phase = Phase.MAIN
     state.players[0].dev_cards[DevCard.KNIGHT] = 1
+    state.dev_card_deck.remove(DevCard.KNIGHT)
     hex_id = next(hex_id for hex_id in state.board.hexes if hex_id != state.board.robber_hex_id)
     state.players[1].settlements.add(state.board.hexes[hex_id].node_ids[0])
     state.players[1].resources.update({Resource.LUMBER: 1, Resource.ORE: 1})
@@ -175,7 +219,7 @@ def test_greedy_knight_trial_does_not_see_actual_steal(monkeypatch):
         return successor
 
     monkeypatch.setattr(agents, "apply_action", record_steal)
-    action = create_agent("greedy").choose_action({"_state": state, "player_id": 0}, legal_actions, rng)
+    action = create_agent("greedy").choose_action(create_observation(state, 0), legal_actions, rng)
     assert action in legal_actions
     assert action.action_type == ActionType.PLAY_KNIGHT
     assert rng.getstate() == original_rng_state
@@ -225,11 +269,13 @@ def test_heuristic_specs_normalize_defaults_and_leading_zeroes():
 
 
 @pytest.mark.usefixtures("no_live_checkpoint")
-def test_mcts_aliases_match_existing_fixed_seed_decision():
+def test_mcts_aliases_match_search_on_the_sampled_world():
     state = initialize_game(config=GameConfig(starting_player=0), seed=0)
-    observation = {"_state": state, "player_id": 0}
+    observation = create_observation(state, 0)
     legal_actions = get_legal_actions(state)
-    expected = create_bot("mcts").choose_action(observation, legal_actions, random.Random(0))
+    rng = random.Random(0)
+    sampled = determinize(observation, rng)
+    expected = create_bot("mcts").choose_action({"_state": sampled, "player_id": 0}, legal_actions, rng)
     canonical = create_agent("mcts").describe()
     for spec in ("mcts", " OPTIMAL "):
         agent = create_agent(spec)
@@ -372,7 +418,7 @@ def test_registered_search_honors_short_deadline():
     agent = create_agent("heuristic:it=100,d=6,b=6")
     started = perf_counter()
     action = agent.choose_action(
-        {"_state": state, "phase": state.phase.name, "player_id": state.current_player},
+        create_observation(state, state.current_player),
         legal, random.Random(0), deadline=started + 0.05,
     )
     assert action in legal

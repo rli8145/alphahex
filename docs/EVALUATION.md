@@ -28,14 +28,21 @@ API, trainer) builds agents the same way.
 | Spec | Agent | Purpose |
 | --- | --- | --- |
 | `random` | uniform over legal actions | floor, sanity check |
-| `greedy` | 1-ply: apply each legal action, pick the best `_evaluate_state` | cheap heuristic floor without search |
+| `greedy` | One-ply heuristic scoring in a world sampled from the acting seat's observation | cheap heuristic floor without search |
 | `heuristic:it=4,d=6,b=6` | current `MCTSBot(use_value_network=False)` | **the current production bot**. Parameterized budget |
+| `legacy` | Frozen T0.3 MCTS with a private state snapshot | historical comparison |
 | `nn:ckpt=PATH,sims=200` | NN-guided MCTS from a checkpoint | candidate / champion |
 | `policy:ckpt=PATH` | argmax of the NN policy over legal actions, no search | isolates policy quality |
 | `value:ckpt=PATH` | 1-ply on NN value, no search | isolates value quality |
 
 Specs are strings so they can go in CLI flags, JSON reports and API query
 params (`?bot=nn:ckpt=live,sims=200`).
+
+The runner gives agents the acting seat's observation and its legal actions. The
+`greedy`, `heuristic`, `mcts`, and `optimal` agents sample hypothetical opponent
+development cards and deck order using their own RNG. `random` uses only the
+legal actions. The frozen `legacy` adapter alone receives a private snapshot
+to preserve the historical baseline.
 
 ## Match protocol
 

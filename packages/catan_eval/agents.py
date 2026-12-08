@@ -18,6 +18,7 @@ from typing import Any, Protocol, TypedDict
 from catan_bots import EvaluationWeights, MCTSBot, ValueNetwork, create_bot, load_value_network
 from catan_bots.mcts_bot import DEFAULT_WEIGHTS, _action_tactical_value, _evaluate_state, _least_valuable_discard
 from catan_engine.actions import Action, Phase
+from catan_engine.observation import determinize
 from catan_engine.rules import apply_action
 
 AGENT_REGISTRY_VERSION = 1
@@ -67,8 +68,8 @@ class Agent(Protocol):
         """Choose from a nonempty legal list using the supplied RNG without mutating game state.
 
         The optional deadline is an absolute time.perf_counter() value in seconds.
-        Until T2.3/T2.5, state-based agents may use the simulator's private
-        observation["_state"] field. Callers own the observation and actions.
+        Callers provide the acting seat's observation and own the actions.
+        The frozen legacy adapter also receives a private state snapshot.
         """
         ...
 
@@ -300,21 +301,19 @@ def _choose_random(observation: dict, legal_actions: list[Action], rng: random.R
 def _choose_greedy(
     observation: dict, legal_actions: list[Action], rng: random.Random, *, weights: EvaluationWeights
 ) -> Action:
-    state = observation.get("_state")
-    phase = state.phase if state is not None else observation.get("phase")
-    if len(legal_actions) == 1 or phase == Phase.ROLL:
+    phase = observation.get("phase")
+    if len(legal_actions) == 1 or phase == Phase.ROLL.name:
         return legal_actions[0]
-    if phase == Phase.DISCARD:
+    if phase == Phase.DISCARD.name:
         return _least_valuable_discard(legal_actions)
 
-    state = observation["_state"].clone()
-    state.action_log = []
     player_id = observation["player_id"]
     trial_rng = random.Random(0)
     trial_rng.setstate(rng.getstate())
-    # Reseed from a private copy so hypothetical steals don't reuse the real
-    # outcome while the simulator still shares its RNG with agents (T1.2/T1.5).
-    trial_rng.seed(trial_rng.getrandbits(128) ^ 0x9E3779B9)
+    # Keep the preview chance stream stable and compare every move in one sampled world.
+    preview_seed = trial_rng.getrandbits(128) ^ 0x9E3779B9
+    state = determinize(observation, trial_rng)
+    trial_rng.seed(preview_seed)
     trial_state = trial_rng.getstate()
 
     def score(action: Action) -> float:
@@ -325,6 +324,17 @@ def _choose_greedy(
         )
 
     return max(legal_actions, key=score)
+
+
+def _choose_sampled_search(
+    choose: Callable[..., Action], observation: dict, legal_actions: list[Action], rng: random.Random, **kwargs: Any
+) -> Action:
+    # MCTSBot expects a state for its search. Give it a hypothetical root
+    # derived from the public observation and the agent RNG alone.
+    search_observation = {}
+    if len(legal_actions) > 1:
+        search_observation = {"player_id": observation["player_id"], "_state": determinize(observation, rng)}
+    return choose(search_observation, legal_actions, rng, **kwargs)
 
 
 def _snapshot_network(network: ValueNetwork | None) -> ValueNetwork | None:
@@ -360,12 +370,13 @@ def _search_agent(name: str, requested_spec: str, bot: Any, *, reload: bool = Fa
         else {}
     )
     spec = str(AgentSpec(name, options))
+    choose = bot.choose_action if name == "legacy" else partial(_choose_sampled_search, bot.choose_action)
     return _RegisteredAgent(
         name,
         requested_spec,
         spec,
         settings,
-        bot.choose_action,
+        choose,
         _search_bot=bot,
         _forwards_deadline="deadline" in signature(bot.choose_action).parameters,
         _reload=reload,

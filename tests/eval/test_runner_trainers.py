@@ -43,7 +43,7 @@ def test_weight_trainer_scores_caps_as_draws():
 def test_failed_self_play_discards_already_recorded_examples(monkeypatch):
     class FailingAgent:
         def choose_action(self, observation, actions, rng):
-            if observation["_state"].action_log:
+            if extracted:
                 raise RuntimeError("failure after one successful decision")
             return actions[0]
 
