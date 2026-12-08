@@ -4,7 +4,7 @@ import pytest
 
 from catan_engine.actions import Action, ActionType
 from catan_engine.chance import SeededChance, derive_seed
-from catan_engine.observation import OBSERVATION_VERSION
+from catan_engine.observation import OBSERVATION_VERSION, determinize
 from catan_engine.replay import StopReason, decode_replay, encode_replay, reconstruct
 from catan_engine.robber import eligible_steal_targets
 from catan_engine.rules import roll_context
@@ -27,14 +27,15 @@ class FixedAgent:
             self.first_draw = rng.random()
         for _ in range(self.draws):
             rng.random()
-        state = observation["_state"]
+        assert "_state" not in observation
         for action in legal:
             if action.type == ActionType.BUY_DEV_CARD:
                 return action
-            if action.type == ActionType.MOVE_ROBBER and eligible_steal_targets(
-                state, action.payload["hex_id"], action.player_id
-            ):
-                return action
+        if legal[0].type == ActionType.MOVE_ROBBER:
+            state = determinize(observation, random.Random(0))
+            for action in legal:
+                if eligible_steal_targets(state, action.payload["hex_id"], action.player_id):
+                    return action
         return legal[0]
 
     def last_decision_info(self):
@@ -193,13 +194,29 @@ def test_deadline_fallback_is_legal_and_reported_separately():
     assert game.replay.events[0].telemetry["fallback"]
 
 
-def test_runner_rejects_mutation_and_preserves_recorded_state():
-    class MutatingAgent(FixedAgent):
-        def choose_action(self, observation, legal, rng):
-            observation["_state"].players[0].settlements.add(7)
-            return legal[0]
+def test_wrapped_legacy_fails_without_a_private_snapshot():
+    class WrappedLegacy:
+        def __init__(self):
+            self.legacy = runner.create_agent("legacy")
 
-    game = runner.play_game((MutatingAgent(), MutatingAgent()), seed=0, record_replay=True)
+        def choose_action(self, observation, legal, rng):
+            return self.legacy.choose_action(observation, legal, rng)
+
+    game = runner.play_game((WrappedLegacy(), "random"), seed=0, starting_player=0)
+    assert game.stop_reason == StopReason.ERROR
+    assert game.failure.kind == "agent_crash"
+    assert "Frozen legacy requires a private _state snapshot" in game.failure.message
+    assert not game.state.action_log
+
+
+def test_runner_rejects_legacy_mutation_and_preserves_recorded_state(monkeypatch):
+    def mutate(observation, legal, rng):
+        observation["_state"].players[0].settlements.add(7)
+        return legal[0]
+
+    legacy = runner.create_agent("legacy")
+    monkeypatch.setattr(legacy, "_choose", mutate)
+    game = runner.play_game((legacy, legacy), seed=0, record_replay=True)
     assert game.stop_reason == StopReason.ERROR
     assert game.failure.kind == "agent_crash"
     assert "mutated" in game.failure.message

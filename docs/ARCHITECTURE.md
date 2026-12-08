@@ -18,7 +18,7 @@ packages/
     scoring.py         VP, longest road (DFS), largest army, award updates
     dice.py            normal dice + optional "balanced" anti-streak dice
     dev_cards.py       25-card deck, helpers
-    observation.py     per-player observation dict (used by the API, not by bots)
+    observation.py     seat observations and sampling consistent hidden worlds
     simulator.py       run_game / run_many_games CLI (agent vs agent)
     replay.py          JSON replay files under data/replays/
     validation.py      deterministic rule smoke checks (python -m catan_engine.validation)
@@ -52,7 +52,7 @@ POST /games/action ------------------>  look up game_id and check ply
                                         apply_action(state, action, rng) -------->  is_legal_action() + mutate clone
                          <------------  updated human view and public action
 while bot to move:
-POST /games/bot-step ---------------->  _BOT.choose_action(obs + "_state": full state) -> MCTS search (0.1-30 s)
+POST /games/bot-step ---------------->  _BOT.choose_action(seat observation, legal, rng) -> MCTS search (0.1-30 s)
                                         apply_action(...)
                          <------------  updated human view and public action
 ```
@@ -62,7 +62,11 @@ Key properties:
 - The API keeps the full `GameState` in memory for local play. The browser
   receives the seat 0 observation and the public part of the latest action.
   See [API.md](API.md#trust-model).
-- **The bot is a module-level singleton** (`_BOT = create_bot("mcts")`) using
+- The registered bot uses the acting seat's observation and samples a search
+  world with the RNG supplied by its caller. The eval runner supplies separate
+  RNG streams for each agent and the game. It gives a private state snapshot
+  only to the frozen `legacy` adapter for historical comparisons.
+- **The bot is a module-level singleton** (`_BOT = create_agent("mcts", reload=True)`) using
   `MCTSBot()` defaults: 4 iterations, rollout depth 6, branch limit 6. It loads
   the NN only if `packages/catan_bots/mcts_value_network.json` exists *and* is
   marked `training.serving_ready`. That file is gitignored and listed in
@@ -105,7 +109,8 @@ objects with a `seat` and the number of resources that seat must discard in
 ## Bot design (MCTSBot)
 
 ```text
-choose_action(observation{"_state"}, legal_actions, rng)
+choose_action(seat_observation, legal_actions, agent_rng)
+ |-- registry samples a hypothetical search root for multi-action choices
  |-- forced: 1 legal action / ROLL / STEAL -> first action;  DISCARD -> static "dump lumber first"
  |-- budget = _effective_budget(phase)        setup/robber/near-win phases get 10-24 iterations
  |-- root candidates = _candidate_actions()   prune to branch_limit:

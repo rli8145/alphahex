@@ -28,14 +28,26 @@ API, trainer) builds agents the same way.
 | Spec | Agent | Purpose |
 | --- | --- | --- |
 | `random` | uniform over legal actions | floor, sanity check |
-| `greedy` | 1-ply: apply each legal action, pick the best `_evaluate_state` | cheap heuristic floor without search |
+| `greedy` | One-ply heuristic scoring in a world sampled from the acting seat's observation | cheap heuristic floor without search |
 | `heuristic:it=4,d=6,b=6` | current `MCTSBot(use_value_network=False)` | **the current production bot**. Parameterized budget |
+| `legacy` | Frozen T0.3 MCTS with a private state snapshot | historical comparison |
 | `nn:ckpt=PATH,sims=200` | NN-guided MCTS from a checkpoint | candidate / champion |
 | `policy:ckpt=PATH` | argmax of the NN policy over legal actions, no search | isolates policy quality |
 | `value:ckpt=PATH` | 1-ply on NN value, no search | isolates value quality |
 
 Specs are strings so they can go in CLI flags, JSON reports and API query
 params (`?bot=nn:ckpt=live,sims=200`).
+
+The runner gives agents the acting seat's observation and its legal actions. The
+`greedy`, `heuristic`, `mcts`, and `optimal` agents sample hypothetical opponent
+development cards and deck order using their own RNG. `random` uses only the
+legal actions. The frozen `legacy` adapter alone receives a private snapshot
+to preserve the historical baseline.
+
+Registry version 2 identifies the observation-based agents in replay headers.
+The version is included in the model digest used by training rows. Greedy
+samples a fresh hypothetical world whenever it previews actions and shares
+that world across the candidates for the move.
 
 ## Match protocol
 
@@ -116,7 +128,37 @@ report shows the inclusive range.
 | `heldout` | 20000–20499 | 20000–20038 |
 
 For a fresh held-out benchmark relative to the pilot, start at 20039 or later.
-The pilot ranges remain selectable for reproduction. [T1.8 pilot report](baselines/pilot-post-bank.md)
+The pilot ranges remain selectable for reproduction. The pilot's `greedy` and `heuristic`
+results came from agent registry v1 and do not reproduce at registry v2 (T2.5b), which
+changed both agents to decide from seat observations. [T1.8 pilot report](baselines/pilot-post-bank.md)
+
+### T2.5b observation-based agents
+
+Both comparisons used dev seeds 10100–10119 with both seat assignments per
+seed. `heuristic` used the default fixed budget of 4 iterations, rollout
+depth 6, and branch limit 6.
+
+| Agent vs frozen `legacy` | Wins | Draws | Losses | Paired score | 95% bootstrap interval | Truncations | Errors |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `greedy` | 34 | 0 | 6 | 85.0% | 75.0%–95.0% | 0 | 0 |
+| `heuristic` | 23 | 0 | 17 | 57.5% | 50.0%–65.0% | 0 | 0 |
+
+The fixed-seed `heuristic` comparison used 20 decisions from each baseline
+self-play game on seeds 10100–10103. At each position both versions received
+the same legal actions and started from the same seat RNG state. Nine of 80
+decisions changed from the `0dc0bb1` baseline.
+
+| Seed | Ply (zero-based) | Seat | Baseline | Observation-based |
+| ---: | ---: | ---: | --- | --- |
+| 10101 | 2 | 1 | Place settlement at node 20 | Place settlement at node 34 |
+| 10101 | 9 | 0 | Build road at edge 53 | Build road at edge 55 |
+| 10101 | 12 | 1 | Move robber to hex 17 | Move robber to hex 2 |
+| 10102 | 6 | 0 | Place settlement at node 40 | Place settlement at node 44 |
+| 10102 | 12 | 1 | Buy development card | End turn |
+| 10102 | 15 | 0 | Move robber to hex 3 | Move robber to hex 0 |
+| 10102 | 17 | 0 | Build road at edge 41 | Build road at edge 46 |
+| 10103 | 2 | 1 | Place settlement at node 33 | Place settlement at node 16 |
+| 10103 | 16 | 1 | End turn | Buy development card |
 
 ### Recording and scoring errors
 

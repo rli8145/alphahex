@@ -28,6 +28,7 @@ from catan_bots.value_network import (  # noqa: E402
     extract_state_features,
 )
 from catan_engine.actions import Action, ActionType, Phase  # noqa: E402
+from catan_engine.chance import SeededChance  # noqa: E402
 from catan_engine.dev_cards import DevCard  # noqa: E402
 from catan_engine.observation import create_observation  # noqa: E402
 from catan_engine.resources import Resource  # noqa: E402
@@ -76,19 +77,21 @@ def _record_states() -> list[dict]:
     """Snapshots of one greedy game, then a hand-edited copy that exercises rarer features."""
     state = initialize_game(seed=7)
     agent = create_agent("greedy")
-    rng = random.Random(7)
+    agent_rng = random.Random(7)
+    chance = SeededChance(7)
     states = []
     for ply in range(401):
         if ply in (0, 3, 40, 150, 400) or state.phase == Phase.GAME_OVER:
             states.append(state.clone())
         if state.phase == Phase.GAME_OVER:
             break
-        observation = {"_state": state, "player_id": state.current_player}
-        state = apply_action(state, agent.choose_action(observation, get_legal_actions(state), rng), rng)
+        observation = create_observation(state, state.current_player)
+        action = agent.choose_action(observation, get_legal_actions(state), agent_rng)
+        state = apply_action(state, action, chance=chance)
 
     rich = states[-1].clone()
     rich.phase, rich.winner, rich.dice_roll = Phase.MAIN, None, 8
-    # Greedy buys no dev cards, and seat 0 needs to be one build from winning.
+    # Exercise development-card features and put seat 0 close to a win.
     rich.dev_card_deck = rich.dev_card_deck[:17]
     rich.config = replace(rich.config, target_vp=11)
     rich.longest_road_owner, rich.largest_army_owner = 0, 1
