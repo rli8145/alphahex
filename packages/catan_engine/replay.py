@@ -36,8 +36,8 @@ from enum import Enum
 from functools import lru_cache
 from itertools import islice
 from pathlib import Path
-from tempfile import NamedTemporaryFile
 from time import time
+from uuid import uuid4
 
 from catan_engine.actions import Action, ActionType, Phase, canonicalize_action
 from catan_engine.chance import (
@@ -624,15 +624,14 @@ def save_replay(result: Replay | LegacyReplay | dict, path: str | None = None) -
     else:
         target = Path(path)
     target.parent.mkdir(parents=True, exist_ok=True)
-    temp = NamedTemporaryFile(
-        mode="w", encoding="utf-8", dir=target.parent, prefix=".replay-", suffix=".tmp", delete=False,
-    )
+    temp = target.with_name(f".replay-{uuid4().hex}.tmp")
+    stream = temp.open("x", encoding="utf-8")
     try:
-        with temp:
-            temp.write(json.dumps(payload, separators=(",", ":"), allow_nan=False))
-        os.replace(temp.name, target)
+        with stream:
+            stream.write(json.dumps(payload, separators=(",", ":"), allow_nan=False))
+        os.replace(temp, target)
     finally:
-        Path(temp.name).unlink(missing_ok=True)
+        temp.unlink(missing_ok=True)
     return str(target)
 
 
