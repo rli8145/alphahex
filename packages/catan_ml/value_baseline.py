@@ -13,7 +13,7 @@ from catan_engine.observation import OBSERVATION_VERSION
 from catan_engine.resources import ALL_RESOURCES
 from catan_engine.state import RULES_VERSION
 
-from .dataset import TrainingDataset, split_game
+from .dataset import TrainingDataset, _group_splits, _seed_key
 from .observation_features import FEATURE_NAMES, FEATURE_SCHEMA_VERSION
 from .observation_value import ValueSamples, fit_value_network, save_observation_value, value_samples
 from .schema import TRAINING_DATA_VERSION
@@ -39,7 +39,7 @@ _LOGISTIC_L2 = 1e-4
 def read_value_splits(
     dataset: TrainingDataset, *, final_margins: Mapping[str, int] | None = None,
 ) -> tuple[ValueSamples, ValueSamples, dict]:
-    """Read validated shards and refuse any train/eval overlap by seed or pair."""
+    """Read validated shards using grouped assignments and refuse cross-split seeds."""
     loaded = dataset.read()
     if loaded.rejected_headers or loaded.rejected_rows or loaded.missing_rows:
         raise ValueError(
@@ -47,8 +47,10 @@ def read_value_splits(
             f"and {loaded.missing_rows} missing rows. Check {dataset.root / 'quarantine'}"
         )
     shards = dataset.manifest()["games"]
+    # Share the reader's group assignment and retain zero-row shards in game counts.
+    group_splits = _group_splits([shard["game"] for shard in shards], VALUE_SUITE_SPLITS)
     assignments = {
-        shard["game"]["game_id"]: split_game(shard["game"], suite_splits=VALUE_SUITE_SPLITS)
+        shard["game"]["game_id"]: group_splits[_seed_key(shard["game"])]
         for shard in shards
     }
     groups = {split: [] for split in ("train", "val", "eval")}
@@ -59,10 +61,7 @@ def read_value_splits(
     for split, group in groups.items():
         for shard in group:
             game = shard["game"]
-            keys = list(game["seeds"].items())
-            if "pair_id" in game:
-                keys.append(("pair_id", game["pair_id"]))
-            for kind, value in keys:
+            for kind, value in game["seeds"].items():
                 prior_split = seen.setdefault((kind, value), split)
                 if prior_split != split:
                     raise ValueError(f"{kind} {value!r} appears in both {prior_split} and {split} splits")

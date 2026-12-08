@@ -11,11 +11,11 @@ from catan_ml.observation_features import FEATURE_NAMES
 from catan_ml.observation_value import fit_value_network, load_observation_value, save_observation_value, value_samples
 from catan_ml.recording import TrainingRecorder
 from catan_ml.value_baseline import read_value_splits, run_value_baseline
-from catan_ml.value_games import PILOT_SUITE, generate_value_games
+from catan_ml.value_games import PILOT_SUITE, VALUE_SUITE_SPLITS, generate_value_games
 
 
-def _record_game(dataset, seed, suite, *, max_actions=None):
-    recorder = TrainingRecorder(game_id=f"{suite}/{seed}", seed=seed, board_suite=suite)
+def _record_game(dataset, seed, suite, *, max_actions=None, pair_id=None):
+    recorder = TrainingRecorder(game_id=f"{suite}/{seed}", seed=seed, board_suite=suite, pair_id=pair_id)
     result = play_game(
         ("greedy", "greedy"), seed=seed, config=GameConfig(target_vp=2),
         max_actions=max_actions, on_action=recorder.on_action,
@@ -108,6 +108,20 @@ def test_repeated_runner_seeds_cannot_cross_splits(games):
     _record_game(dataset, 14, "heldout")
     with pytest.raises(ValueError, match="runner_seed 14 appears in both train and eval"):
         read_value_splits(dataset)
+
+
+def test_value_comparison_uses_the_dataset_grouped_split(games):
+    dataset, *_ = games
+    _record_game(dataset, 16, PILOT_SUITE, pair_id="linked-seeds")
+    _record_game(dataset, 20_001, "heldout", pair_id="linked-seeds")
+
+    train, heldout, stats = read_value_splits(dataset)
+
+    eval_rows = dataset.read(split="eval", suite_splits=VALUE_SUITE_SPLITS).records
+    assert set(heldout.game_ids) == {row["game"]["game_id"] for row in eval_rows}
+    assert f"{PILOT_SUITE}/16" in heldout.game_ids
+    assert f"{PILOT_SUITE}/16" not in train.game_ids
+    assert stats["eval"]["games"] == 3
 
 
 @pytest.mark.parametrize(("start_seed", "suite"), [(9_999, "dev"), (19_999, "heldout")])
