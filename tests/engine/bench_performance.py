@@ -55,8 +55,8 @@ def fixed_simulation_bot():
     return MCTSBot(iterations=2, rollout_depth=2, branch_limit=4, weights=DEFAULT_WEIGHTS, use_value_network=False)
 
 
-def fixed_seed_game(seed):
-    state = initialize_game(GameConfig(target_vp=6), seed=seed)
+def fixed_seed_game(seed, *, target_vp=6, on_action=None):
+    state = initialize_game(GameConfig(target_vp=target_vp), seed=seed)
     chance = SeededChance(seed)
     bots = [fixed_simulation_bot(), fixed_simulation_bot()]
     rngs = [Random(seed * 2 + seat) for seat in range(2)]
@@ -64,6 +64,8 @@ def fixed_seed_game(seed):
         seat = state.current_player
         legal = rules.get_legal_actions(state)
         action = bots[seat].choose_action({"player_id": seat, "_state": state}, legal, rngs[seat])
+        if on_action:
+            on_action(action)
         state = rules.apply_action(state, action, chance=chance)
         if state.phase == Phase.GAME_OVER:
             return state.winner, ply, state.turn_number
