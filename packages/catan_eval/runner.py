@@ -75,12 +75,13 @@ class GameResult:
 ActionObserver = Callable[[GameState, Action, dict | None], None]
 
 
-def _is_verified_proven_win(bot, state: GameState, action: Action, seat: int) -> bool:
+def _is_verified_proven_win(bot, state: GameState, action: Action, seat: int, chance) -> bool:
     """Whether the agent claims its last action is a proven immediate win *and* it is.
 
-    The claim is checked on the true state: the action must win for ``seat`` on the spot.
-    A proven win never depends on chance (the search only proves deterministic wins), so
-    a throwaway RNG resolves any incidental draw such as a knight's steal.
+    The claim is checked with the game's real chance source, i.e. on exactly the
+    successor the runner would commit (chance outcomes are keyed by event ordinal, so
+    this doesn't disturb the stream). A purchase that only wins on a lucky draw is kept
+    only if the real draw wins; a knight's incidental steal doesn't matter.
     """
     read_info = getattr(bot, "last_decision_info", None)
     if read_info is None:
@@ -92,7 +93,7 @@ def _is_verified_proven_win(bot, state: GameState, action: Action, seat: int) ->
     if not (isinstance(info, dict) and info.get("proven_win") is True):
         return False
     try:
-        return apply_action(state, action, random.Random(0)).winner == seat
+        return apply_action(state, action, chance=chance).winner == seat
     except Exception:
         return False
 
@@ -222,7 +223,7 @@ def play_game(
             failure = GameFailure("illegal_action", seat, phase, f"agent returned {action!r}")
             break
         expired = deadline is not None and ended >= deadline
-        late_proven_win = expired and _is_verified_proven_win(bot, state, action, seat)
+        late_proven_win = expired and _is_verified_proven_win(bot, state, action, seat, chance)
         if late_proven_win:
             expired = False
         decisions.append(
