@@ -12,6 +12,7 @@ from torch import Tensor, nn
 from catan_engine.observation import OBSERVATION_VERSION
 from catan_engine.resources import ALL_RESOURCES
 from catan_engine.state import RULES_VERSION
+from catan_eval.arena import SUITES
 
 from .dataset import TrainingDataset, _group_splits, _seed_key
 from .observation_features import FEATURE_NAMES, FEATURE_SCHEMA_VERSION
@@ -56,6 +57,12 @@ def read_value_splits(
     groups = {split: [] for split in ("train", "val", "eval")}
     for shard in shards:
         groups[assignments[shard["game"]["game_id"]]].append(shard)
+
+    arena_dev = set(SUITES["dev"])
+    for shard in groups["train"]:
+        seed = shard["game"]["seeds"]["runner_seed"]
+        if seed in arena_dev:
+            raise ValueError(f"training game runner_seed {seed} is in the arena dev seed suite")
 
     seen = {}
     for split, group in groups.items():

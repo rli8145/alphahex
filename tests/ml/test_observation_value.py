@@ -110,6 +110,13 @@ def test_repeated_runner_seeds_cannot_cross_splits(games):
         read_value_splits(dataset)
 
 
+def test_existing_training_shards_cannot_use_arena_dev_seeds(games):
+    dataset, *_ = games
+    _record_game(dataset, 10_005, PILOT_SUITE)
+    with pytest.raises(ValueError, match="runner_seed 10005 is in the arena dev seed suite"):
+        read_value_splits(dataset)
+
+
 def test_value_comparison_uses_the_dataset_grouped_split(games):
     dataset, *_ = games
     _record_game(dataset, 16, PILOT_SUITE, pair_id="linked-seeds")
