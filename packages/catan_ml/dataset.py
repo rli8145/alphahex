@@ -147,7 +147,8 @@ class TrainingDataset:
         """Publish a whole game after validating every row. Return its shard path.
 
         ``winner`` and ``truncated`` come from the runner result. Every row's
-        value target must agree with them.
+        value target must agree with them. Symmetry-augmented training rows
+        are rejected.
         """
         validate_game(game)
         self.root.mkdir(parents=True, exist_ok=True)

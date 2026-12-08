@@ -149,6 +149,8 @@ def _validate_provenance(value: object) -> TargetProvenance:
 
 def validate_record(value: object, shard: GameShard, *, after_ply: int) -> TrainingRecord:
     """Validate one row on its own and against its shard's game and outcome."""
+    if type(value) is dict and "symmetry" in value:
+        raise ValueError("symmetry-augmented records are for in-memory training only")
     record = _versioned_object(value, TrainingRecord.__required_keys__, "training record")
     if validate_game(record["game"]) != shard["game"]:
         raise ValueError("record game metadata does not match shard")
