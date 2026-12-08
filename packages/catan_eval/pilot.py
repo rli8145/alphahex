@@ -109,8 +109,9 @@ def _matchup(summary: dict, games: list[dict], seed_traces: tuple | None) -> dic
         "pair_variance": pair_variance,
         "pair_sd": math.sqrt(pair_variance) if pair_variance is not None else None,
         "pair_scores": scores,
-        "pairs_required": sample_sizes(pair_variance),
+        "pairs_required": sample_sizes(pair_variance) if seed_traces is not None else None,
         "mean_turns": mean(game["turn_count"] for game in games),
+        "trace_comparison_available": seed_traces is not None,
         # Both seatings played out identically, so each decisive pair scores 0.5
         # by construction and its variance says nothing about distinct agents.
         "identical_seatings": seed_traces is not None and all(len(set(traces)) == 1 for _, traces in seed_traces[1:]),
@@ -185,6 +186,8 @@ def _pass_summary(run_dirs: list[Path]) -> dict:
 
 
 def _exclusion_reason(row: dict) -> str | None:
+    if not row["trace_comparison_available"]:
+        return "trace comparison unavailable"
     if any(agent["name"] == "random" for agent in row["agents"]):
         return "random is a strength floor"
     if row["identical_seatings"]:

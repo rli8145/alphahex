@@ -126,9 +126,13 @@ Arena output uses report version 3. The pilot reader also accepts version 2.
   the replay. The game record includes `failure.agent: null`, `phase`, `ply`,
   `exception_type`, and `message`. Ply is one-based for a move, zero for setup of
   the recorder, and the number of committed moves at finalization. A recorder
-  failure before a winner excludes that game and its pair from scoring. If the
-  engine has already decided a winner, the result and final VP count in both
-  scores. Either type makes the run invalid for gating.
+  fault that stops a game before the engine decides a winner excludes that game
+  from game-level W/D/L and drops its pair from paired scoring. The other game
+  can still count toward game-level W/D/L. A decided winner counts in both
+  scoring views, and the game record retains the final VP.
+  An additional recorder fault is stored in `recorder_failure` when a failure
+  already exists. The gating warning counts failure entries and affected games
+  separately.
 - `replay_complete` is false when recording fails. `replay_path` can point to
   a reconstructable prefix, or it can be `null` if no replay is available.
   Archives currently encode recorder faults using `kind: "crash"` and the
@@ -137,13 +141,15 @@ Arena output uses report version 3. The pilot reader also accepts version 2.
 - Replays are written to a temporary file and published atomically. A failed save
   leaves `replay_path: null`, `replay_complete: false`, and a separate
   `replay_save_error` with the exception type and message. The game and pair
-  keep their gameplay scores, and the run is invalid for gating. The pilot can
-  score games with missing replays and skips trace comparisons for those runs.
-- Agent telemetry must be JSON-safe, including finite numbers and string object
-  keys. Invalid replay telemetry is omitted and logged in the decision's
-  `telemetry_error` field. Reports count these omissions by agent. The
-  move, replay event, and scores are retained, and the warning alone does not
-  invalidate gating.
+  keep their gameplay scores. Recording and save failures invalidate gating.
+  The pilot reports scores for games with missing replays and excludes matchups
+  whose traces cannot be compared from sample sizing.
+- A raising telemetry read is logged in the decision's `telemetry_error` field
+  for replay recording and action observers alike. The move proceeds and the
+  observer receives `None` for telemetry. Replay telemetry must also be JSON-safe,
+  including finite numbers and string object keys. Invalid replay data is
+  omitted and reported in the same field. These warnings retain the move, scores,
+  and any replay event. Reports count the omissions by agent.
 
 ### Output layout
 

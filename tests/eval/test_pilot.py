@@ -131,6 +131,29 @@ def test_pilot_keeps_scored_results_and_skips_trace_comparison_when_replays_are_
     assert all(agent["failures"] == {} for agent in report["agents"].values())
 
 
+def test_sizing_excludes_mirrored_matchup_with_one_missing_replay(tmp_path):
+    reference = _write_run(tmp_path / "reference", ["heuristic", "greedy"], [
+        (_game(1, 0, 0), _game(1, 1, 1)),
+        (_game(2, 0, 0), _game(2, 1, 0)),
+    ])
+    mirror = _write_run(tmp_path / "mirror", ["legacy", "heuristic"], [
+        ({**_game(1, 0, 0), "replay_path": None}, {**_game(1, 1, 0), "trace": [1]}),
+        ({**_game(2, 0, 0), "trace": [2]}, {**_game(2, 1, 0), "trace": [2]}),
+    ])
+
+    report = build_summary([reference, mirror])
+    matchup = report["pass1"]["matchups"][1]
+    assert matchup["complete_pairs"] == 2 and matchup["pair_variance"] == 0.0
+    assert not matchup["trace_comparison_available"] and matchup["pairs_required"] is None
+    sizing = report["sizing"]
+    assert sizing["excluded_matchups"] == [{
+        "agents": ["legacy", "heuristic"], "reason": "trace comparison unavailable",
+    }]
+    assert sizing["pooled_matchups"] == [["heuristic", "greedy"]]
+    assert sizing["pooled_pair_variance"] == 0.125
+    assert sizing["pairs_at_pooled_variance"] == sample_sizes(0.125)
+
+
 def test_sizing_excludes_random_and_pools_by_degrees_of_freedom(tmp_path):
     close = _write_run(tmp_path / "close", ["legacy", "greedy"], [
         (_game(1, 0, 0), _game(1, 1, 1)),
