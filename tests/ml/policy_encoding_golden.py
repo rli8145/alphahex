@@ -20,6 +20,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "packages"))
 
 from catan_engine.actions import Phase  # noqa: E402
+from catan_engine.chance import SeededChance  # noqa: E402
 from catan_engine.dev_cards import DevCard  # noqa: E402
 from catan_engine.observation import create_observation  # noqa: E402
 from catan_engine.resources import Resource  # noqa: E402
@@ -67,10 +68,12 @@ def _record_cases() -> list[dict]:
     """A mid-game board, then a main-phase and a discard position for each seat."""
     state = initialize_game(seed=7)
     agent = create_agent("greedy")
-    rng = random.Random(7)
+    agent_rng = random.Random(7)
+    chance = SeededChance(7)
     for _ in range(130):
-        observation = {"_state": state, "player_id": state.current_player}
-        state = apply_action(state, agent.choose_action(observation, get_legal_actions(state), rng), rng)
+        observation = create_observation(state, state.current_player)
+        action = agent.choose_action(observation, get_legal_actions(state), agent_rng)
+        state = apply_action(state, action, chance=chance)
     assert state.phase != Phase.GAME_OVER
     state.action_log = []
     state.config = replace(state.config, target_vp=15)

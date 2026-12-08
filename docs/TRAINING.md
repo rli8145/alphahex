@@ -80,8 +80,9 @@ With existing T4.1 shards, omit `--generate`. Rows need fair `search_visits` or
 `heuristic_imitation` targets, and the splits must use the suites in
 `catan_ml/policy_games.py`. `--symmetry` expands the training split with the 12
 board symmetries (off by default, about 12 times the memory and time). The
-pilot imitates a greedy teacher on a determinized observation, since no agent
-records fair search visits yet. See the [T4.4 report](ml/T4.4-action-scorer.md).
+pilot imitates the registered greedy agent, which decides from the seat
+observation, since no search agent records fair visit counts yet. See the
+[T4.4 report](ml/T4.4-action-scorer.md).
 
 Policy checkpoints are format 2 with `kind: "offline_policy_network"` and
 observation features. Load them with `catan_ml.policy_model.load_policy_model`.

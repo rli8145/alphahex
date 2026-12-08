@@ -3,12 +3,19 @@ import random
 import pytest
 
 from catan_engine.dev_cards import DevCard
-from catan_engine.observation import create_observation
+from catan_engine.observation import Observation, create_observation
 from catan_engine.rules import get_legal_actions
-from catan_engine.state import GameConfig
+from catan_engine.state import GameConfig, initialize_game
+from catan_bots import EvaluationWeights
+from catan_eval.agents import AGENT_REGISTRY_VERSION, create_agent
 from catan_eval.runner import play_game
 from catan_ml.dataset import TrainingDataset
-from catan_ml.policy_games import POLICY_SUITE_SPLITS, FairGreedyTeacher, generate_policy_games
+from catan_ml.policy_games import (
+    POLICY_SUITE_SPLITS,
+    TEACHER_VERSION,
+    FairGreedyTeacher,
+    generate_policy_games,
+)
 from catan_ml.recording import TrainingRecorder
 from catan_ml.schema import canonical_action_id
 
@@ -46,14 +53,15 @@ def test_teacher_choices_depend_only_on_the_observation():
         views = [create_observation(world, world.current_player) for world in worlds]
         assert views[0] == views[1]
         choices = []
-        for world, view in zip(worlds, views, strict=True):
+        # The runner passes no private state. Even if a caller did, it is ignored.
+        for observation in (views[0], {**views[1], "_state": worlds[1]}, {**views[1], "_state": object()}):
             teacher = FairGreedyTeacher()
-            chosen = teacher.choose_action({**view, "_state": world}, legal, random.Random(checked))
+            chosen = teacher.choose_action(observation, legal, random.Random(checked))
             assert teacher.last_decision_info() == {
                 "teacher_observation": "fair", "teacher_action_id": canonical_action_id(chosen),
             }
             choices.append(canonical_action_id(chosen))
-        assert choices[0] == choices[1]
+        assert len(set(choices)) == 1
         checked += 1
 
     play_game(
@@ -61,6 +69,46 @@ def test_teacher_choices_depend_only_on_the_observation():
         max_actions=120, on_action=compare,
     )
     assert checked > 20
+
+
+class _Spy:
+    """Stands in for greedy to record exactly what the teacher hands it."""
+
+    def __init__(self):
+        self.seen = []
+
+    def choose_action(self, observation, legal_actions, rng):
+        self.seen.append((observation, rng))
+        return legal_actions[-1]
+
+
+def test_only_observation_fields_and_the_teachers_own_rng_reach_greedy():
+    state = initialize_game(seed=3)
+    teacher = FairGreedyTeacher()
+    teacher._greedy = spy = _Spy()
+    observation = create_observation(state, state.current_player)
+    rng = random.Random(1)
+    teacher.choose_action({**observation, "_state": state, "seed": 5}, get_legal_actions(state), rng)
+    (seen, seen_rng), = spy.seen
+    assert set(seen) == Observation.__required_keys__
+    assert seen == observation and seen_rng is rng
+
+
+def test_a_state_only_input_is_refused():
+    state = initialize_game(seed=3)
+    with pytest.raises(ValueError, match="seat observation"):
+        FairGreedyTeacher().choose_action(
+            {"_state": state, "player_id": state.current_player}, get_legal_actions(state), random.Random(0),
+        )
+
+
+def test_teacher_identity_names_its_version_and_follows_the_registry():
+    teacher = FairGreedyTeacher()
+    identity = teacher.describe()
+    assert TEACHER_VERSION == 2 and identity["config"]["teacher_version"] == 2
+    assert identity["registry_version"] == AGENT_REGISTRY_VERSION
+    teacher._greedy = create_agent("greedy", weights=EvaluationWeights(own_vp=1.0))
+    assert teacher.describe()["model_digest"] != identity["model_digest"]
 
 
 def test_recorded_rows_are_fair_imitation_targets():

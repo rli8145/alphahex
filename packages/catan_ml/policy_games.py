@@ -1,11 +1,12 @@
 """Fair imitation data for the policy pilot.
 
-No current agent can supply search targets: the MCTS bot reads the true state
-(``observation["_state"]``), so its targets are privileged and the recorder
-drops them, and it reports visits per coarse label rather than per canonical
-action. The pilot therefore imitates ``FairGreedyTeacher``: the registry's
-greedy heuristic run on a world sampled from the chooser's observation. Its
-choice depends only on that observation and its own RNG.
+No current agent can supply search targets: the registered search agents report
+visits per coarse label rather than per canonical action, and don't declare
+``teacher_observation``, so the recorder treats their rows as privileged. The
+pilot therefore imitates ``FairGreedyTeacher``: the registry's greedy heuristic,
+given only the chooser's observation. Greedy samples a hidden world from it with
+its own RNG, so a choice depends only on the observation and that RNG, which the
+runner keeps apart from the environment's chance.
 """
 
 from __future__ import annotations
@@ -18,7 +19,7 @@ from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
 from catan_engine.actions import Action
-from catan_engine.observation import determinize
+from catan_engine.observation import Observation
 from catan_eval.agents import AGENT_REGISTRY_VERSION, AgentIdentity, create_agent
 from catan_eval.arena import SUITES
 from catan_eval.runner import play_game
@@ -27,7 +28,9 @@ from .dataset import TrainingDataset
 from .recording import TrainingRecorder
 from .schema import Split, canonical_action_id
 
-TEACHER_VERSION = 1
+# Version 2: greedy (agent registry v2) takes the seat observation and samples its
+# own world, advancing its RNG every decision. Version 1 sampled the world here.
+TEACHER_VERSION = 2
 TEACHER_NAME = "fair-greedy"
 TRAIN_SUITE, VALIDATION_SUITE = "policy-pilot", "policy-val"
 POLICY_SUITE_SPLITS: dict[str, Split] = {TRAIN_SUITE: "train", VALIDATION_SUITE: "val"}
@@ -41,7 +44,7 @@ GENERATION_FILE = "generation.json"
 
 
 class FairGreedyTeacher:
-    """Greedy heuristic over one determinization of the seat's observation."""
+    """The registered greedy agent, restricted to the seat observation and labelled fair."""
 
     name = TEACHER_NAME
     requested_spec = TEACHER_NAME
@@ -52,10 +55,13 @@ class FairGreedyTeacher:
 
     @property
     def config(self) -> dict:
-        return {"teacher_version": TEACHER_VERSION, "determinizations": 1, **self._greedy.config}
+        return {"teacher_version": TEACHER_VERSION, **self._greedy.config}
 
     def describe(self) -> AgentIdentity:
-        payload = json.dumps(self.config, sort_keys=True, separators=(",", ":"))
+        # Greedy's digest covers the registry version, so a registered behaviour
+        # change also changes the teacher's identity.
+        identity = {**self.config, "greedy_digest": self._greedy.describe()["model_digest"]}
+        payload = json.dumps(identity, sort_keys=True, separators=(",", ":"))
         return {
             "registry_version": AGENT_REGISTRY_VERSION,
             "name": self.name,
@@ -68,11 +74,9 @@ class FairGreedyTeacher:
         self, observation: dict, legal_actions: list[Action], rng: random.Random, *, deadline: float | None = None,
     ) -> Action:
         self._info = None
-        public = {key: value for key, value in observation.items() if key != "_state"}
-        world = determinize(public, rng)
-        action = self._greedy.choose_action(
-            {"_state": world, "player_id": public["player_id"]}, legal_actions, rng,
-        )
+        # Only the observation contract's fields reach greedy, never a private extra.
+        public = {key: value for key, value in observation.items() if key in Observation.__required_keys__}
+        action = self._greedy.choose_action(public, legal_actions, rng)
         self._info = {"teacher_observation": "fair", "teacher_action_id": canonical_action_id(action)}
         return action
 

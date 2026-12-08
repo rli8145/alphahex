@@ -1,7 +1,7 @@
 import json
 
 import pytest
-from policy_encoding_golden import GOLDEN_PATH, outputs
+from policy_encoding_golden import GOLDEN_PATH, _record_cases, outputs
 
 from catan_engine.actions import Action, ActionType, Phase
 from catan_engine.dev_cards import DevCard
@@ -65,6 +65,19 @@ def test_golden_cases_cover_nontrivial_actions_from_both_seats(golden):
         } <= {action.action_type.name for action in actions}
         assert any(len(action.payload.get("edge_ids", ())) == 2 for action in actions)
         _case(golden, seat, Phase.DISCARD)
+
+
+def test_the_golden_bootstrap_still_records_every_case():
+    # The stored states are kept across re-records, so only this runs the bootstrap.
+    cases = _record_cases()
+    states = [GameState.from_dict(case["state"]) for case in cases]
+    assert [(state.current_player, state.phase) for state in states] == [
+        (seat, phase) for seat in (0, 1) for phase in (Phase.MAIN, Phase.DISCARD)
+    ]
+    for case, state in zip(cases, states, strict=True):
+        legal = {canonical_action_id(action) for action in get_legal_actions(state)}
+        assert set(case["actions"]) <= legal
+    assert len(outputs(cases)) == 4
 
 
 def test_hidden_cards_and_deck_order_never_reach_the_inputs(golden):

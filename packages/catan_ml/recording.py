@@ -50,8 +50,8 @@ class TrainingRecorder:
     limits in TeacherBudget units, overriding the registered limits.
 
     Policy targets are kept only when telemetry declares
-    ``teacher_observation: "fair"``. It defaults to ``"privileged"`` because
-    the runner still hands agents the true state. Decisions without usable
+    ``teacher_observation: "fair"``. It defaults to ``"privileged"``: an agent
+    has to state that it chose from the observation alone. Decisions without usable
     policy targets, including deadline fallbacks, supply only a value target.
     Legacy ``policy_distribution`` is ignored.
     """
