@@ -13,7 +13,6 @@ from statistics import median
 from time import process_time
 from timeit import Timer, default_timer, repeat
 
-from catan_bots.mcts_bot import DEFAULT_WEIGHTS, MCTSBot
 from catan_engine import rules
 from catan_engine.actions import ActionType, Phase
 from catan_engine.chance import RollOutcome, SeededChance
@@ -51,21 +50,21 @@ def fixtures(seed=0):
     yield "discard", discard, ActionType.DISCARD
 
 
-def fixed_simulation_bot():
-    return MCTSBot(iterations=2, rollout_depth=2, branch_limit=4, weights=DEFAULT_WEIGHTS, use_value_network=False)
+def fixed_simulation_legacy_bot():
+    from catan_bots.legacy import LegacyMCTSBot
+
+    return LegacyMCTSBot(iterations=2, rollout_depth=2, branch_limit=4, use_value_network=False)
 
 
-def fixed_seed_game(seed, *, target_vp=6, on_action=None):
+def fixed_seed_game(seed, *, target_vp=6):
     state = initialize_game(GameConfig(target_vp=target_vp), seed=seed)
     chance = SeededChance(seed)
-    bots = [fixed_simulation_bot(), fixed_simulation_bot()]
+    bots = [fixed_simulation_legacy_bot(), fixed_simulation_legacy_bot()]
     rngs = [Random(seed * 2 + seat) for seat in range(2)]
     for ply in range(1, 1001):
         seat = state.current_player
         legal = rules.get_legal_actions(state)
         action = bots[seat].choose_action({"player_id": seat, "_state": state}, legal, rngs[seat])
-        if on_action:
-            on_action(action)
         state = rules.apply_action(state, action, chance=chance)
         if state.phase == Phase.GAME_OVER:
             return state.winner, ply, state.turn_number
@@ -149,7 +148,7 @@ def main():
         run_game = partial(fixed_seed_game, args.seed)
         elapsed = median(Timer(run_game, timer=timer).repeat(repeat=args.game_runs, number=1))
         winner, plies, turns = run_game()
-        print(f"fixed-simulation game (seed {args.seed}): {elapsed:.3f} {clock} s, winner {winner}, {plies} plies, {turns} turns")
+        print(f"fixed-simulation legacy game (seed {args.seed}): {elapsed:.3f} {clock} s, winner {winner}, {plies} plies, {turns} turns")
 
 
 if __name__ == "__main__":
