@@ -1,0 +1,170 @@
+"""Fair imitation data for the policy pilot.
+
+No current agent can supply search targets: the MCTS bot reads the true state
+(``observation["_state"]``), so its targets are privileged and the recorder
+drops them, and it reports visits per coarse label rather than per canonical
+action. The pilot therefore imitates ``FairGreedyTeacher``: the registry's
+greedy heuristic run on a world sampled from the chooser's observation. Its
+choice depends only on that observation and its own RNG.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import random
+from collections import Counter
+from concurrent.futures import ProcessPoolExecutor
+from pathlib import Path
+
+from catan_engine.actions import Action
+from catan_engine.observation import determinize
+from catan_eval.agents import AGENT_REGISTRY_VERSION, AgentIdentity, create_agent
+from catan_eval.arena import SUITES
+from catan_eval.runner import play_game
+
+from .dataset import TrainingDataset
+from .recording import TrainingRecorder
+from .schema import Split, canonical_action_id
+
+TEACHER_VERSION = 1
+TEACHER_NAME = "fair-greedy"
+TRAIN_SUITE, VALIDATION_SUITE = "policy-pilot", "policy-val"
+POLICY_SUITE_SPLITS: dict[str, Split] = {TRAIN_SUITE: "train", VALIDATION_SUITE: "val"}
+# Arena held-out seeds below this one were scored by earlier ML experiments.
+FIRST_UNUSED_HELDOUT_SEED = 20_064
+GENERATION_FILE = "generation.json"
+
+
+class FairGreedyTeacher:
+    """Greedy heuristic over one determinization of the seat's observation."""
+
+    name = TEACHER_NAME
+    requested_spec = TEACHER_NAME
+
+    def __init__(self) -> None:
+        self._greedy = create_agent("greedy")
+        self._info: dict | None = None
+
+    @property
+    def config(self) -> dict:
+        return {"teacher_version": TEACHER_VERSION, "determinizations": 1, **self._greedy.config}
+
+    def describe(self) -> AgentIdentity:
+        payload = json.dumps(self.config, sort_keys=True, separators=(",", ":"))
+        return {
+            "registry_version": AGENT_REGISTRY_VERSION,
+            "name": self.name,
+            "spec": f"ml:{TEACHER_NAME}",
+            "config": self.config,
+            "model_digest": hashlib.sha256(payload.encode("utf-8")).hexdigest(),
+        }
+
+    def choose_action(
+        self, observation: dict, legal_actions: list[Action], rng: random.Random, *, deadline: float | None = None,
+    ) -> Action:
+        self._info = None
+        public = {key: value for key, value in observation.items() if key != "_state"}
+        world = determinize(public, rng)
+        action = self._greedy.choose_action(
+            {"_state": world, "player_id": public["player_id"]}, legal_actions, rng,
+        )
+        self._info = {"teacher_observation": "fair", "teacher_action_id": canonical_action_id(action)}
+        return action
+
+    def last_decision_info(self) -> dict | None:
+        return self._info
+
+    def reset(self, seat: int) -> None:
+        self._info = None
+
+
+def _play_one(job: tuple[str, str, int, int, int]) -> dict:
+    root, suite, seed, max_turns, stride = job
+    game_id = f"policy/{TEACHER_NAME}/cap-{max_turns}/stride-{stride}/{seed}"
+    recorder = TrainingRecorder(game_id=game_id, seed=seed, board_suite=suite)
+    teacher = (FairGreedyTeacher(), FairGreedyTeacher())
+    result = play_game(teacher, seed=seed, max_turns=max_turns, on_action=recorder.on_action)
+    if result.failure is not None:
+        raise RuntimeError(f"pilot game {seed} failed: {result.failure}")
+    records = recorder.finish(result)
+    # Forced decisions carry no policy information, so only real choices are kept.
+    choices = [record for record in records if len(record["legal_mask"]) > 1]
+    kept = choices[seed % stride::stride]
+    TrainingDataset(root).append_game(recorder.game, kept, winner=result.winner, truncated=result.truncated)
+    return {
+        "suite": suite, "seed": seed, "capped": result.truncated, "decisions": len(records),
+        "choices": len(choices), "recorded": len(kept),
+    }
+
+
+def _check_seeds(train: range, validation: range, evaluation: range) -> None:
+    for name, seeds in (("train", train), ("validation", validation)):
+        for suite, arena_seeds in SUITES.items():
+            if set(arena_seeds).intersection(seeds):
+                raise ValueError(f"{name} seeds overlap the arena {suite} seed suite")
+    if set(train).intersection(validation):
+        raise ValueError("train and validation seeds overlap")
+    if not set(evaluation) <= set(SUITES["heldout"]) or evaluation.start < FIRST_UNUSED_HELDOUT_SEED:
+        raise ValueError(f"evaluation needs arena heldout seeds from {FIRST_UNUSED_HELDOUT_SEED} onward")
+
+
+def generate_policy_games(
+    dataset: TrainingDataset,
+    *,
+    train_games: int = 400,
+    validation_games: int = 48,
+    eval_games: int = 64,
+    train_start: int = 40_000,
+    validation_start: int = 41_000,
+    eval_start: int = FIRST_UNUSED_HELDOUT_SEED,
+    max_turns: int = 200,
+    train_stride: int = 4,
+    eval_stride: int = 2,
+    workers: int = 1,
+) -> dict:
+    """Write whole-game shards for the three splits and a generation summary.
+
+    Each game keeps every ``stride``-th unforced decision, starting at
+    ``runner_seed % stride``. Training and validation seeds are outside both
+    arena suites. Evaluation uses unused arena held-out seeds.
+    """
+    if min(train_games, validation_games, eval_games, max_turns, train_stride, eval_stride, workers) < 1:
+        raise ValueError("generation needs positive game counts, turn cap, strides and workers")
+    if min(train_start, validation_start) < 0:
+        raise ValueError("seeds must be nonnegative")
+    seeds = {
+        TRAIN_SUITE: range(train_start, train_start + train_games),
+        VALIDATION_SUITE: range(validation_start, validation_start + validation_games),
+        "heldout": range(eval_start, eval_start + eval_games),
+    }
+    _check_seeds(seeds[TRAIN_SUITE], seeds[VALIDATION_SUITE], seeds["heldout"])
+    if dataset.root.exists() and any(dataset.root.glob("game-*.jsonl")):
+        raise ValueError(f"{dataset.root} already holds games; generate into an empty directory")
+    jobs = [
+        (str(dataset.root), suite, seed, max_turns, eval_stride if suite == "heldout" else train_stride)
+        for suite, suite_seeds in seeds.items() for seed in suite_seeds
+    ]
+    if workers == 1:
+        games = [_play_one(job) for job in jobs]
+    else:
+        with ProcessPoolExecutor(max_workers=workers) as pool:
+            games = list(pool.map(_play_one, jobs, chunksize=4))
+
+    splits = {}
+    for suite, suite_seeds in seeds.items():
+        played = [game for game in games if game["suite"] == suite]
+        totals = Counter()
+        for game in played:
+            totals.update({key: int(game[key]) for key in ("capped", "decisions", "choices", "recorded")})
+        splits[POLICY_SUITE_SPLITS.get(suite, "eval")] = {
+            "suite": suite, "first_seed": suite_seeds.start, "last_seed": suite_seeds[-1],
+            "games": len(played), "capped_games": totals["capped"], "decisions": totals["decisions"],
+            "unforced_decisions": totals["choices"], "recorded": totals["recorded"],
+        }
+    summary = {
+        "teacher": TEACHER_NAME, "teacher_version": TEACHER_VERSION, "max_turns": max_turns,
+        "train_stride": train_stride, "eval_stride": eval_stride, "splits": splits,
+    }
+    (Path(dataset.root) / GENERATION_FILE).write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
+    return summary
