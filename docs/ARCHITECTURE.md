@@ -109,22 +109,33 @@ objects with a `seat` and the number of resources that seat must discard in
 ## Bot design (MCTSBot)
 
 ```text
-choose_action(seat_observation, legal_actions, agent_rng)
- |-- registry samples a hypothetical search root for multi-action choices
- |-- forced: 1 legal action / ROLL / STEAL -> first action;  DISCARD -> static "dump lumber first"
- |-- budget = _effective_budget(phase)        setup/robber/near-win phases get 10-24 iterations
- |-- root candidates = _candidate_actions()   prune to branch_limit:
- |       setup/robber: sort by hand-written score
- |       MAIN: walk priority types CITY > SETTLEMENT > KNIGHT > ... > ROAD > TRADE > END_TURN,
- |             scoring each type's actions by applying them and evaluating (heuristic + NN)
- |-- priors = NN policy (exact-action labels) or heuristic scores; Dirichlet noise in self-play
- |-- for i in iterations:
- |       select by PUCT (Q from ROOT player's perspective at every node)
- |       expand highest-prior untried action (state snapshot stored in node)
- |       rollout depth d: each step re-prunes candidates and greedily picks best-scored action
+choose_action(seat_observation, legal_actions, agent_rng, *, deadline=None)
+ |-- rejects any true-state input (_state/state); only the frozen legacy bot takes a snapshot
+ |-- forced: 1 legal action / ROLL / STEAL -> first action;  DISCARD -> cheapest discard
+ |-- search RNG derived from the agent RNG (not consumed); root world = determinize(observation)
+ |-- proven immediate win among deterministic actions -> play it
+ |-- root candidates (MAIN): END_TURN + best action of every type always kept; extra variants
+ |       up to branch_limit by score (cheap pre-score, previews for the top few per type)
+ |-- MAIN root children are pre-evaluated (static value = one pseudo-visit of Q)
+ |-- for i in iterations (or until the deadline):
+ |       select by PUCT with Q for the root seat's nodes and 1 - Q for the opponent's
+ |       candidates/priors ranked for the actual chooser (snake setup, out-of-turn discards)
+ |       rollout: each step picks the chooser's best-scored action
  |       reward = 0.7 * NN value + 0.3 * sigmoid(heuristic delta / 25)   (heuristic only if no NN)
- |-- return most-visited child (or sample by visits^(1/T) in self-play)
+ |-- MAIN: child with the best Q (visits break ties); otherwise most visited
 ```
+
+Simulated opponents score their own candidates from their own information: dev-card
+purchases use the buyer's unseen pool (weighted by what public VP rules out), and
+evaluations/NN features mask the searching seat's hidden VP cards.
+
+**Known limitation (opponent omniscience / strategy fusion).** The search is
+perfect-information MCTS on one determinized world. Opponent nodes choose by 1 - Q, and Q
+is the searching seat's reward in that world, which depends on the searcher's exact hidden
+cards. An opponent's simulated choice can therefore depend on cards it could not see. The
+root's decision still depends only on the root's observation (T2.5), so this limits search
+quality, not fairness. Follow-up: information-set MCTS (per-player determinizations with
+statistics keyed by each chooser's information set).
 
 Evaluator components (`mcts_bot.py`): `_evaluate_state` (weighted VP,
 resources, production, ports, expansion spots, road length, knights, dev cards),

@@ -1,3 +1,21 @@
+"""Heuristic MCTS bot (MCTSBot) deciding from the seat's observation only.
+
+The root decision depends only on the acting seat's observation (T2.5): the search runs in
+a world determinized from that observation, chance actions are chance nodes (T3.2 adds
+outcome children), and simulated opponents score their own candidates from their own
+information (buyer pools, VP-masked evaluation and NN features).
+
+Known limitation (opponent omniscience / strategy fusion): the search is perfect-
+information MCTS on one determinized world. Simulated opponents choose by 1 - Q, and Q is
+the searching seat's reward in that world, which includes the searcher's exact hidden
+cards (e.g. its VP cards). So an opponent's simulated choice can depend on cards it could
+not see (it may answer a hidden VP card differently from a Knight). This is a search-
+quality issue, not a fairness leak: the root's choice still depends only on the root's
+observation. The standard fix is information-set MCTS: per-player determinizations and
+statistics keyed by each chooser's information set, so opponent nodes are searched from
+the opponent's own belief.
+"""
+
 from __future__ import annotations
 
 import hashlib
@@ -823,25 +841,69 @@ def _with_card_on_top(state: GameState, buyer: int, card: Any) -> GameState:
             continue
         for cards in (player.dev_cards, player.new_dev_cards):
             if cards.get(card, 0):
+                # The holder takes a deck card in its place: a non-VP one when possible, so
+                # its hidden VP stays within what public information allows.
+                index = next((i for i, item in enumerate(deck) if item != DevCard.VICTORY_POINT), 0)
+                replacement = deck.pop(index)
                 cards[card] -= 1
-                cards[deck[0]] = cards.get(deck[0], 0) + 1
-                deck[0] = card
+                cards[replacement] = cards.get(replacement, 0) + 1
+                deck.insert(0, card)
                 return world
     raise ValueError(f"{card} is not unseen by player {buyer}")
 
 
+def _hidden_vp_bounds(state: GameState, holder: int, slots: int) -> tuple[int, int]:
+    """Bounds on how many VP cards ``holder``'s hidden slots can hold, as public facts
+    imply (the same rule ``catan_engine.observation.determinize`` applies): while the game
+    is running the holder is below the target; a public winner reached it."""
+    required = state.config.target_vp - visible_vp(state, holder)
+    low = required if state.winner == holder else 0
+    high = slots if state.phase == Phase.GAME_OVER else required - 1
+    return low, high
+
+
+def _buyer_draw_law(state: GameState, buyer: int) -> list[tuple[float, Any]]:
+    """Probability of each card being the buyer's next draw, from the buyer's information.
+
+    The buyer can't see the deck or the other player's hidden slots, so every card in that
+    unseen pool is a candidate, weighted the way the determinizer weights worlds: the
+    number of VP cards k in the other player's slots ranges over the publicly possible
+    values with weight C(V, k) * C(O, slots - k) (``observation._sample_bounded_vp``).
+    Without a binding bound this is exactly the pool proportions.
+    """
+    pool = _buyer_unseen_pool(state, buyer)
+    total = sum(pool.values())
+    proportional = [(pool[card] / total, card) for card in sorted(pool, key=lambda item: item.value)]
+    others = [player_id for player_id in range(len(state.players)) if player_id != buyer]
+    holder = others[0]
+    holder_player = state.players[holder]
+    slots = sum(holder_player.dev_cards.values()) + sum(holder_player.new_dev_cards.values())
+    vp, deck_size = pool.get(DevCard.VICTORY_POINT, 0), len(state.dev_card_deck)
+    other = total - vp
+    free_low, free_high = max(0, slots - other), min(vp, slots)
+    low, high = _hidden_vp_bounds(state, holder, slots)
+    k_low, k_high = max(low, free_low), min(high, free_high)
+    if len(others) != 1 or slots == 0 or deck_size == 0 or (k_low, k_high) == (free_low, free_high) or k_low > k_high:
+        return proportional
+    weights = {k: math.comb(vp, k) * math.comb(other, slots - k) for k in range(k_low, k_high + 1)}
+    weight_total = sum(weights.values())
+    p_vp = sum(w * (vp - k) / deck_size for k, w in weights.items()) / weight_total
+    law = [(p_vp, DevCard.VICTORY_POINT)] if p_vp > 0 else []
+    if other:
+        law += [((1.0 - p_vp) * pool[card] / other, card) for card in sorted(pool, key=lambda item: item.value) if card != DevCard.VICTORY_POINT]
+    return [(p, card) for p, card in law if p > 0]
+
+
 def _dev_card_outcomes(state: GameState, action: Action) -> list[tuple[float, GameState]] | None:
-    """For BUY_DEV_CARD: (probability, successor) per card type in the buyer's unseen pool."""
+    """For BUY_DEV_CARD: (probability, successor) per card the buyer might draw."""
     if action.action_type != ActionType.BUY_DEV_CARD or not state.dev_card_deck:
         return None
     buyer = action.player_id
-    pool = _buyer_unseen_pool(state, buyer)
-    total = sum(pool.values())
     outcomes: list[tuple[float, GameState]] = []
-    for card in sorted(pool, key=lambda item: item.value):
+    for probability, card in _buyer_draw_law(state, buyer):
         _check_deadline()
         try:
-            outcomes.append((pool[card] / total, _apply(_with_card_on_top(state, buyer, card), action, random.Random(0))))
+            outcomes.append((probability, _apply(_with_card_on_top(state, buyer, card), action, random.Random(0))))
         except Exception:
             return None
     return outcomes

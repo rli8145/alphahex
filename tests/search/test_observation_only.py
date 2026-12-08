@@ -215,3 +215,40 @@ def test_searchers_purchase_expectation_uses_its_unseen_pool() -> None:
     pool = mcts_bot._buyer_unseen_pool(state, 0)
     expected = {DevCard[name]: count for name, count in observation["unseen_dev_card_pool"].items() if count}
     assert pool == expected
+
+
+def _constrained_purchase_state(opponent_visible_vp: int):
+    """Seat 0 can buy; unseen to it: one VP and one Knight; seat 1 has one hidden slot."""
+    from dataclasses import replace
+
+    state = trade_heavy_state()
+    state.config = replace(state.config, target_vp=3)
+    nodes = sorted(node for node in state.board.nodes if node not in state.players[0].settlements)
+    state.players[1].settlements = set(nodes[-opponent_visible_vp:]) if opponent_visible_vp else set()
+    state.dev_card_deck = [DevCard.VICTORY_POINT]
+    state.players[1].dev_cards[DevCard.KNIGHT] = 1
+    return state
+
+
+def test_purchase_law_respects_what_public_vp_rules_out() -> None:
+    # Review P2: seat 1 is visibly one point below the target in a running game, so its
+    # hidden slot can't be the VP card; the VP must be the next draw. Scoring used to give
+    # the Knight 50% and build a successor with seat 1 at the target.
+    import catan_bots.mcts_bot as mcts_bot
+    from catan_engine.actions import ActionType
+    from catan_engine.scoring import total_vp
+
+    state = _constrained_purchase_state(opponent_visible_vp=2)
+    assert mcts_bot._buyer_draw_law(state, 0) == [(1.0, DevCard.VICTORY_POINT)]
+    buy = next(a for a in get_legal_actions(state) if a.action_type == ActionType.BUY_DEV_CARD)
+    outcomes = mcts_bot._dev_card_outcomes(state, buy)
+    assert [p for p, _successor in outcomes] == [1.0]
+    assert all(total_vp(successor, 1) < successor.config.target_vp for _p, successor in outcomes)
+
+
+def test_purchase_law_is_the_pool_when_public_vp_rules_nothing_out() -> None:
+    import catan_bots.mcts_bot as mcts_bot
+
+    state = _constrained_purchase_state(opponent_visible_vp=0)  # far from the target
+    law = dict((card, p) for p, card in mcts_bot._buyer_draw_law(state, 0))
+    assert law == pytest.approx({DevCard.VICTORY_POINT: 0.5, DevCard.KNIGHT: 0.5})
