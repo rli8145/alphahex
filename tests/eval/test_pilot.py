@@ -223,3 +223,15 @@ def test_summary_rejects_duplicate_seating(tmp_path):
 
     with pytest.raises(ValueError, match="seat-swapped"):
         build_summary([run])
+
+
+def test_pre_v4_runs_are_migrated_and_unknown_versions_rejected(tmp_path):
+    from catan_eval.pilot import PRE_LATE_WIN_ARENA_REPORT_VERSION, _load_run
+
+    old = _write_run(tmp_path / "v3", ["legacy", "greedy"], [(_game(1, 0, 0), _game(1, 1, 1))],
+                     report_version=PRE_LATE_WIN_ARENA_REPORT_VERSION)
+    _summary, games = _load_run(old)
+    assert all(d["late_proven_win"] is False for game in games for d in game["decisions"])
+    unknown = _write_run(tmp_path / "v1", ["legacy", "greedy"], [(_game(2, 0, 0), _game(2, 1, 1))], report_version=1)
+    with pytest.raises(ValueError, match="unsupported arena report version"):
+        _load_run(unknown)

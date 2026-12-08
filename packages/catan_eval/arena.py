@@ -21,7 +21,10 @@ from catan_engine.state import RULES_VERSION, GameConfig
 from catan_eval.agents import AgentIdentity, create_agent
 from catan_eval.runner import GameFailure, play_game
 
-ARENA_REPORT_VERSION = 3
+# v4: decision records carry late_proven_win (a late action kept because it wins whatever
+# chance does; see DecisionTelemetry). v2/v3 records lack it; readers migrate them with
+# late_proven_win=False (catan_eval.pilot) and reject any other version.
+ARENA_REPORT_VERSION = 4
 SUITE_VERSION = 2
 SUITES = {
     "dev": tuple(range(10_000, 10_500)),
