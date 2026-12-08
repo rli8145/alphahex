@@ -1,6 +1,7 @@
 import json
 import logging
 import random
+from pathlib import Path
 
 import pytest
 
@@ -19,7 +20,13 @@ from catan_bots.value_network import (
 )
 from catan_engine.observation import OBSERVATION_VERSION
 from catan_engine.state import RULES_VERSION
-from catan_ml.checkpoint import CheckpointError, feature_schema, save_checkpoint
+from catan_ml.checkpoint import (
+    CheckpointError,
+    RetryableCheckpointError,
+    decode_checkpoint,
+    feature_schema,
+    save_checkpoint,
+)
 
 
 def _network(hidden_size=2):
@@ -93,6 +100,30 @@ def test_unready_checkpoint_loads_but_is_not_served(tmp_path):
     assert load_value_network(path) is not None
     assert load_value_network(path, require_serving_ready=True) is None
     assert load_value_network(tmp_path / "absent.json") is None
+
+
+def test_missing_checkpoint_can_raise_a_retryable_error(tmp_path):
+    with pytest.raises(RetryableCheckpointError, match="absent.json"):
+        load_value_network(tmp_path / "absent.json", missing_ok=False)
+
+
+def test_decode_checkpoint_uses_the_supplied_snapshot(saved):
+    raw = saved.read_bytes()
+    saved.unlink()
+    metadata, weights = decode_checkpoint(
+        raw, source=saved, features=checkpoint_feature_schema(), actions=checkpoint_action_schema()
+    )
+    assert metadata["training"] == {"serving_ready": True}
+    assert weights["output_bias"] == 0.25
+
+
+def test_checkpoint_read_failure_is_retryable(saved, monkeypatch):
+    def inaccessible(path):
+        raise PermissionError("file is busy")
+
+    monkeypatch.setattr(Path, "read_bytes", inaccessible)
+    with pytest.raises(RetryableCheckpointError, match="file is busy"):
+        load_value_checkpoint(saved)
 
 
 @pytest.mark.parametrize("input_size", [87, len(FEATURE_NAMES)])
