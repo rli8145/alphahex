@@ -9,7 +9,7 @@ import os
 import tempfile
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from contextlib import suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from time import sleep, time, time_ns
 from typing import Literal, TypeVar
@@ -69,6 +69,20 @@ def _write_jsonl(path: Path, rows: Iterable[object]) -> None:
 def _shard_name(game_id: str) -> str:
     digest = hashlib.sha256(game_id.encode("utf-8")).hexdigest()
     return f"game-{digest}.jsonl"
+
+
+def shard_content_digest(data: bytes) -> str:
+    """Identify one shard's content. The header's write time is left out."""
+    first_line, _, rows = data.partition(b"\n")
+    header = load_json(first_line)
+    header.pop("written_at_ns", None)
+    return hashlib.sha256(json.dumps(header, sort_keys=True).encode("utf-8") + b"\n" + rows).hexdigest()
+
+
+def shard_set_digest(digests: Mapping[str, str]) -> str:
+    """Identify a set of shards from each file name's content digest."""
+    listing = "".join(f"{name} {digest};" for name, digest in sorted(digests.items()))
+    return hashlib.sha256(listing.encode("utf-8")).hexdigest()
 
 
 def _read_header(raw: bytes, path: Path) -> GameShard:
@@ -154,6 +168,8 @@ class DatasetRead:
     header. Missing rows and unreadable headers are counted separately.
     ``quarantine_paths`` holds one report per bad shard. It omits a report that
     could not be written, for example under a read-only root.
+    ``shard_digests`` maps each shard with a readable header that was read to the
+    content digest of the exact bytes the records came from.
     """
 
     records: tuple[TrainingRecord, ...]
@@ -161,6 +177,7 @@ class DatasetRead:
     missing_rows: int
     rejected_headers: int
     quarantine_paths: tuple[Path, ...]
+    shard_digests: Mapping[str, str] = field(default_factory=dict)
 
 
 class TrainingDataset:
@@ -274,6 +291,7 @@ class TrainingDataset:
         paths = list(indexed_games)
         paths.extend(path for path, _ in invalid)
         records: list[TrainingRecord] = []
+        shard_digests: dict[str, str] = {}
         quarantine: list[dict] = []
         quarantine_paths: list[Path] = []
         rejected_rows = missing_rows = rejected_headers = 0
@@ -305,6 +323,7 @@ class TrainingDataset:
                 # A writer may have changed the game's split metadata since indexing.
                 if split is not None and header["game"] != indexed_games.get(path):
                     continue
+                shard_digests[path.name] = shard_content_digest(data)
 
                 previous = -1
                 line = 1
@@ -327,7 +346,9 @@ class TrainingDataset:
             if quarantine and (report := self._quarantine(path, data, quarantine)) is not None:
                 quarantine_paths.append(report)
 
-        return DatasetRead(tuple(records), rejected_rows, missing_rows, rejected_headers, tuple(quarantine_paths))
+        return DatasetRead(
+            tuple(records), rejected_rows, missing_rows, rejected_headers, tuple(quarantine_paths), shard_digests,
+        )
 
     def _quarantine(self, shard: Path, data: bytes, rows: list[dict]) -> Path | None:
         """Write a shard's report once. Return None if it cannot be written."""
