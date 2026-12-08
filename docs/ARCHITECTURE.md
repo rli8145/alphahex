@@ -52,7 +52,7 @@ POST /games/action ------------------>  look up game_id and check ply
                                         apply_action(state, action, rng) -------->  is_legal_action() + mutate clone
                          <------------  updated human view and public action
 while bot to move:
-POST /games/bot-step ---------------->  _BOT.choose_action(seat observation, legal, bot_rng) -> MCTS search (0.1-30 s)
+POST /games/bot-step ---------------->  _BOT.choose_action(seat observation, legal, rng) -> MCTS search (0.1-30 s)
                                         apply_action(...)
                          <------------  updated human view and public action
 ```
@@ -63,8 +63,9 @@ Key properties:
   receives the seat 0 observation and the public part of the latest action.
   See [API.md](API.md#trust-model).
 - The registered bot uses the acting seat's observation and samples a search
-  world with its own RNG. The eval runner gives a private state snapshot only
-  to the frozen `legacy` adapter for historical comparisons.
+  world with the RNG supplied by its caller. The eval runner supplies separate
+  RNG streams for each agent and the game. It gives a private state snapshot
+  only to the frozen `legacy` adapter for historical comparisons.
 - **The bot is a module-level singleton** (`_BOT = create_agent("mcts", reload=True)`) using
   `MCTSBot()` defaults: 4 iterations, rollout depth 6, branch limit 6. It loads
   the NN only if `packages/catan_bots/mcts_value_network.json` exists *and* is

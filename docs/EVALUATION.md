@@ -130,6 +130,34 @@ report shows the inclusive range.
 For a fresh held-out benchmark relative to the pilot, start at 20039 or later.
 The pilot ranges remain selectable for reproduction. [T1.8 pilot report](baselines/pilot-post-bank.md)
 
+### T2.5b observation-based agents
+
+Both comparisons used dev seeds 10100–10119 with both seat assignments per
+seed. `heuristic` used the default fixed budget of 4 iterations, rollout
+depth 6, and branch limit 6.
+
+| Agent vs frozen `legacy` | Wins | Draws | Losses | Paired score | 95% bootstrap interval | Truncations | Errors |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `greedy` | 34 | 0 | 6 | 85.0% | 75.0%–95.0% | 0 | 0 |
+| `heuristic` | 23 | 0 | 17 | 57.5% | 50.0%–65.0% | 0 | 0 |
+
+The fixed-seed `heuristic` comparison used 20 decisions from each baseline
+self-play game on seeds 10100–10103. At each position both versions received
+the same legal actions and started from the same seat RNG state. Nine of 80
+decisions changed from the `0dc0bb1` baseline.
+
+| Seed | Ply (zero-based) | Seat | Baseline | Observation-based |
+| ---: | ---: | ---: | --- | --- |
+| 10101 | 2 | 1 | Place settlement at node 20 | Place settlement at node 34 |
+| 10101 | 9 | 0 | Build road at edge 53 | Build road at edge 55 |
+| 10101 | 12 | 1 | Move robber to hex 17 | Move robber to hex 2 |
+| 10102 | 6 | 0 | Place settlement at node 40 | Place settlement at node 44 |
+| 10102 | 12 | 1 | Buy development card | End turn |
+| 10102 | 15 | 0 | Move robber to hex 3 | Move robber to hex 0 |
+| 10102 | 17 | 0 | Build road at edge 41 | Build road at edge 46 |
+| 10103 | 2 | 1 | Place settlement at node 33 | Place settlement at node 16 |
+| 10103 | 16 | 1 | End turn | Buy development card |
+
 ### Recording and scoring errors
 
 Arena output uses report version 3. The pilot reader also accepts version 2.
