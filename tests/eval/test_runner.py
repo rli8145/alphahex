@@ -104,6 +104,7 @@ def test_runner_reports_recorder_failure_with_reconstructable_prefix(monkeypatch
 
     assert game.stop_reason == StopReason.ERROR
     assert game.errors("recorder_error") == 1
+    assert not game.replay_complete
     assert game.failure == runner.GameFailure(
         "recorder_error", game.state.current_player, game.state.phase,
         "broken recorder", ply=2, exception_type="RuntimeError",
@@ -112,6 +113,38 @@ def test_runner_reports_recorder_failure_with_reconstructable_prefix(monkeypatch
     assert len(replay.events) == 1
     assert replay.result.failure.detail.endswith("ply 2: RuntimeError: broken recorder")
     assert list(reconstruct(replay))[-1].to_dict() == game.state.to_dict()
+
+
+def test_runner_returns_failure_when_recorder_cannot_open(monkeypatch):
+    def fail_open(*args, **kwargs):
+        raise OSError("cannot open recorder")
+
+    monkeypatch.setattr(runner, "ReplayRecorder", fail_open)
+    game = runner.play_game((FixedAgent(), FixedAgent()), seed=0, record_replay=True)
+
+    assert game.stop_reason == StopReason.ERROR and game.winner is None
+    assert game.replay is None and not game.replay_complete
+    assert not game.decisions
+    assert game.failure == runner.GameFailure(
+        "recorder_error", game.state.current_player, game.state.phase,
+        "cannot open recorder", ply=0, exception_type="OSError",
+    )
+
+
+def test_runner_excludes_unfinished_game_when_recorder_cannot_finish(monkeypatch):
+    def fail_finish(*args, **kwargs):
+        raise OSError("cannot finish recorder")
+
+    monkeypatch.setattr(runner.ReplayRecorder, "finish", fail_finish)
+    game = runner.play_game((FixedAgent(), FixedAgent()), seed=0, max_actions=1, record_replay=True)
+
+    assert game.stop_reason == StopReason.ERROR and game.winner is None and not game.truncated
+    assert game.replay is None and not game.replay_complete
+    assert len(game.state.action_log) == 1
+    assert game.failure == runner.GameFailure(
+        "recorder_error", game.state.current_player, game.state.phase,
+        "cannot finish recorder", ply=1, exception_type="OSError",
+    )
 
 
 def test_runner_replay_reconstructs_with_telemetry():
