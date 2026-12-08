@@ -3,7 +3,6 @@ from __future__ import annotations
 import random
 from collections.abc import Iterator
 from dataclasses import asdict, dataclass, field
-from typing import TYPE_CHECKING
 
 from catan_engine.actions import ActionType, Phase
 from catan_engine.board import Board, create_standard_board
@@ -17,9 +16,6 @@ from catan_engine.resources import (
     resource_dict_from_json,
     resource_dict_to_json,
 )
-
-if TYPE_CHECKING:
-    from catan_engine.scoring import _RoadLength
 
 # Version of the rules and chance schedule used by a persisted state.
 #   1: pre-T0.4/T0.5/T0.9. Longest Road could pass through a blocker after a loop and was
@@ -273,9 +269,9 @@ class GameState:
     pending_road_building: int = 0
     seven_roll_history: list[int] = field(default_factory=list)
     chance_counters: ChanceCounters = field(default_factory=ChanceCounters)
-    _road_lengths: tuple[_RoadLength | None, _RoadLength | None] = field(
-        default=(None, None), init=False, compare=False, repr=False,
-    )
+    # Per-seat road-length cache. Unannotated so it is not a dataclass field: it is
+    # derived data, outside equality, repr, serialization and field-wise transforms.
+    _road_lengths = (None, None)  # tuple[_RoadLength | None, _RoadLength | None]
 
     def __getstate__(self) -> dict:
         # Keep the transient road-length cache out of pickle as well as to_dict().
