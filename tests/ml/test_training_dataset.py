@@ -403,6 +403,23 @@ def test_heldout_runner_seeds_are_always_eval(capped_game, suite):
         assert split_game(entry, suite_splits={suite: "train"}) == "eval"
 
 
+@pytest.mark.parametrize("split", ["train", "val"])
+def test_arena_development_seeds_cannot_be_assigned_to_training_or_validation(tmp_path, capped_game, split):
+    metadata, records = capped_game
+    seed = SUITES["dev2"][0]
+    game = {**metadata, "board_suite": "self-play", "seeds": {**metadata["seeds"], "runner_seed": seed}}
+    dataset = TrainingDataset(tmp_path)
+    append_capped(dataset, game, [{**records[0], "game": game}])
+    suite_splits = {"self-play": split}
+    message = f"{split} game runner_seed {seed} is in the arena dev2 seed suite"
+
+    with pytest.raises(ValueError, match=message):
+        split_game(game, suite_splits=suite_splits)
+    with pytest.raises(ValueError, match=message):
+        dataset.read(split=split, suite_splits=suite_splits)
+    assert dataset.read().records[0]["game"] == game
+
+
 @pytest.mark.parametrize("teacher_type", ["search_visits", "heuristic_imitation"])
 def test_writer_rejects_policy_targets_from_a_privileged_teacher(tmp_path, capped_game, teacher_type):
     game, records = capped_game

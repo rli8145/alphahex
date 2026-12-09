@@ -110,10 +110,11 @@ def test_repeated_runner_seeds_cannot_cross_splits(games):
         read_value_splits(dataset)
 
 
-def test_existing_training_shards_cannot_use_arena_dev_seeds(games):
+@pytest.mark.parametrize(("seed", "suite"), [(10_005, "dev"), (25_005, "dev2")])
+def test_existing_training_shards_cannot_use_arena_dev_seeds(games, seed, suite):
     dataset, *_ = games
-    _record_game(dataset, 10_005, PILOT_SUITE)
-    with pytest.raises(ValueError, match="runner_seed 10005 is in the arena dev seed suite"):
+    _record_game(dataset, seed, PILOT_SUITE)
+    with pytest.raises(ValueError, match=f"train game runner_seed {seed} is in the arena {suite} seed suite"):
         read_value_splits(dataset)
 
 
@@ -131,7 +132,7 @@ def test_value_comparison_uses_the_dataset_grouped_split(games):
     assert stats["eval"]["games"] == 3
 
 
-@pytest.mark.parametrize(("start_seed", "suite"), [(9_999, "dev"), (19_999, "heldout")])
+@pytest.mark.parametrize(("start_seed", "suite"), [(9_999, "dev"), (19_999, "heldout"), (24_999, "dev2")])
 def test_generated_training_seeds_stay_outside_arena_suites(tmp_path, start_seed, suite):
     with pytest.raises(ValueError, match=f"overlap the arena {suite} seed suite"):
         generate_value_games(TrainingDataset(tmp_path), start_seed=start_seed, train_games=2, eval_games=1)

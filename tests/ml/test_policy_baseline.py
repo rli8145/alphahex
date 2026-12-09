@@ -10,7 +10,6 @@ torch = pytest.importorskip("torch")
 import numpy as np
 
 from catan_engine.chance import derive_seed
-from catan_engine.state import GameConfig
 from catan_eval.runner import play_game
 from catan_ml import policy_baseline
 from catan_ml.dataset import TrainingDataset, shard_set_digest
@@ -64,15 +63,15 @@ def test_symmetry_expands_only_the_training_split(dataset):
     assert len(augmented["eval"]) == len(plain["eval"])
 
 
-def test_training_games_on_arena_seeds_are_refused(tmp_path):
+@pytest.mark.parametrize(("seed", "board_suite", "split", "arena_suite"), [
+    (10_000, "policy-pilot", "train", "dev"),
+    (25_000, "policy-pilot", "train", "dev2"),
+    (29_999, "policy-val", "val", "dev2"),
+])
+def test_training_and_validation_games_on_arena_seeds_are_refused(tmp_path, seed, board_suite, split, arena_suite):
     shards = TrainingDataset(tmp_path)
-    recorder = TrainingRecorder(game_id="stale", seed=10_000, board_suite="policy-pilot")
-    teacher = (FairGreedyTeacher(), FairGreedyTeacher())
-    result = play_game(
-        teacher, seed=10_000, config=GameConfig(target_vp=3), max_actions=12, on_action=recorder.on_action,
-    )
-    shards.append_game(recorder.game, recorder.finish(result), winner=result.winner, truncated=result.truncated)
-    with pytest.raises(ValueError, match="arena seed suite"):
+    _record(shards, seed, board_suite, keep=lambda row: True, max_actions=1)
+    with pytest.raises(ValueError, match=f"{split} game runner_seed {seed} is in the arena {arena_suite} seed suite"):
         read_policy_splits(shards)
 
 

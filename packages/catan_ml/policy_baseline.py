@@ -81,7 +81,6 @@ def read_policy_splits(
     stats: dict[str, dict] = {}
     shard_digests: dict[str, str] = {}
     seen_seeds: dict[tuple[str, int], str] = {}
-    arena = {seed for seeds in SUITES.values() for seed in seeds}
     for split in _SPLITS:
         loaded = dataset.read(split=split, suite_splits=POLICY_SUITE_SPLITS)
         for name, digest in loaded.shard_digests.items():
@@ -100,8 +99,6 @@ def read_policy_splits(
                 if seen_seeds.setdefault((kind, value), split) != split:
                     raise ValueError(f"{kind} {value} appears in more than one split")
             seed = seeds["runner_seed"]
-            if split != "eval" and seed in arena:
-                raise ValueError(f"{split} game runner_seed {seed} is in an arena seed suite")
             if split == "eval" and (seed not in SUITES["heldout"] or seed < FIRST_UNUSED_HELDOUT_SEED):
                 raise ValueError(f"eval game runner_seed {seed} is not an unused arena heldout seed")
         augmented = augment_records(records, symmetry=symmetry and split == "train")
