@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import hashlib
 import heapq
+import itertools
 import logging
 import math
 import os
@@ -663,17 +664,25 @@ class MCTSBot(Bot):
 
     def _chance_step(self, chance_node: _Node, root_player: int, rng: random.Random) -> tuple[_Node, bool]:
         """Sample one outcome of a chance node (weighted, from the search RNG) and return
-        its child, creating it on first use. Returns ``(child, created)``."""
+        its child, creating it on first use. Returns ``(child, created)``.
+
+        A draw's hidden re-deal can change the public result (a VP draw wins only if the
+        re-dealt hand makes the total reach the target), so every visit applies its sampled
+        outcome and children are keyed by the outcome *and* its public consequence (the
+        winner). Visit frequencies then follow the joint draw x re-deal law. Hidden cards
+        have no other public effect until a win reveals them.
+        """
         outcome = _sample_outcome(chance_node.chance_law, rng)
-        child = chance_node.outcome_children.get(outcome)
+        child_state = _apply_outcome(chance_node.state, chance_node.action, outcome, rng)
+        key = (outcome, child_state.winner)
+        child = chance_node.outcome_children.get(key)
         if child is not None:
             return child, False
-        child_state = _apply_outcome(chance_node.state, chance_node.action, outcome, rng)
         if child_state.phase == Phase.GAME_OVER:
             candidates, chooser = [], None
         else:
             candidates, chooser = self._expansion_candidates(child_state, root_player, rng)
-        return chance_node.add_outcome_child(outcome, child_state, candidates, chooser), True
+        return chance_node.add_outcome_child(key, child_state, candidates, chooser), True
 
     def _expansion_candidates(
         self, state: GameState, root_player: int, rng: random.Random
@@ -1037,11 +1046,80 @@ def _world_after_draw(state: GameState, viewer: int, card: Any, rng: random.Rand
     return world
 
 
+# Purchases are evaluated exactly over the joint (draw x hidden assignment) space when it
+# needs at most this many successors and each draw's assignment space has at most this many
+# slot combinations; otherwise each draw is evaluated in one sampled re-deal.
+_EXACT_DRAW_MAX_WORLDS = 256
+_EXACT_DRAW_MAX_COMBINATIONS = 20_000
+
+
+def _hidden_assignments(
+    remaining: list[Any], old_count: int, new_count: int, low: int, high: int
+) -> list[tuple[float, tuple[Any, ...], tuple[Any, ...]]] | None:
+    """Exact law of the other player's (old, new) hidden cards: uniform over which remaining
+    cards land in its slots, restricted to the public VP bounds (the determinizer's law).
+    None when the slot-combination space is too large to enumerate."""
+    n = len(remaining)
+    if math.comb(n, old_count) * math.comb(n - old_count, new_count) > _EXACT_DRAW_MAX_COMBINATIONS:
+        return None
+    counts: dict[tuple[tuple[Any, ...], tuple[Any, ...]], int] = {}
+    indexes = range(n)
+    for old_idx in itertools.combinations(indexes, old_count):
+        rest = [i for i in indexes if i not in old_idx]
+        for new_idx in itertools.combinations(rest, new_count):
+            old_cards = tuple(sorted((remaining[i] for i in old_idx), key=lambda item: item.value))
+            new_cards = tuple(sorted((remaining[i] for i in new_idx), key=lambda item: item.value))
+            vp = sum(card == DevCard.VICTORY_POINT for card in old_cards + new_cards)
+            if low <= vp <= high:
+                counts[(old_cards, new_cards)] = counts.get((old_cards, new_cards), 0) + 1
+    total = sum(counts.values())
+    if total == 0:
+        return None
+    return [(count / total, old_cards, new_cards) for (old_cards, new_cards), count in counts.items()]
+
+
 def _draw_successors(state: GameState, action: Action, viewer: int, rng: random.Random) -> list[tuple[float, GameState]]:
-    """(probability, successor) for a purchase from ``viewer``'s information: each possible
-    draw from the bounded unseen-pool law, applied in a world conditioned on that draw."""
+    """(probability, successor) for a purchase from ``viewer``'s information.
+
+    Exact when small: every possible draw (bounded unseen-pool law) times every hidden
+    assignment of the other player's slots consistent with it, with exact weights.
+    Otherwise each draw is applied in one world re-dealt conditionally on it (sampled from
+    the search RNG).
+    """
+    holder = next(player_id for player_id in range(len(state.players)) if player_id != viewer)
+    player = state.players[holder]
+    old_count, new_count = sum(player.dev_cards.values()), sum(player.new_dev_cards.values())
+    pool = list(state.dev_card_deck)
+    for cards in (player.dev_cards, player.new_dev_cards):
+        pool.extend(item for item, count in cards.items() for _ in range(count))
+    low, high = _hidden_vp_bounds(state, holder, old_count + new_count)
+    law = _buyer_draw_law(state, viewer)
+    plans = []
+    for probability, card in law:
+        remaining = sorted(pool, key=lambda item: item.value)
+        remaining.remove(card)
+        assignments = _hidden_assignments(remaining, old_count, new_count, max(0, low), max(0, high))
+        if assignments is None:
+            plans = None
+            break
+        plans.append((probability, card, remaining, assignments))
+    if plans is not None and sum(len(item[3]) for item in plans) <= _EXACT_DRAW_MAX_WORLDS:
+        outcomes = []
+        for probability, card, remaining, assignments in plans:
+            for weight, old_cards, new_cards in assignments:
+                _check_deadline()
+                world = state.clone()
+                deck = list(remaining)
+                for item in old_cards + new_cards:
+                    deck.remove(item)
+                world.players[holder].dev_cards = normalize_dev_cards(dict(Counter(old_cards)))
+                world.players[holder].new_dev_cards = normalize_dev_cards(dict(Counter(new_cards)))
+                world.dev_card_deck = [card, *deck]
+                successor = apply_legal_action(world, action, outcome=DrawOutcome(card), record_history=False)
+                outcomes.append((probability * weight, successor))
+        return outcomes
     outcomes = []
-    for probability, card in _buyer_draw_law(state, viewer):
+    for probability, card in law:
         _check_deadline()
         world = _world_after_draw(state, viewer, card, rng)
         outcomes.append((probability, apply_legal_action(world, action, outcome=DrawOutcome(card), record_history=False)))

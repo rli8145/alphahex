@@ -171,15 +171,16 @@ def test_in_tree_chance_nodes_branch_into_outcomes() -> None:
     assert nodes, "the tree should reach the opponent's dice roll"
     busiest = max(nodes, key=lambda n: n.visits)
     assert len(busiest.outcome_children) >= 2  # no frozen outcome
-    assert all(isinstance(outcome, RollOutcome) for outcome in busiest.outcome_children)
+    # Children are keyed by the outcome and its public consequence (the winner).
+    assert all(isinstance(outcome, RollOutcome) for outcome, _winner in busiest.outcome_children)
     assert sum(child.visits for child in busiest.outcome_children.values()) == busiest.visits
-    for outcome, child in busiest.outcome_children.items():
-        assert child.state.dice_roll == outcome.total
+    for (outcome, winner), child in busiest.outcome_children.items():
+        assert child.state.dice_roll == outcome.total and child.state.winner == winner
 
 
 def test_search_with_chance_nodes_is_repeatable_for_a_fixed_seed() -> None:
     def signature(nodes):
-        return sorted((n.visits, sorted((o.total, c.visits) for o, c in n.outcome_children.items())) for n in nodes)
+        return sorted((n.visits, sorted((o.total, c.visits) for (o, _w), c in n.outcome_children.items())) for n in nodes)
 
     assert signature(_roll_chance_nodes(3)) == signature(_roll_chance_nodes(3))
 
@@ -303,3 +304,72 @@ def test_rollout_draws_follow_the_law_not_the_deck_order() -> None:
         assert {drawn(mcts_bot._rollout_step(state, buy, random.Random(seed))) for seed in range(20)} == {DevCard.VICTORY_POINT}
     finally:
         mcts_bot._HEURISTIC_OPTIONS.reset(token)
+
+
+def test_tree_draw_children_carry_their_public_outcome() -> None:
+    # Review P2: the opponent at 1 visible VP (target 3, one hidden slot, unseen {VP, VP,
+    # Knight}) wins its purchase with probability 1/3 (a VP draw wins only if its slot holds
+    # the other VP). Caching one successor per drawn card gave 0/3000 or 2034/3000.
+    from catan_engine.dev_cards import DevCard
+
+    state = trade_heavy_state()
+    state.config = replace(state.config, target_vp=3)
+    state.players[1].settlements = {max(state.board.nodes)}
+    state.players[1].resources = {resource: 2 for resource in Resource}
+    state.players[1].dev_cards[DevCard.VICTORY_POINT] = 1
+    state.dev_card_deck = [DevCard.VICTORY_POINT, DevCard.KNIGHT]
+    state.current_player, state.phase = 1, Phase.MAIN
+    buy = next(a for a in get_legal_actions(state) if a.action_type == ActionType.BUY_DEV_CARD)
+    token = mcts_bot._SEARCH_SEAT.set(0)
+    try:
+        law = _chance_law(state, buy)
+        bot = _bot()
+        for seed in (0, 1, 2):
+            node = mcts_bot._Node(state=state.clone(), player_id=0, action=buy, chance_law=law)
+            rng = random.Random(seed)
+            wins = sum(bot._chance_step(node, 0, rng)[0].state.winner == 1 for _ in range(3000))
+            assert wins / 3000 == pytest.approx(1 / 3, abs=0.03), (seed, wins)
+            assert {winner for _outcome, winner in node.outcome_children} == {None, 1}
+    finally:
+        mcts_bot._SEARCH_SEAT.reset(token)
+
+
+def _brute_force_purchase_value(world, buy) -> float:
+    """Average reward over every equally likely placement of the three unseen cards into
+    seat 1's slot and the deck order, keeping placements public VP allows."""
+    from itertools import permutations
+
+    from catan_engine.rules import apply_legal_action
+    from catan_engine.scoring import visible_vp
+
+    unseen = list(world.dev_card_deck) + [c for c, n in world.players[1].dev_cards.items() for _ in range(n)]
+    allowed_vp = world.config.target_vp - visible_vp(world, 1) - 1
+    values = []
+    for held, top, bottom in permutations(unseen):
+        if (held.name == "VICTORY_POINT") > allowed_vp:
+            continue
+        placed = world.clone()
+        placed.players[1].dev_cards = {card: int(card == held) for card in placed.players[1].dev_cards}
+        placed.dev_card_deck = [top, bottom]
+        successor = apply_legal_action(placed, buy, outcome=DrawOutcome(top), record_history=False)
+        values.append(mcts_bot._reward(successor, 0, DEFAULT_WEIGHTS, None))
+    return sum(values) / len(values)
+
+
+@pytest.mark.parametrize("opponent_visible_vp", [0, 2])  # free, then a binding VP bound
+def test_purchase_value_is_the_exact_expectation_when_small(opponent_visible_vp) -> None:
+    # Review P3: the root purchase value scored one sampled hidden hand per drawn card.
+    from catan_engine.dev_cards import DevCard
+
+    starts = (DevCard.KNIGHT, DevCard.MONOPOLY) if opponent_visible_vp else (DevCard.VICTORY_POINT, DevCard.KNIGHT, DevCard.MONOPOLY)
+    expected = None
+    for start in starts:
+        world = _three_card_world(start, opponent_visible_vp=opponent_visible_vp)
+        buy = next(a for a in get_legal_actions(world) if a.action_type == ActionType.BUY_DEV_CARD)
+        brute = _brute_force_purchase_value(world, buy)
+        expected = brute if expected is None else expected
+        assert brute == pytest.approx(expected, rel=1e-12)  # independent of the starting world
+        for seed in (0, 2, 3):
+            outcomes = mcts_bot._draw_successors(world, buy, 0, random.Random(seed))
+            value = sum(p * mcts_bot._reward(s, 0, DEFAULT_WEIGHTS, None) for p, s in outcomes)
+            assert value == pytest.approx(brute, rel=1e-12)
