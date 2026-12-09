@@ -10,7 +10,7 @@ from catan_engine.chance import CHANCE_VERSION, RollContext, SeededChance
 from catan_engine.observation import OBSERVATION_VERSION
 from catan_engine.replay import REPLAY_VERSION, decode_replay, reconstruct
 from catan_engine.state import RULES_VERSION, GameConfig
-from catan_eval import arena, runner
+from catan_eval import arena, pilot, runner
 
 
 def _games(directory):
@@ -43,7 +43,6 @@ def test_fixed_simulations_reproduce_across_serial_and_process_pool(tmp_path):
         assert Path(summary["run_dir"], "config.json").is_file()
 
     assert summaries[0]["paired"] == summaries[1]["paired"]
-    assert set(arena.SUITES["dev"]).isdisjoint(arena.SUITES["heldout"])
     assert [(game["seed"], game["a_seat"]) for game in records[0]] == [
         (seed, seat) for seed in (10007, 10008) for seat in (0, 1)
     ]
@@ -357,6 +356,36 @@ def test_arena_cli_writes_reports(tmp_path, capsys):
     config = json.loads((output / "config.json").read_text(encoding="utf-8"))
     assert config["seed_start"] == summary["seed_start"] and config["seeds"] == summary["seeds"]
     assert "Seeds 20039 through 20040 (inclusive)" in (output / "report.md").read_text(encoding="utf-8")
+
+
+def test_dev2_cli_writes_paired_games_and_versioned_summary(tmp_path):
+    output = tmp_path / "dev2"
+    assert arena.SUITES["dev"] == tuple(range(10_000, 10_500))
+    assert arena.SUITES["heldout"] == tuple(range(20_000, 20_500))
+    assert arena.SUITES["dev2"] == tuple(range(25_000, 30_000))
+    assert arena.main([
+        "--agent-a", "random", "--agent-b", "greedy", "--suite", "dev2",
+        "--pairs", "2", "--max-actions", "1", "--output-dir", str(output),
+    ]) == 0
+
+    for filename in ("summary.json", "config.json"):
+        metadata = json.loads((output / filename).read_text(encoding="utf-8"))
+        assert (metadata["suite"], metadata["suite_version"]) == ("dev2", 3)
+        assert metadata["seeds"] == [25_000, 25_001]
+    assert [(game["seed"], game["a_seat"]) for game in _games(output)] == [
+        (25_000, 0), (25_000, 1), (25_001, 0), (25_001, 1),
+    ]
+    matchup, = pilot.build_summary([output])["pass1"]["matchups"]
+    assert (matchup["suite"], matchup["suite_version"]) == ("dev2", 3)
+
+
+def test_unknown_suite_is_rejected_in_api_and_cli(capsys):
+    with pytest.raises(ValueError, match="unknown suite 'other'; choose one of: dev, dev2, heldout"):
+        arena.run_arena("random", "greedy", suite="other")
+    with pytest.raises(SystemExit) as error:
+        arena.main(["--agent-a", "random", "--agent-b", "greedy", "--suite", "other"])
+    assert error.value.code == 2
+    assert "invalid choice" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("seed_start,pairs,message", [

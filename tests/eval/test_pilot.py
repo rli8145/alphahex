@@ -90,6 +90,7 @@ def test_summary_scores_caps_as_draws_and_excludes_failed_pairs(tmp_path):
 
     report = build_summary([primary], [follow_up])
     row = report["pass1"]["matchups"][0]
+    assert row["suite_version"] == 2
     assert row["pair_scores"] == {1: 1.0, 2: 0.25}
     assert row["score_a"] == 0.625
     assert row["pair_variance"] == 0.28125

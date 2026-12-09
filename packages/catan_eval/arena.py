@@ -25,9 +25,10 @@ from catan_eval.runner import GameFailure, play_game
 # chance does; see DecisionTelemetry). v2/v3 records lack it; readers migrate them with
 # late_proven_win=False (catan_eval.pilot) and reject any other version.
 ARENA_REPORT_VERSION = 4
-SUITE_VERSION = 2
+SUITE_VERSION = 3
 SUITES = {
     "dev": tuple(range(10_000, 10_500)),
+    "dev2": tuple(range(25_000, 30_000)),
     "heldout": tuple(range(20_000, 20_500)),
 }
 DEFAULT_OUTPUT_ROOT = Path("data/eval")
@@ -301,7 +302,8 @@ def run_arena(
     decisions are reproducible for fixed-simulation agents with pinned models.
     """
     if suite not in SUITES:
-        raise ValueError(f"unknown suite {suite!r}; choose dev or heldout")
+        choices = ", ".join(SUITES)
+        raise ValueError(f"unknown suite {suite!r}; choose one of: {choices}")
     suite_seeds = SUITES[suite]
     if seed_start is None:
         seed_start = suite_seeds[0]
