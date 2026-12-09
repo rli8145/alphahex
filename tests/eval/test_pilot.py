@@ -226,6 +226,22 @@ def test_summary_rejects_duplicate_seating(tmp_path):
         build_summary([run])
 
 
+@pytest.mark.parametrize("suite_version", [1, 4, None])
+def test_runs_with_unsupported_suite_versions_are_rejected(tmp_path, suite_version):
+    from catan_eval.pilot import _load_run
+
+    run = _write_run(tmp_path / "run", ["legacy", "greedy"], [(_game(1, 0, 0), _game(1, 1, 1))])
+    path = run / "summary.json"
+    summary = json.loads(path.read_text(encoding="utf-8"))
+    if suite_version is None:
+        del summary["suite_version"]
+    else:
+        summary["suite_version"] = suite_version
+    path.write_text(json.dumps(summary), encoding="utf-8")
+    with pytest.raises(ValueError, match="unsupported arena suite version"):
+        _load_run(run)
+
+
 def test_pre_v4_runs_are_migrated_and_unknown_versions_rejected(tmp_path):
     from catan_eval.pilot import PRE_LATE_WIN_ARENA_REPORT_VERSION, _load_run
 

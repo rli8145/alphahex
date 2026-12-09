@@ -358,6 +358,16 @@ def test_arena_cli_writes_reports(tmp_path, capsys):
     assert "Seeds 20039 through 20040 (inclusive)" in (output / "report.md").read_text(encoding="utf-8")
 
 
+def test_arena_suites_are_pairwise_disjoint_and_clear_of_pilot_training_seeds():
+    suites = list(arena.SUITES.values())
+    for index, seeds in enumerate(suites):
+        for other in suites[index + 1:]:
+            assert set(seeds).isdisjoint(other)
+    # ML pilots train from these blocks (value 30000+, policy train 40000+ and validation 41000+).
+    pilot_starts = {30_000, 40_000, 41_000}
+    assert not pilot_starts & {seed for seeds in suites for seed in seeds}
+
+
 def test_dev2_cli_writes_paired_games_and_versioned_summary(tmp_path):
     output = tmp_path / "dev2"
     assert arena.SUITES["dev"] == tuple(range(10_000, 10_500))
