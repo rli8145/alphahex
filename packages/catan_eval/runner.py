@@ -46,6 +46,13 @@ class GameFailure:
 
 @dataclass(frozen=True)
 class GameResult:
+    """Match outcome and runner metadata.
+
+    ``agent_observation_only`` identifies each registered seat's information
+    access. True means seat observation only, False means private state
+    access, and None means the runner cannot attest to the agent's access.
+    """
+
     seed: int
     state: GameState
     stop_reason: StopReason
@@ -55,6 +62,7 @@ class GameResult:
     failure: GameFailure | None = None
     replay: Replay | None = None
     recorder_failure: GameFailure | None = None
+    agent_observation_only: tuple[bool | None, bool | None] = (None, None)
 
     @property
     def winner(self) -> int | None:
