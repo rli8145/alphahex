@@ -8,7 +8,7 @@ import random
 import re
 from collections.abc import Callable, Mapping
 from copy import deepcopy
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from functools import cached_property, partial
 from inspect import signature
 from time import perf_counter
@@ -17,6 +17,7 @@ from typing import Any, Protocol, TypedDict
 
 from catan_bots import EvaluationWeights, MCTSBot, ValueNetwork, create_bot, load_value_network
 from catan_bots.mcts_bot import DEFAULT_WEIGHTS, _action_tactical_value, _evaluate_state, _least_valuable_discard
+from catan_bots.search.heuristic import DEFAULT_HEURISTIC_OPTIONS
 from catan_engine.actions import Action, Phase
 from catan_engine.observation import Observation, determinize
 from catan_engine.rules import apply_action
@@ -25,6 +26,7 @@ from catan_engine.state import GameState
 AGENT_REGISTRY_VERSION = 2
 _IDENTIFIER = re.compile(r"[a-z][a-z0-9_-]*")
 _HEURISTIC_OPTIONS = {"it": "iterations", "d": "rollout_depth", "b": "branch_limit"}
+_HEURISTIC_FLAGS = ("discard", "opening", "roads", "trades")
 _AGENT_NAMES = ("random", "greedy", "heuristic", "legacy", "mcts", "optimal", "nn")
 
 
@@ -195,12 +197,20 @@ def create_agent(
     exploration = asdict(search_options) if search_options is not None else {}
     if name == "heuristic":
         settings = {}
+        flags = {}
         for key, value in parsed.options.items():
+            if key in _HEURISTIC_FLAGS:
+                if value not in {"0", "1"}:
+                    raise ValueError(f"heuristic option {key} must be 0 or 1")
+                flags[key] = value == "1"
+                continue
             if key not in _HEURISTIC_OPTIONS:
-                raise ValueError(f"unknown heuristic option: {key}; expected it, d, or b")
+                raise ValueError(f"unknown heuristic option: {key}; expected it, d, b, {', '.join(_HEURISTIC_FLAGS)}")
             if not value.isascii() or not value.isdecimal() or int(value) < 1:
                 raise ValueError(f"heuristic option {key} must be a positive integer")
             settings[_HEURISTIC_OPTIONS[key]] = int(value)
+        if flags:
+            settings["heuristic_options"] = replace(DEFAULT_HEURISTIC_OPTIONS, **flags)
         network = _snapshot_network(value_network) if pin_value_network else value_network
         bot = MCTSBot(use_value_network=False, weights=weights, value_network=network, **settings, **exploration)
         return _search_agent("heuristic", spec, bot)
@@ -424,6 +434,15 @@ def _search_agent(name: str, requested_spec: str, bot: Any, *, reload: bool = Fa
         if name == "heuristic"
         else {}
     )
+    if name != "legacy":
+        flags = asdict(bot.heuristic_options)
+        settings["heuristic_options"] = flags
+        if name == "heuristic":
+            requested_options = parse_spec(requested_spec).options
+            options.update({
+                key: str(int(enabled)) for key, enabled in flags.items()
+                if enabled or key in requested_options
+            })
     spec = str(AgentSpec(name, options))
     adapter = _choose_legacy if name == "legacy" else _choose_sampled_search
     return _RegisteredAgent(
