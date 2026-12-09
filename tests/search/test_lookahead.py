@@ -118,6 +118,20 @@ def test_second_ply_can_choose_a_trade_for_the_same_seats_city():
     assert any(action.action_type == ActionType.BUILD_CITY for action in get_legal_actions(successor))
 
 
+def test_out_of_turn_discard_can_continue_to_the_rollers_robber_move():
+    state = contested_spot_state(to_move=1)
+    state.phase = Phase.ROLL
+    state.players[0].resources = {resource: 2 for resource in Resource}
+    state = apply_action(state, Action(ActionType.ROLL_DICE, 1), outcome=RollOutcome(7))
+    assert state.current_player == 0 and state.turn_owner() == 1
+    observation = create_observation(state, 0)
+    legal = get_legal_actions(state)
+    for branch_limit in (None, 2):
+        selected = LookaheadBot(branch_limit=branch_limit).choose_action(observation, legal, random.Random(4))
+        successor = apply_action(state, selected)
+        assert successor.phase == Phase.MOVE_ROBBER and successor.current_player == 1
+
+
 def test_deadline_during_first_deep_reply_returns_completed_greedy_action(monkeypatch):
     state = trade_heavy_state()
     legal = get_legal_actions(state)
