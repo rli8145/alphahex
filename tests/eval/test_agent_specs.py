@@ -1,8 +1,10 @@
 import random
 from dataclasses import FrozenInstanceError
+from time import perf_counter
 
 import pytest
 
+from catan_bots.search.lookahead import LookaheadBot
 from catan_engine.actions import Action, ActionType
 from catan_eval import AGENT_REGISTRY_VERSION, Agent, AgentSpec, create_agent, parse_spec
 
@@ -25,7 +27,7 @@ from catan_eval import AGENT_REGISTRY_VERSION, Agent, AgentSpec, create_agent, p
     ],
 )
 def test_agent_spec_round_trip(text, name, options, canonical):
-    assert AGENT_REGISTRY_VERSION == 4
+    assert AGENT_REGISTRY_VERSION == 5
     parsed = parse_spec(text)
     assert parsed == AgentSpec(name, options)
     assert str(parsed) == canonical
@@ -61,3 +63,35 @@ def test_agent_protocol_hooks_and_bare_action():
     assert agent.requested_spec == " Random "
     assert agent.choose_action({}, [action], random.Random(0), deadline=None) is action
     assert agent.last_decision_info() is None
+
+
+def test_lookahead_canonical_specs_and_digests_resolve_the_branch_limit():
+    greedy = create_agent("lookahead1").describe()
+    shallow = create_agent("lookahead2").describe()
+    assert shallow == create_agent(" Lookahead2:B=04 ").describe()
+    assert greedy["spec"] == "lookahead1" and greedy["config"]["plies"] == 1
+    assert shallow["spec"] == "lookahead2:b=4" and shallow["config"]["plies"] == 2
+    assert create_agent("lookahead2:b=5").describe()["model_digest"] != shallow["model_digest"]
+    assert greedy["model_digest"] != shallow["model_digest"]
+    for spec in ("lookahead1:b=2", "lookahead2:b=0", "lookahead2:depth=3"):
+        with pytest.raises(ValueError):
+            create_agent(spec)
+
+
+@pytest.mark.parametrize("spec", ["lookahead1", "lookahead2"])
+def test_lookahead_registry_forwards_the_deadline_and_does_not_strip_state(spec, monkeypatch):
+    deadlines = []
+    choose_action = LookaheadBot.choose_action
+
+    def choose(bot, observation, legal_actions, rng, *, deadline=None):
+        deadlines.append(deadline)
+        return choose_action(bot, observation, legal_actions, rng, deadline=deadline)
+
+    monkeypatch.setattr(LookaheadBot, "choose_action", choose)
+    agent = create_agent(spec)
+    action = Action(ActionType.ROLL_DICE, 0)
+    deadline = perf_counter() + 1.0
+    assert agent.choose_action({}, [action], random.Random(0), deadline=deadline) is action
+    with pytest.raises(ValueError, match="create_observation"):
+        agent.choose_action({"_state": object()}, [action], random.Random(0), deadline=0.0)
+    assert deadlines == [deadline, 0.0]

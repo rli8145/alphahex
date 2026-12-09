@@ -94,7 +94,7 @@ def test_factory_requires_a_string():
 
 
 def test_unknown_agent_lists_valid_names():
-    with pytest.raises(ValueError, match="valid names: random, greedy, heuristic, legacy, mcts, optimal, nn"):
+    with pytest.raises(ValueError, match="valid names: random, greedy, heuristic, legacy, mcts, optimal, nn, lookahead1, lookahead2"):
         create_agent("missing")
 
 

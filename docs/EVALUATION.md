@@ -137,8 +137,18 @@ training seeds starting at 30000. The policy pilot starts training at 40000 and
 validation at 41000. The range is clear of the tracked seed allocations in
 source, tests and reports.
 
-**`dev2` seed log.** No blocks have been used. Allocate a contiguous,
-non-overlapping block per task and record the task and inclusive range here.
+**`dev2` seed log.** Allocate a contiguous, non-overlapping block per task and
+record the task and inclusive range here.
+
+| Task | Seeds | Use |
+| --- | --- | --- |
+| T3.4 | 25000–25019 | `lookahead1` vs `legacy`, fixed work |
+| T3.4 | 25020–25039 | `lookahead2` vs `legacy`, fixed work |
+| T3.4 | 25040–25059 | `lookahead1` vs `mcts`, fixed work |
+| T3.4 | 25060–25079 | `lookahead2` vs `mcts`, fixed work |
+| T3.4 | 25080–25099 | `lookahead2` vs `mcts`, `--deadline-s 0.1` |
+
+The next free block starts at 25100.
 
 The T1.8 pilot's `greedy` and `heuristic`
 results came from agent registry v1 and do not reproduce at registry v2 (T2.5b), which
@@ -146,6 +156,9 @@ changed both agents to decide from seat observations. Default `heuristic` and `m
 results from registry v2 likewise do not reproduce at v3 (T2.8 enabled retained-hand
 discards and viable-site roads by default). Registry v4 adds the `chance` flag (T3.2 chance
 nodes, default 0); default play is unchanged from v3, but identities and digests differ.
+Registry v5 (T3.4) adds `lookahead1` and `lookahead2` (`b=` branch limit, default 4):
+one- and two-ply chance-aware lookahead from the seat observation. The arena's
+`--deadline-s` gives both seats the same per-move deadline and is recorded in the run.
 [T1.8 pilot report](baselines/pilot-post-bank.md)
 
 ### T2.5b observation-based agents
@@ -178,7 +191,8 @@ decisions changed from the `0dc0bb1` baseline.
 
 ### Recording and scoring errors
 
-Arena output uses report version 4. The pilot reader also accepts versions 2 and 3.
+Arena output uses report version 5 (adds `deadline_s`). The pilot reader also accepts
+versions 2, 3 and 4 (v4 runs are fixed work).
 
 - `recorder_error` covers replay recorder setup, recording a move, or finalizing
   the replay. The game record includes `failure.agent: null`, `phase`, `ply`,

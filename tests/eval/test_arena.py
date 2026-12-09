@@ -355,7 +355,34 @@ def test_arena_cli_writes_reports(tmp_path, capsys):
     assert summary == json.loads((output / "summary.json").read_text(encoding="utf-8"))
     config = json.loads((output / "config.json").read_text(encoding="utf-8"))
     assert config["seed_start"] == summary["seed_start"] and config["seeds"] == summary["seeds"]
+    assert config["deadline_s"] is None and summary["deadline_s"] is None
     assert "Seeds 20039 through 20040 (inclusive)" in (output / "report.md").read_text(encoding="utf-8")
+
+
+def test_arena_cli_forwards_and_records_equal_deadline(tmp_path):
+    output = tmp_path / "timed"
+    assert arena.main([
+        "--agent-a", "random", "--agent-b", "greedy", "--pairs", "1", "--max-actions", "2",
+        "--deadline-s", "0", "--output-dir", str(output),
+    ]) == 0
+    for filename in ("config.json", "summary.json"):
+        assert json.loads((output / filename).read_text(encoding="utf-8"))["deadline_s"] == 0
+    games = _games(output)
+    assert len(games) == 2
+    assert {game["a_seat"] for game in games} == {0, 1}
+    assert all(len(game["decisions"]) == 2 for game in games)
+    assert all(decision["deadline_fallback"] for game in games for decision in game["decisions"])
+    assert "0 s per move for each agent" in (output / "report.md").read_text(encoding="utf-8")
+    matchup, = pilot.build_summary([output])["pass1"]["matchups"]
+    assert matchup["deadline_s"] == 0
+
+
+@pytest.mark.parametrize("deadline_s", [float("nan"), float("inf"), -0.1])
+def test_arena_rejects_invalid_deadline_before_creating_output(tmp_path, deadline_s):
+    output = tmp_path / "invalid"
+    with pytest.raises(ValueError, match="deadline_s must be finite and nonnegative"):
+        arena.run_arena("random", "greedy", deadline_s=deadline_s, output_dir=output)
+    assert not output.exists()
 
 
 def test_arena_suites_are_pairwise_disjoint_and_clear_of_pilot_training_seeds():

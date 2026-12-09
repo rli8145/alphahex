@@ -18,16 +18,17 @@ from typing import Any, Protocol, TypedDict
 from catan_bots import EvaluationWeights, MCTSBot, ValueNetwork, create_bot, load_value_network
 from catan_bots.mcts_bot import DEFAULT_WEIGHTS, _action_tactical_value, _evaluate_state, _least_valuable_discard
 from catan_bots.search.heuristic import DEFAULT_HEURISTIC_OPTIONS
+from catan_bots.search.lookahead import DEFAULT_BRANCH_LIMIT, LookaheadBot
 from catan_engine.actions import Action, Phase
 from catan_engine.observation import Observation, determinize
 from catan_engine.rules import apply_action
 from catan_engine.state import GameState
 
-AGENT_REGISTRY_VERSION = 4
+AGENT_REGISTRY_VERSION = 5
 _IDENTIFIER = re.compile(r"[a-z][a-z0-9_-]*")
 _HEURISTIC_OPTIONS = {"it": "iterations", "d": "rollout_depth", "b": "branch_limit"}
 _HEURISTIC_FLAGS = ("discard", "roads", "chance")
-_AGENT_NAMES = ("random", "greedy", "heuristic", "legacy", "mcts", "optimal", "nn")
+_AGENT_NAMES = ("random", "greedy", "heuristic", "legacy", "mcts", "optimal", "nn", "lookahead1", "lookahead2")
 
 
 class AgentIdentity(TypedDict):
@@ -178,7 +179,8 @@ def create_agent(
 ) -> Agent:
     """Build an agent from a spec, pinning its config and model at creation.
 
-    Greedy accepts custom heuristic weights. Heuristic and MCTS search accept
+    Greedy and lookahead accept custom heuristic weights. Lookahead2 accepts
+    a positive branch limit (b). Heuristic and MCTS search accept
     custom weights and an explicit value network. Both specs support discard,
     roads and chance overrides (0 or 1). Without a network override,
     heuristic uses weights only and MCTS loads the serving checkpoint, if any.
@@ -221,6 +223,8 @@ def create_agent(
             network = load_value_network(require_serving_ready=True)
         bot = MCTSBot(use_value_network=reload, weights=weights, value_network=network, **settings, **exploration)
         return _search_agent("heuristic" if name == "heuristic" else "mcts", spec, bot, reload=reload)
+    if name in {"lookahead1", "lookahead2"}:
+        return _lookahead_agent(parsed, spec, weights, value_network)
     if parsed.options:
         raise ValueError(f"agent {name} does not accept options")
     if name == "random":
@@ -260,6 +264,7 @@ class _RegisteredAgent:
     _model_digest: str | None = None
     _search_bot: Any = None
     _forwards_deadline: bool = False
+    _handles_expired_deadline: bool = False
     _reload: bool = False
     _have_decision: bool = False
 
@@ -303,7 +308,7 @@ class _RegisteredAgent:
         deadline: float | None = None,
     ) -> Action:
         self._have_decision = False
-        if deadline is not None and perf_counter() >= deadline:
+        if deadline is not None and not self._handles_expired_deadline and perf_counter() >= deadline:
             self._clear_policy()
             return legal_actions[0]
         if deadline is not None and self._forwards_deadline:
@@ -416,6 +421,39 @@ def _model_digest(weights: dict, network: dict | None, heuristic_options: dict |
         "value_network": network,
         "heuristic_options": heuristic_options,
     })
+
+
+def _lookahead_agent(
+    parsed: AgentSpec, requested_spec: str, weights: EvaluationWeights | None, network: ValueNetwork | None
+) -> Agent:
+    name = parsed.name
+    if network is not None:
+        raise ValueError(f"{name} does not accept a value network override")
+    branch_limit = None
+    options = {}
+    if name == "lookahead2":
+        if parsed.options.keys() - {"b"}:
+            raise ValueError("unknown lookahead2 option; expected b")
+        branch = parsed.options.get("b", str(DEFAULT_BRANCH_LIMIT))
+        if not branch.isascii() or not branch.isdecimal() or int(branch) < 1:
+            raise ValueError("lookahead2 option b must be a positive integer")
+        branch_limit = int(branch)
+        options["b"] = str(branch_limit)
+    elif parsed.options:
+        raise ValueError(f"agent {name} does not accept options")
+    bot = LookaheadBot(branch_limit=branch_limit, weights=weights or DEFAULT_WEIGHTS)
+    resolved = {"plies": 1 if branch_limit is None else 2, "branch_limit": branch_limit}
+    settings = {"weights": bot.weights.to_dict(), **resolved}
+    return _RegisteredAgent(
+        name,
+        requested_spec,
+        str(AgentSpec(name, options)),
+        settings,
+        bot.choose_action,
+        _model_digest=_model_digest(settings["weights"], None, resolved),
+        _forwards_deadline=True,
+        _handles_expired_deadline=True,
+    )
 
 
 def _search_agent(name: str, requested_spec: str, bot: Any, *, reload: bool = False) -> Agent:
