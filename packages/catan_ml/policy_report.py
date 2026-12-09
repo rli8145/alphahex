@@ -124,9 +124,8 @@ registry's greedy heuristic in both seats, given only the chooser's observation.
 It samples one hidden world from that observation per decision with its own RNG,
 separate from the environment's chance, and scores the legal actions there. Its
 choice depends only on the observation and that RNG, so rows are recorded as
-`fair`. Search visit targets aren't available yet: the registered search agents
-report visits per coarse label and don't declare how they observed the game, so
-the recorder treats their rows as privileged.
+`fair`. Registered search agents expose coarse action-label distributions.
+Search visit targets require raw counts keyed by canonical action ID.
 
 {provenance}""",
             "limits": """- Agreement is with one heuristic that is itself weak and partly random: it

@@ -1,12 +1,10 @@
 """Fair imitation data for the policy pilot.
 
-No current agent can supply search targets: the registered search agents report
-visits per coarse label rather than per canonical action, and don't declare
-``teacher_observation``, so the recorder treats their rows as privileged. The
-pilot therefore imitates ``FairGreedyTeacher``: the registry's greedy heuristic,
-given only the chooser's observation. Greedy samples a hidden world from it with
-its own RNG, so a choice depends only on the observation and that RNG, which the
-runner keeps apart from the environment's chance.
+Registered search agents expose coarse action-label distributions. Search visit
+targets require raw counts keyed by canonical action ID. The pilot imitates
+``FairGreedyTeacher``, the registry's greedy heuristic with explicit imitation
+targets. Greedy samples a hidden world from the chooser's observation using its
+own RNG. The runner keeps that RNG separate from the environment's chance.
 """
 
 from __future__ import annotations
