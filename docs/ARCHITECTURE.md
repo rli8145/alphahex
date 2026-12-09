@@ -111,7 +111,8 @@ objects with a `seat` and the number of resources that seat must discard in
 ```text
 choose_action(seat_observation, legal_actions, agent_rng, *, deadline=None)
  |-- rejects any true-state input (_state/state); only the frozen legacy bot takes a snapshot
- |-- forced: 1 legal action / ROLL / STEAL -> first action;  DISCARD -> cheapest discard
+ |-- forced: 1 legal action / ROLL / STEAL -> first action
+ |-- DISCARD: rank legal bundles by retained-hand value when discard scoring is enabled
  |-- search RNG derived from the agent RNG (not consumed); root world = determinize(observation)
  |-- proven immediate win (in the determinized world; may include a winning Knight's steal) -> play it
  |-- root candidates (MAIN): END_TURN + best action of every type always kept; extra variants
@@ -141,6 +142,18 @@ Evaluator components (`mcts_bot.py`): `_evaluate_state` (weighted VP,
 resources, production, ports, expansion spots, road length, knights, dev cards),
 `_action_tactical_value` (per-action-type hand-written bonuses), setup
 placement scores, and robber scores.
+
+Retained-hand discard scoring accounts for feasible builds. When no open site
+is connected, it can plan a road and settlement if one road reaches a site. It uses public bank
+supply to value possible maritime exchanges. The root makes one greedy discard
+pick from the legal bundles. Searching a diverse shortlist remains a follow-up.
+The road-site bonus requires an available settlement piece. A city upgrade must
+free a piece before the bonus applies. Normal road length and Longest Road scoring
+still apply while settlement pieces are exhausted.
+
+Registry version 3 pins both scoring flags in the canonical `heuristic` and
+`mcts` specs and includes their resolved values in the model digest. Reproduce
+older reports with the recorded code revision and configuration.
 
 ## Neural network (value_network.py)
 

@@ -44,7 +44,9 @@ development cards and deck order using their own RNG. `random` uses only the
 legal actions. The frozen `legacy` adapter alone receives a private snapshot
 to preserve the historical baseline.
 
-Registry version 2 identifies the observation-based agents in replay headers.
+Registry version 2 identified the observation-based agents (T2.5b). Version 3
+(T2.8) pins every heuristic flag in canonical `heuristic`/`mcts` specs and in the
+digest, so agents with different flags are distinguishable in replay headers.
 The version is included in the model digest used by training rows. Greedy
 samples a fresh hypothetical world whenever it previews actions and shares
 that world across the candidates for the move.
@@ -130,7 +132,9 @@ report shows the inclusive range.
 For a fresh held-out benchmark relative to the pilot, start at 20039 or later.
 The pilot ranges remain selectable for reproduction. The pilot's `greedy` and `heuristic`
 results came from agent registry v1 and do not reproduce at registry v2 (T2.5b), which
-changed both agents to decide from seat observations. [T1.8 pilot report](baselines/pilot-post-bank.md)
+changed both agents to decide from seat observations. Default `heuristic` and `mcts`
+results from registry v2 likewise do not reproduce at v3 (T2.8 enabled retained-hand
+discards and viable-site roads by default). [T1.8 pilot report](baselines/pilot-post-bank.md)
 
 ### T2.5b observation-based agents
 
