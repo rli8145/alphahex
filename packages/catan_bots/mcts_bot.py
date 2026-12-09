@@ -36,6 +36,7 @@ from collections.abc import Iterable
 from typing import Any
 
 from catan_bots.base import Bot
+from catan_bots.search.heuristic import DEFAULT_HEURISTIC_OPTIONS, HeuristicOptions, discard_scorer
 from catan_bots.value_network import (
     DEFAULT_VALUE_NETWORK_PATH,
     ValueNetwork,
@@ -112,6 +113,7 @@ _SETUP_SECOND_SETTLEMENT_STEPS = {4, 6}
 # The soft deadline for the decision in progress (perf_counter seconds), or None in
 # fixed-iteration mode. A ContextVar keeps concurrent decisions (e.g. API workers) apart.
 _SEARCH_DEADLINE: ContextVar[float | None] = ContextVar("catan_search_deadline", default=None)
+_HEURISTIC_OPTIONS = ContextVar("catan_heuristic_options", default=DEFAULT_HEURISTIC_OPTIONS)
 # Stop this far ahead of the hard deadline to absorb the last uninterruptible step
 # (one transition + evaluation) and the final choice.
 _DEADLINE_MARGIN_FRACTION = 0.1
@@ -236,8 +238,10 @@ class MCTSBot(Bot):
         root_dirichlet_alpha: float = 0.3,
         root_dirichlet_epsilon: float = 0.0,
         time_budget_s: float | None = None,
+        heuristic_options: HeuristicOptions = DEFAULT_HEURISTIC_OPTIONS,
     ) -> None:
         self.iterations = iterations
+        self.heuristic_options = heuristic_options
         # Per-move time budget. None (default) keeps fixed-iteration mode for regression
         # runs; a caller's ``deadline`` always takes precedence.
         self.time_budget_s = None if time_budget_s is None else max(0.0, float(time_budget_s))
@@ -309,12 +313,14 @@ class MCTSBot(Bot):
         else:
             token = _SEARCH_DEADLINE.set(_soft_deadline(start, deadline) if deadline_mode else None)
             seat_token = _SEARCH_SEAT.set(observation.get("player_id"))
+            heuristic_token = _HEURISTIC_OPTIONS.set(self.heuristic_options)
             try:
                 action = self._decide(decision, observation, legal_actions, rng, deadline_mode)
             except _DeadlineReached:
                 decision.stopped_by_deadline = True
                 action = decision.best_so_far()
             finally:
+                _HEURISTIC_OPTIONS.reset(heuristic_token)
                 _SEARCH_SEAT.reset(seat_token)
                 _SEARCH_DEADLINE.reset(token)
         if decision.world_actions:
@@ -421,7 +427,15 @@ class MCTSBot(Bot):
         player_id = int(seat_observation["player_id"])
         phase = Phase[seat_observation["phase"]]
         if phase == Phase.DISCARD:
-            action = _least_valuable_discard(legal_actions)
+            action = None
+            if self.heuristic_options.discard:
+                world = _determinized_world(seat_observation, legal_actions, _search_rng(rng), validate_actions=False)
+                if world is not None:
+                    action = _least_valuable_discard(legal_actions, world[0], player_id)
+                else:
+                    decision.determinize_fallback = True
+            if action is None:
+                action = _least_valuable_discard(legal_actions)
             decision.record_policy({action_policy_label(action): 1.0})
             return action
         if phase in {Phase.ROLL, Phase.STEAL}:
@@ -598,7 +612,8 @@ class MCTSBot(Bot):
             # Rank discard bundles as they stream (T2.7); the full list is never built.
             # Same result as ranking get_legal_actions with the node's branch limit.
             chooser = min(state.pending_discards)
-            actions = _top_by(iter_discard_actions(state), _discard_cost, max(1, int(self.branch_limit)))
+            cost = _discard_key(state, chooser)
+            actions = _top_by(iter_discard_actions(state), cost, max(1, int(self.branch_limit)))
             if not actions:
                 return [], None
             return _priors_for(state, chooser, actions, self.value_network, len(actions) > 1), chooser
@@ -779,7 +794,7 @@ def _seat_observation(observation: dict) -> dict | None:
 
 
 def _determinized_world(
-    seat_observation: dict, legal_actions: list[Action], rng: random.Random
+    seat_observation: dict, legal_actions: list[Action], rng: random.Random, *, validate_actions: bool = True
 ) -> tuple[GameState, list[Action]] | None:
     """A world sampled from the observation, with its own legal actions.
 
@@ -792,6 +807,8 @@ def _determinized_world(
     """
     try:
         world = determinize(seat_observation, rng)
+        if not validate_actions:  # Discard scores caller actions without applying them.
+            return world, legal_actions
         world_legal = get_legal_actions(world)
         if {action_key(action) for action in world_legal} != {action_key(action) for action in legal_actions}:
             raise ValueError("legal actions in the determinized world differ from the caller's")
@@ -1209,7 +1226,11 @@ def _priors_for(
 def _heuristic_priors(state: GameState, player_id: int, actions: list[Action]) -> list[tuple[Action, float]]:
     if not actions:
         return []
-    scores = [_phase_action_score(state, player_id, action) for action in actions]
+    if state.phase == Phase.DISCARD and _HEURISTIC_OPTIONS.get().discard:
+        cost = _discard_key(state, player_id)
+        scores = [-cost(action) for action in actions]
+    else:
+        scores = [_phase_action_score(state, player_id, action) for action in actions]
     if all(score == 0.0 for score in scores):
         uniform = 1.0 / len(actions)
         return [(action, uniform) for action in actions]
@@ -1247,7 +1268,7 @@ def _rollout(
             break
         if current.phase == Phase.DISCARD:
             # Stream the bundles (T2.7) instead of materializing every discard.
-            action = _least_valuable_discard(iter_discard_actions(current))
+            action = _least_valuable_discard(iter_discard_actions(current), current, min(current.pending_discards))
             if action is None:
                 break
             current = _apply(current, action, rng)
@@ -1353,7 +1374,7 @@ def _candidate_actions(
         # Rank by the same cheap rule the bot uses to discard (no successor previews), so
         # the kept discards include the one the discarder would actually choose. The sort
         # is stable, so the first candidate is exactly _least_valuable_discard's pick.
-        return _top_by(legal_actions, _discard_cost, branch_limit)
+        return _top_by(legal_actions, _discard_key(state, player_id), branch_limit)
     if state.phase != Phase.MAIN:
         # ROLL / STEAL keep the old cheap path: no successor previews.
         return legal_actions[:branch_limit]
@@ -2257,16 +2278,26 @@ def _discard_cost(action: Action) -> int:
     return sum(_DISCARD_RESOURCE_COST[resource] * count for resource, count in action.payload["resources"].items())
 
 
-def _least_valuable_discard(legal_actions: Iterable[Action]) -> Action | None:
+def _discard_key(state: GameState, actor: int):
+    if not _HEURISTIC_OPTIONS.get().discard:
+        return _discard_cost
+    score = discard_scorer(state, actor, _production_pips_by_resource(state, actor))
+    return lambda action: -score(action)
+
+
+def _least_valuable_discard(
+    legal_actions: Iterable[Action], state: GameState | None = None, actor: int | None = None
+) -> Action | None:
     """The first cheapest discard (like ``min``); streams any iterable with deadline checks.
 
     Returns None only for an empty iterable (a list from ``get_legal_actions`` never is).
     """
     best, best_cost = None, None
+    cost_key = _discard_key(state, actor) if state is not None and actor is not None else _discard_cost
     for index, action in enumerate(legal_actions):
         if index % _DEADLINE_CHECK_STRIDE == 0:
             _check_deadline()
-        cost = _discard_cost(action)
+        cost = cost_key(action)
         if best_cost is None or cost < best_cost:
             best, best_cost = action, cost
     return best
