@@ -169,3 +169,41 @@ def test_search_with_chance_nodes_is_repeatable_for_a_fixed_seed() -> None:
         return sorted((n.visits, sorted((o.total, c.visits) for o, c in n.outcome_children.items())) for n in nodes)
 
     assert signature(_roll_chance_nodes(3)) == signature(_roll_chance_nodes(3))
+
+
+def _opponent_buys(opponent_visible_vp: int):
+    """Seat 1 to move and able to buy; unseen to seat 0: one VP (deck) and seat 1's Knight."""
+    from catan_engine.dev_cards import DevCard
+
+    state = trade_heavy_state()
+    state.config = replace(state.config, target_vp=3)
+    nodes = sorted(node for node in state.board.nodes if node not in state.players[0].settlements)
+    state.players[1].settlements = set(nodes[-opponent_visible_vp:]) if opponent_visible_vp else {nodes[-1]}
+    state.players[1].resources = {resource: 2 for resource in Resource}
+    state.dev_card_deck = [DevCard.VICTORY_POINT]
+    state.players[1].dev_cards[DevCard.KNIGHT] = 1
+    state.current_player = 1
+    state.phase = Phase.MAIN
+    return state
+
+
+def test_draw_chance_law_is_the_searchers_belief_with_public_vp_bounds() -> None:
+    from catan_engine.dev_cards import DevCard
+
+    token = mcts_bot._SEARCH_SEAT.set(0)  # seat 0 searches; seat 1 buys in the tree
+    try:
+        bound = _opponent_buys(opponent_visible_vp=2)  # one point below the target
+        buy = next(a for a in get_legal_actions(bound) if a.action_type == ActionType.BUY_DEV_CARD)
+        assert _chance_law(bound, buy) == [(1.0, DrawOutcome(DevCard.VICTORY_POINT))]
+        free = _opponent_buys(opponent_visible_vp=1)
+        buy = next(a for a in get_legal_actions(free) if a.action_type == ActionType.BUY_DEV_CARD)
+        law = {o.card: p for p, o in _chance_law(free, buy)}
+        assert law == pytest.approx({DevCard.VICTORY_POINT: 0.5, DevCard.KNIGHT: 0.5})
+        # Drawing the Knight (in seat 1's hand in this world) swaps it into the deck first.
+        successor = mcts_bot._apply_outcome(free, buy, DrawOutcome(DevCard.KNIGHT))
+        player = successor.players[1]
+        assert player.new_dev_cards[DevCard.KNIGHT] == 1 and player.dev_cards[DevCard.VICTORY_POINT] == 1
+        cards = lambda s: sum(sum(p.dev_cards.values()) + sum(p.new_dev_cards.values()) for p in s.players) + len(s.dev_card_deck)
+        assert cards(successor) == cards(free)
+    finally:
+        mcts_bot._SEARCH_SEAT.reset(token)

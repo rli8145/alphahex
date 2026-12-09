@@ -115,6 +115,10 @@ choose_action(seat_observation, legal_actions, agent_rng, *, deadline=None)
  |-- DISCARD: rank legal bundles by retained-hand value when discard scoring is enabled
  |-- search RNG derived from the agent RNG (not consumed); root world = determinize(observation)
  |-- proven immediate win (in the determinized world; may include a winning Knight's steal) -> play it
+ |-- chance actions (dice, steals, dev-card draws) are chance nodes: each visit samples an
+ |       outcome by its exact law (2d6 / balanced dice, victim's hand, the seat's unseen pool
+ |       under public VP bounds) and descends into that outcome's child; previews and root
+ |       values of chance actions are exact expectations over small branches
  |-- root candidates (MAIN): END_TURN + best action of every type always kept; extra variants
  |       up to branch_limit by score (cheap pre-score, previews for the top few per type)
  |-- MAIN root children are pre-evaluated (static value = one pseudo-visit of Q)
