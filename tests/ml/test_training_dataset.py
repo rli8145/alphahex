@@ -10,6 +10,7 @@ from catan_engine.actions import Action, ActionType
 from catan_engine.chance import derive_seed
 from catan_engine.observation import OBSERVATION_VERSION
 from catan_engine.state import GameConfig
+from catan_eval.agents import create_agent
 from catan_eval.arena import SUITES
 from catan_eval.runner import play_game
 from catan_ml import dataset as storage
@@ -101,7 +102,7 @@ def test_runner_writer_reader_round_trip_with_exact_visits_and_masked_cap(tmp_pa
     assert all(row["outcome"] is None and not row["value_mask"] and row["truncated"] for row in loaded.records)
 
 
-def test_finished_runner_game_uses_seat_outcome_and_ignores_legacy_policy(tmp_path):
+def test_finished_runner_game_uses_seat_outcome_and_ignores_coarse_policy(tmp_path):
     recorder = TrainingRecorder(game_id="finished", seed=14, board_suite="dev")
     run = play_game(
         ("heuristic:it=1,d=1,b=2", "heuristic:it=1,d=1,b=2"),
@@ -117,7 +118,75 @@ def test_finished_runner_game_uses_seat_outcome_and_ignores_legacy_policy(tmp_pa
     assert all(row["outcome"] == int(row["seat"] == run.winner) for row in rows)
     assert all(row["value_mask"] and not row["truncated"] for row in rows)
     assert all(row["provenance"]["teacher_type"] == "value_only" and not row["visit_counts"] for row in rows)
-    assert all(row["provenance"]["teacher_observation"] == "privileged" for row in rows)
+    assert all(row["provenance"]["teacher_observation"] == "fair" for row in rows)
+
+
+@pytest.mark.parametrize(
+    ("spec", "access"),
+    [
+        ("random", "fair"),
+        ("greedy", "fair"),
+        ("heuristic:it=1,d=1,b=2", "fair"),
+        ("mcts", "fair"),
+        ("optimal", "fair"),
+        ("legacy", "privileged"),
+    ],
+)
+def test_recorder_uses_each_registered_agents_observation_access(spec, access):
+    recorder = TrainingRecorder(game_id="registered", seed=14, board_suite="dev")
+    result = play_game((spec, "random"), seed=14, starting_player=0, max_actions=1, on_action=recorder.on_action)
+    row, = recorder.finish(result)
+    assert row["provenance"]["teacher_observation"] == access
+    assert row["provenance"]["teacher_type"] == "value_only"
+
+
+def test_unregistered_agent_defaults_to_privileged_even_with_registered_identity():
+    class GreedyWrapper(VisitTeacher):
+        def describe(self):
+            return create_agent("greedy").describe()
+
+        def last_decision_info(self):
+            return {"root_visits": self.visits}
+
+    recorder = TrainingRecorder(game_id="unregistered", seed=14, board_suite="dev")
+    result = play_game(
+        (GreedyWrapper(), "random"), seed=14, starting_player=0, max_actions=1, on_action=recorder.on_action,
+    )
+    row, = recorder.finish(result)
+    assert row["provenance"]["agent_spec"] == "greedy"
+    assert row["provenance"]["teacher_observation"] == "privileged"
+    assert not row["visit_counts"]
+
+
+def test_recorder_rejects_fair_policy_telemetry_from_legacy():
+    legacy = create_agent("legacy")
+    legacy.last_decision_info = lambda: {"teacher_observation": "fair", "teacher_action_id": "imitation"}
+    recorder = TrainingRecorder(game_id="legacy-telemetry", seed=14, board_suite="dev")
+    result = play_game((legacy, "random"), seed=14, starting_player=0, max_actions=1, on_action=recorder.on_action)
+    row, = recorder.finish(result)
+    assert row["provenance"]["teacher_observation"] == "privileged"
+    assert row["provenance"]["teacher_type"] == "value_only"
+    assert row["teacher_action_id"] is None
+
+
+def test_registry_v1_privileged_greedy_provenance_still_round_trips(tmp_path):
+    recorder = TrainingRecorder(game_id="registry-v1", seed=14, board_suite="dev")
+    result = play_game(
+        ("greedy", "greedy"), seed=14, starting_player=0, max_actions=1, on_action=recorder.on_action,
+    )
+    historical_result = replace(
+        result,
+        agents=tuple({**identity, "registry_version": 1} for identity in result.agents),
+        agent_observation_only=(None, None),
+    )
+    old_row, = recorder.finish(historical_result)
+    new_row, = recorder.finish(result)
+    assert old_row["provenance"]["teacher_observation"] == "privileged"
+    assert new_row["provenance"]["teacher_observation"] == "fair"
+    assert old_row["version"] == new_row["version"] == 1
+    dataset = TrainingDataset(tmp_path)
+    append_capped(dataset, recorder.game, [old_row])
+    assert dataset.read().records == (old_row,)
 
 
 def test_reader_quarantines_bad_rows_and_continues(tmp_path, capped_game):

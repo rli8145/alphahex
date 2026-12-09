@@ -2,6 +2,8 @@
 
 All types here describe JSON values. Reject unsupported training, observation
 and rules versions explicitly. Version 1 has no legacy migration.
+Teacher access describes the decision that produced each row. A registry
+change can affect new labels without changing the format or historical labels.
 """
 
 import json
