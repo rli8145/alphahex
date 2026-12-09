@@ -143,12 +143,13 @@ resources, production, ports, expansion spots, road length, knights, dev cards),
 `_action_tactical_value` (per-action-type hand-written bonuses), setup
 placement scores, and robber scores.
 
-Retained-hand discard scoring accounts for feasible builds, including a road
-followed by a settlement when one road reaches an open site. It uses public bank
+Retained-hand discard scoring accounts for feasible builds. When no open site
+is connected, it can plan a road and settlement if one road reaches a site. It uses public bank
 supply to value possible maritime exchanges. The root makes one greedy discard
-pick from the legal bundles. It does not search a diverse shortlist of discards.
-The road-site bonus requires an available settlement piece. It does not anticipate
-a city upgrade freeing one, and normal road length and Longest Road scoring still apply.
+pick from the legal bundles. Searching a diverse shortlist remains a follow-up.
+The road-site bonus requires an available settlement piece. A city upgrade must
+free a piece before the bonus applies. Normal road length and Longest Road scoring
+still apply while settlement pieces are exhausted.
 
 Registry version 3 pins both scoring flags in the canonical `heuristic` and
 `mcts` specs and includes their resolved values in the model digest. Reproduce
