@@ -120,7 +120,8 @@ _SETUP_SECOND_SETTLEMENT_STEPS = {4, 6}
 # The soft deadline for the decision in progress (perf_counter seconds), or None in
 # fixed-iteration mode. A ContextVar keeps concurrent decisions (e.g. API workers) apart.
 _SEARCH_DEADLINE: ContextVar[float | None] = ContextVar("catan_search_deadline", default=None)
-_HEURISTIC_OPTIONS = ContextVar("catan_heuristic_options", default=DEFAULT_HEURISTIC_OPTIONS)
+# Shared scoring helpers also have callers outside of MCTS (e.g. the greedy agent).
+_HEURISTIC_OPTIONS = ContextVar("catan_heuristic_options", default=HeuristicOptions())
 # Stop this far ahead of the hard deadline to absorb the last uninterruptible step
 # (one transition + evaluation) and the final choice.
 _DEADLINE_MARGIN_FRACTION = 0.1
@@ -1379,7 +1380,7 @@ def _candidate_actions(
         )
 
     if state.phase == Phase.DISCARD:
-        # Rank by the same cheap rule the bot uses to discard (no successor previews), so
+        # Rank by the same rule the bot uses to discard (no successor previews), so
         # the kept discards include the one the discarder would actually choose. The sort
         # is stable, so the first candidate is exactly _least_valuable_discard's pick.
         return _top_by(legal_actions, _discard_key(state, player_id), branch_limit)
@@ -2319,7 +2320,7 @@ def _discard_cost(action: Action) -> int:
     return sum(_DISCARD_RESOURCE_COST[resource] * count for resource, count in action.payload["resources"].items())
 
 
-def _discard_key(state: GameState, actor: int):
+def _discard_key(state: GameState, actor: int) -> Callable[[Action], float]:
     if not _HEURISTIC_OPTIONS.get().discard:
         return _discard_cost
     score = discard_scorer(state, actor, _production_pips_by_resource(state, actor))
@@ -2329,7 +2330,7 @@ def _discard_key(state: GameState, actor: int):
 def _least_valuable_discard(
     legal_actions: Iterable[Action], state: GameState | None = None, actor: int | None = None
 ) -> Action | None:
-    """The first cheapest discard (like ``min``); streams any iterable with deadline checks.
+    """The first cheapest discard under the active policy, with deadline checks.
 
     Returns None only for an empty iterable (a list from ``get_legal_actions`` never is).
     """

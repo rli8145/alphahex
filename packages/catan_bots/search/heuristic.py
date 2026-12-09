@@ -190,6 +190,8 @@ def discard_scorer(
             plan_scores.append(value / (1.0 + gaps))
         primary = max(plan_scores, default=0.0)
         # Securing one build matters more than holding overlapping partial builds.
+        # Each legal bundle leaves the same card count. Only future spending can
+        # lower discard risk, so favor feasible builds over redundant copies.
         return primary + 0.15 * (sum(plan_scores) - primary) + 0.35 * sum(
             weight * min(count, 3) + 0.15 * max(0, count - 3)
             for count, weight in zip(kept, scarcity)
