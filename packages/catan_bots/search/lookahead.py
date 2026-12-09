@@ -6,7 +6,7 @@ import math
 import random
 import time
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Iterable, Iterator
 
 from catan_bots.base import Bot
 from catan_bots.mcts_bot import (
@@ -90,12 +90,30 @@ class LookaheadBot(Bot):
                 return best_action
             state, _ = world
             discard_key = _discard_key(state, seat) if state.phase == Phase.DISCARD else None
+            if discard_key is not None and self.branch_limit is None:
+                # Discard bundles leave the same resource total, board and winner.
+                # Only the retained hand's diversity and tactical score vary, so
+                # apply one representative bundle and score the rest without cloning.
+                if _successors(state, best_action, rng)[0][1].winner is not None:
+                    return best_action
+                hand = [(resource.name, count) for resource, count in state.players[seat].resources.items() if count]
+                best_score = -math.inf
+                for action in _checked_discards(legal_actions):
+                    discarded = action.payload["resources"]
+                    diversity = sum(count > discarded.get(resource, 0) for resource, count in hand)
+                    score = self.weights.resource_diversity * diversity - discard_key(action)
+                    if score > best_score:
+                        best_action, best_score = action, score
+                return best_action
             candidates = legal_actions
             if self.branch_limit is not None and len(candidates) > self.branch_limit:
-                wins = _immediate_winning_actions(state, candidates, rng, first_only=True)
-                if wins:
-                    return wins[0]
-                candidates = _candidate_actions(state, seat, candidates, self.branch_limit, self.weights, None, rng)
+                if discard_key is not None:
+                    candidates = _top_by(_checked_discards(candidates), discard_key, self.branch_limit)
+                else:
+                    wins = _immediate_winning_actions(state, candidates, rng, first_only=True)
+                    if wins:
+                        return wins[0]
+                    candidates = _candidate_actions(state, seat, candidates, self.branch_limit, self.weights, None, rng)
             if state.phase == Phase.MAIN:
                 candidates = sorted(candidates, key=lambda action: action.action_type != ActionType.END_TURN)
 
@@ -163,7 +181,7 @@ class LookaheadBot(Bot):
         if state.phase == Phase.DISCARD:
             # Stream the bundles through the retained-hand scorer, as in MCTS rollouts.
             discard_key = _discard_key(state, state.current_player)
-            candidates = _top_by(iter_discard_actions(state), discard_key, limit)
+            candidates = _top_by(_checked_discards(iter_discard_actions(state)), discard_key, limit)
         else:
             candidates = get_legal_actions(state)
             if len(candidates) > limit:
@@ -194,6 +212,12 @@ class LookaheadBot(Bot):
                 successor = apply_legal_action(state, best_action, outcome=DrawOutcome(card), record_history=False)
                 best_outcomes.append((float(probability), successor))
         return self._expected_score(state, best_action, best_outcomes, seat, discard_key, prior_bonus=bonus)
+
+
+def _checked_discards(actions: Iterable[Action]) -> Iterator[Action]:
+    for action in actions:
+        _check_deadline()
+        yield action
 
 
 def _successors(state: GameState, action: Action, rng: random.Random) -> _Outcomes:

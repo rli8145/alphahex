@@ -118,11 +118,15 @@ def test_second_ply_can_choose_a_trade_for_the_same_seats_city():
     assert any(action.action_type == ActionType.BUILD_CITY for action in get_legal_actions(successor))
 
 
-def test_out_of_turn_discard_can_continue_to_the_rollers_robber_move():
+def _out_of_turn_discard(cards_per_resource):
     state = contested_spot_state(to_move=1)
     state.phase = Phase.ROLL
-    state.players[0].resources = {resource: 2 for resource in Resource}
-    state = apply_action(state, Action(ActionType.ROLL_DICE, 1), outcome=RollOutcome(7))
+    state.players[0].resources = {resource: cards_per_resource for resource in Resource}
+    return apply_action(state, Action(ActionType.ROLL_DICE, 1), outcome=RollOutcome(7))
+
+
+def test_out_of_turn_discard_can_continue_to_the_rollers_robber_move():
+    state = _out_of_turn_discard(2)
     assert state.current_player == 0 and state.turn_owner() == 1
     observation = create_observation(state, 0)
     legal = get_legal_actions(state)
@@ -130,6 +134,63 @@ def test_out_of_turn_discard_can_continue_to_the_rollers_robber_move():
         selected = LookaheadBot(branch_limit=branch_limit).choose_action(observation, legal, random.Random(4))
         successor = apply_action(state, selected)
         assert successor.phase == Phase.MOVE_ROBBER and successor.current_player == 1
+
+
+def test_greedy_discard_matches_full_successor_scoring():
+    state = _out_of_turn_discard(3)
+    observation = create_observation(state, 0)
+    legal = get_legal_actions(state)
+    bot = LookaheadBot()
+    token = lookahead._HEURISTIC_OPTIONS.set(lookahead._OPTIONS)
+    try:
+        discard_key = lookahead._discard_key(state, 0)
+        expected = max(legal, key=lambda action: bot._value(apply_action(state, action), 0, -discard_key(action)))
+    finally:
+        lookahead._HEURISTIC_OPTIONS.reset(token)
+    assert bot.choose_action(observation, legal, random.Random(4)) is expected
+
+
+def test_greedy_discard_stops_between_scored_bundles_and_keeps_best(monkeypatch):
+    state = _out_of_turn_discard(8)
+    observation = create_observation(state, 0)
+    legal = get_legal_actions(state)
+    assert len(legal) > 1000
+    scored = []
+    transitions = []
+    original_discard_key = lookahead._discard_key
+    original_successors = lookahead._successors
+
+    def discard_key(world, seat):
+        original = original_discard_key(world, seat)
+
+        def score(action):
+            scored.append(action)
+            return original(action)
+
+        return score
+
+    def successors(world, action, rng):
+        transitions.append(action)
+        return original_successors(world, action, rng)
+
+    def check_deadline():
+        if len(scored) == 3:
+            raise lookahead._DeadlineReached
+
+    monkeypatch.setattr(lookahead, "_discard_key", discard_key)
+    monkeypatch.setattr(lookahead, "_successors", successors)
+    monkeypatch.setattr(lookahead, "_check_deadline", check_deadline)
+    bot = LookaheadBot()
+    result = bot.choose_action(observation, legal, random.Random(4), deadline=perf_counter() + 5)
+    assert scored == legal[:3]
+    assert transitions == legal[:1]
+    token = lookahead._HEURISTIC_OPTIONS.set(lookahead._OPTIONS)
+    try:
+        key = original_discard_key(state, 0)
+        expected = max(scored, key=lambda action: bot._value(apply_action(state, action), 0, -key(action)))
+    finally:
+        lookahead._HEURISTIC_OPTIONS.reset(token)
+    assert result is expected
 
 
 def test_deadline_during_first_deep_reply_returns_completed_greedy_action(monkeypatch):
