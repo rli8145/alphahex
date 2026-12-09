@@ -1,7 +1,7 @@
 {
  "schema_version": 1,
  "generated_at": {
-  "commit": "043116d060d6b949d74192a050ab99c82d78590d",
+  "commit": "9187db0f2891b93b75a02e73c77bbcfc265a8fd1",
   "rules_version": 4
  },
  "bot": "MCTSBot(iterations=2, rollout_depth=2, branch_limit=4), heuristic only",
@@ -73,15 +73,19 @@
        [
         [
          "BRICK",
-         3
+         2
+        ],
+        [
+         "GRAIN",
+         1
         ],
         [
          "LUMBER",
-         3
+         2
         ],
         [
          "WOOL",
-         1
+         2
         ]
        ]
       ]
@@ -156,15 +160,19 @@
        [
         [
          "BRICK",
-         3
+         2
+        ],
+        [
+         "GRAIN",
+         1
         ],
         [
          "LUMBER",
-         3
+         2
         ],
         [
          "WOOL",
-         1
+         2
         ]
        ]
       ]
@@ -239,15 +247,19 @@
        [
         [
          "BRICK",
-         3
+         2
+        ],
+        [
+         "GRAIN",
+         1
         ],
         [
          "LUMBER",
-         3
+         2
         ],
         [
          "WOOL",
-         1
+         2
         ]
        ]
       ]
@@ -259,13 +271,13 @@
  "games": {
   "0": {
    "winner": 1,
-   "plies": 107,
-   "actions_sha256": "1758c26a70bff7bd072ac11f04d059b26187dbb6dd9ddbeeca04272f82d079b7"
+   "plies": 96,
+   "actions_sha256": "9c9c9f2f4c79337e73c37b117452bb2435ba11af78912801fa041a5b11c8a079"
   },
   "1": {
    "winner": 0,
-   "plies": 70,
-   "actions_sha256": "8328137293bafb3aa53cd2a42fc7d14ce92a9e79fc89489def3d9045941c07b6"
+   "plies": 71,
+   "actions_sha256": "ef71a198a2e38f024383a8cddb915d219b2eaf04e27963b0fc544f03abbccdf9"
   }
  }
 }
