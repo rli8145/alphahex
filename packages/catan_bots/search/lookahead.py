@@ -43,9 +43,14 @@ _DiscardKey = Callable[[Action], float]
 
 
 class LookaheadBot(Bot):
-    """Compare weighted successor values, optionally with one pruned reply ply.
+    """Compare weighted successor values, optionally with one pruned second ply.
 
-    A branch limit enables the reply ply and bounds candidate variants at both plies.
+    A branch limit enables the second ply and bounds candidate variants at both plies.
+    The second ply is whoever acts next: after a root END_TURN that is usually just the
+    opponent's forced roll (scored over every outcome), and after any other root action
+    it is the searcher's own next action. So it rarely models a real opponent choice,
+    and the horizon differs by root action. Under a deadline, candidates are scored with
+    END_TURN first, so a decision cut off after one candidate falls back to END_TURN.
     Fixed-work decisions use one determinization and the T3.2 bounded chance previews.
     Under an absolute deadline, keep the best completed one-ply evaluation until at
     least two completed two-ply evaluations can be compared on the same horizon.
