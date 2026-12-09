@@ -179,7 +179,8 @@ def create_agent(
     """Build an agent from a spec, pinning its config and model at creation.
 
     Greedy accepts custom heuristic weights. Heuristic and MCTS search accept
-    custom weights and an explicit value network. Without a network override,
+    custom weights and an explicit value network. The heuristic spec supports
+    discard, opening, roads, and trades overrides (0 or 1). Without a network override,
     heuristic uses weights only and MCTS loads the serving checkpoint, if any.
     Trainers can borrow an in-memory network held constant for a whole match
     with pin_value_network=False. Only local serving opts into reload.
@@ -441,7 +442,7 @@ def _search_agent(name: str, requested_spec: str, bot: Any, *, reload: bool = Fa
             requested_options = parse_spec(requested_spec).options
             options.update({
                 key: str(int(enabled)) for key, enabled in flags.items()
-                if enabled or key in requested_options
+                if key in requested_options
             })
     spec = str(AgentSpec(name, options))
     adapter = _choose_legacy if name == "legacy" else _choose_sampled_search
