@@ -115,6 +115,11 @@ choose_action(seat_observation, legal_actions, agent_rng, *, deadline=None)
  |-- DISCARD: rank legal bundles by retained-hand value when discard scoring is enabled
  |-- search RNG derived from the agent RNG (not consumed); root world = determinize(observation)
  |-- proven immediate win (in the determinized world; may include a winning Knight's steal) -> play it
+ |-- opt-in (spec flag chance=1, off by default until T3.3/T3.5 show a gain at a real budget):
+ |       chance actions (dice, steals, dev-card draws) are chance nodes: each visit samples an
+ |       outcome by its exact law (2d6 / balanced dice, victim's hand, the seat's unseen pool
+ |       under public VP bounds) and descends into that outcome's child; previews and root
+ |       values of chance actions are exact expectations over small branches
  |-- root candidates (MAIN): END_TURN + best action of every type always kept; extra variants
  |       up to branch_limit by score (cheap pre-score, previews for the top few per type)
  |-- MAIN root children are pre-evaluated (static value = one pseudo-visit of Q)
@@ -138,6 +143,12 @@ root's decision still depends only on the root's observation (T2.5), so this lim
 quality, not fairness. Follow-up: information-set MCTS (per-player determinizations with
 statistics keyed by each chooser's information set).
 
+With chance nodes on, an in-tree draw child stores one hidden re-deal conditioned on the
+drawn card. Children are keyed by the card and its immediate public result (the winner), so
+the purchase transition is exact, but later public outcomes that depend on those hidden
+cards (a VP-card win on a later move, say) are frozen per child. Re-determinizing the hidden
+part on every traversal belongs to the same ISMCTS follow-up.
+
 Evaluator components (`mcts_bot.py`): `_evaluate_state` (weighted VP,
 resources, production, ports, expansion spots, road length, knights, dev cards),
 `_action_tactical_value` (per-action-type hand-written bonuses), setup
@@ -152,7 +163,8 @@ free a piece before the bonus applies. Normal road length and Longest Road scori
 still apply while settlement pieces are exhausted.
 
 Registry version 3 pins both scoring flags in the canonical `heuristic` and
-`mcts` specs and includes their resolved values in the model digest. Reproduce
+`mcts` specs and includes their resolved values in the model digest. Version 4 adds the
+`chance` flag (T3.2 chance nodes, opt-in, default 0) the same way. Reproduce
 older reports with the recorded code revision and configuration.
 
 ## Neural network (value_network.py)

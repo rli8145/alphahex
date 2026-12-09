@@ -343,38 +343,27 @@ def test_search_does_not_consume_the_callers_rng() -> None:
     assert rng.getstate() == before
 
 
-def test_knight_preview_does_not_replay_the_real_steal(monkeypatch) -> None:
+def test_knight_preview_is_an_expectation_over_the_victims_hand() -> None:
+    # T3.2: a stealing knight is a chance action. Its root value is the exact expectation
+    # over the victim's hand, so it can't replay (or depend on) the real steal.
     state = knight_win_state()
     set_played_knights(state, 0, 0)  # no Largest Army: knights are ordinary moves here
     legal = get_legal_actions(state)
-    knight = next(a for a in legal if a.action_type == ActionType.PLAY_KNIGHT and a.payload.get("target_player") is not None)
-    previews: list = []
-    original = mcts_bot._successor
+    from dataclasses import replace
 
-    def recording(st, action, rng):
-        result = original(st, action, rng)
-        if result is not None and st is not None and action_key(action) == action_key(knight) and not previews:
-            # Search transitions keep no history: read the steal from the hands.
-            gained = [r for r in result.players[0].resources if result.players[0].resources[r] > st.players[0].resources[r]]
-            previews.append(gained[0].name if gained else None)
-        return result
-
-    monkeypatch.setattr(mcts_bot, "_successor", recording)
-    matches = trials = 0
-    for seed in range(24):
-        previews.clear()
-        _bot(iterations=1, branch_limit=len(legal)).choose_action(
-            create_observation(state, 0), legal, random.Random(seed)
-        )
-        if not previews:
-            continue
-        real = _stolen(apply_action(state, knight, random.Random(seed)))
-        trials += 1
-        matches += previews[0] == real
-    assert trials >= 20
-    # Independent search stream: the preview matches the real steal only by chance
-    # (about 3/8 for this hand), never on every seed.
-    assert matches < trials
+    chance = replace(mcts_bot.DEFAULT_HEURISTIC_OPTIONS, chance=True)  # chance nodes are opt-in
+    values = set()
+    for seed in range(6):
+        bot = _bot(iterations=1, branch_limit=len(legal), heuristic_options=chance)
+        bot.choose_action(create_observation(state, 0), legal, random.Random(seed))
+        knights = [
+            record
+            for record in bot.last_root_evaluations.values()
+            if record["action"]["action_type"] == "PLAY_KNIGHT" and record["action"]["payload"].get("target_player") is not None
+        ]
+        assert knights
+        values.add(tuple(sorted(round(record["initial_value"], 12) for record in knights)))
+    assert len(values) == 1
 
 
 def test_hidden_deck_order_does_not_change_the_decision() -> None:

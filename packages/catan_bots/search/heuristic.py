@@ -23,6 +23,9 @@ from catan_engine.state import GameState
 class HeuristicOptions:
     discard: bool = False
     roads: bool = False
+    # T3.2 chance nodes (dice/steal/draw outcome children, exact-expectation previews).
+    # Opt-in until T3.3/T3.5 show a gain at a real search budget.
+    chance: bool = False
 
 
 DEFAULT_HEURISTIC_OPTIONS = HeuristicOptions(discard=True, roads=True)

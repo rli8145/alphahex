@@ -1,10 +1,13 @@
 """Heuristic MCTS bot (MCTSBot) deciding from the seat's observation only.
 
 The root decision depends only on the acting seat's observation (T2.5): the search runs in
-a world determinized from that observation. Chance actions are not yet chance nodes: tree
-expansion stores one resolved successor per action (T3.2 adds outcome children). Simulated
-opponents score their own candidates from their own
-information (buyer pools, VP-masked evaluation and NN features).
+a world determinized from that observation. Chance nodes (T3.2) exist but are opt-in
+(``HeuristicOptions.chance``, spec flag ``chance=1``) until T3.3/T3.5 show a gain at a real
+search budget: with them, each visit of a dice/steal/draw action samples an outcome from the
+search RNG by its exact law and descends into that outcome's child, and previews use exact
+expectations over small branches. By default tree expansion stores one resolved successor
+per chance action and only dev-card buys are previewed by expectation. Simulated opponents score their own candidates from their own information (buyer
+pools, VP-masked evaluation and NN features).
 
 Known limitation (opponent omniscience / strategy fusion): the search is perfect-
 information MCTS on one determinized world. Simulated opponents choose by 1 - Q, and Q is
@@ -15,12 +18,19 @@ quality issue, not a fairness leak: the root's choice still depends only on the 
 observation. The standard fix is information-set MCTS: per-player determinizations and
 statistics keyed by each chooser's information set, so opponent nodes are searched from
 the opponent's own belief.
+
+Related limitation of chance nodes (opt-in): an in-tree draw child stores one conditioned
+hidden re-deal. Children are keyed by the drawn card and its immediate public result (the
+winner), so the purchase transition itself is exact, but later public outcomes that depend
+on the re-dealt hidden cards (e.g. a VP-card win on a later move) are frozen per child.
+Re-determinizing the hidden part on every traversal is part of the ISMCTS follow-up.
 """
 
 from __future__ import annotations
 
 import hashlib
 import heapq
+import itertools
 import logging
 import math
 import os
@@ -32,6 +42,7 @@ from contextvars import ContextVar
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from time import monotonic
+from collections import Counter
 from collections.abc import Callable, Iterable
 from typing import Any
 
@@ -50,8 +61,16 @@ from catan_bots.value_network import (
     load_value_network,
 )
 from catan_engine.actions import Action, ActionType, Phase, action_key
-from catan_engine.dev_cards import DevCard
-from catan_engine.observation import determinize
+from catan_engine.chance import (
+    ChanceKind,
+    DrawOutcome,
+    RollOutcome,
+    StealOutcome,
+    roll_distribution,
+    steal_distribution,
+)
+from catan_engine.dev_cards import DevCard, normalize_dev_cards
+from catan_engine.observation import _sample_bounded_vp, determinize
 from catan_engine.resources import Resource
 from catan_engine.rules import (
     CITY_COST,
@@ -64,6 +83,7 @@ from catan_engine.rules import (
     get_legal_actions,
     iter_discard_actions,
     maritime_trade_ratio,
+    pending_chance,
 )
 from catan_engine.scoring import calculate_longest_road, total_vp, visible_vp
 from catan_engine.state import GameState
@@ -509,8 +529,20 @@ class MCTSBot(Bot):
             search_state = state.clone_for_search()
             fresh = False
 
-            while not node.untried_actions and node.children:
+            while True:
+                if node.chance_law is not None:
+                    # Chance node: draw this visit's outcome (no frozen outcomes).
+                    node, created = self._chance_step(node, player_id, rng)
+                    search_state = node.state.clone_for_search()
+                    if created:
+                        fresh = True
+                        break
+                    continue
+                if node.untried_actions or not node.children:
+                    break
                 node = node.select_child(self.exploration, rng)
+                if node.chance_law is not None:
+                    continue
                 search_state = node.state.clone_for_search()
                 if node.pending_expansion:
                     # First visit of an eagerly created root child: list its candidates
@@ -524,9 +556,15 @@ class MCTSBot(Bot):
             if not fresh and node.untried_actions and search_state.phase != Phase.GAME_OVER:
                 index = max(range(len(node.untried_actions)), key=lambda i: node.untried_actions[i][1])
                 action, prior = node.untried_actions.pop(index)
-                search_state = _apply(search_state, action, rng)
-                child_candidates, child_chooser = self._expansion_candidates(search_state, player_id, rng)
-                node = node.add_child(action, prior, search_state, child_candidates, child_chooser)
+                law = _chance_law(search_state, action) if _chance_nodes() else None
+                if law is None:
+                    search_state = _apply(search_state, action, rng)
+                    child_candidates, child_chooser = self._expansion_candidates(search_state, player_id, rng)
+                    node = node.add_child(action, prior, search_state, child_candidates, child_chooser)
+                else:
+                    chance_node = node.add_chance_child(action, prior, search_state, law)
+                    node, _created = self._chance_step(chance_node, player_id, rng)
+                    search_state = node.state.clone_for_search()
 
             reward = _rollout(
                 search_state,
@@ -587,6 +625,26 @@ class MCTSBot(Bot):
         decision.root = root
         for action, prior in root_candidates:
             _check_deadline()
+            law = _chance_law(state, action) if _chance_nodes() else None
+            if law is not None:
+                # Chance action: a chance node whose initial value is the expectation over
+                # its outcomes (exact when the branch is small).
+                outcomes = _chance_successors(state, action, rng)
+                initial_value = sum(
+                    weight * _reward(outcome, player_id, self.weights, self.value_network) for weight, outcome in outcomes
+                )
+                root.children.append(
+                    _Node(
+                        state=state.clone(),
+                        player_id=player_id,
+                        action=action,
+                        prior=prior,
+                        parent=root,
+                        initial_value=initial_value,
+                        chance_law=law,
+                    )
+                )
+                continue
             child_state = _successor(state, action, rng)
             if child_state is None:
                 continue
@@ -609,6 +667,28 @@ class MCTSBot(Bot):
                 )
             )
         return root
+
+    def _chance_step(self, chance_node: _Node, root_player: int, rng: random.Random) -> tuple[_Node, bool]:
+        """Sample one outcome of a chance node (weighted, from the search RNG) and return
+        its child, creating it on first use. Returns ``(child, created)``.
+
+        A draw's hidden re-deal can change the public result (a VP draw wins only if the
+        re-dealt hand makes the total reach the target), so every visit applies its sampled
+        outcome and children are keyed by the outcome *and* its public consequence (the
+        winner). Visit frequencies then follow the joint draw x re-deal law. Hidden cards
+        have no other public effect until a win reveals them.
+        """
+        outcome = _sample_outcome(chance_node.chance_law, rng)
+        child_state = _apply_outcome(chance_node.state, chance_node.action, outcome, rng)
+        key = (outcome, child_state.winner)
+        child = chance_node.outcome_children.get(key)
+        if child is not None:
+            return child, False
+        if child_state.phase == Phase.GAME_OVER:
+            candidates, chooser = [], None
+        else:
+            candidates, chooser = self._expansion_candidates(child_state, root_player, rng)
+        return chance_node.add_outcome_child(key, child_state, candidates, chooser), True
 
     def _expansion_candidates(
         self, state: GameState, root_player: int, rng: random.Random
@@ -714,6 +794,10 @@ class _Node:
     # Who picks among this node's children (the owner of its legal actions). Values stay
     # relative to the root player (``player_id``); selection flips them for the opponent.
     chooser: int | None = None
+    # Chance nodes (T3.2): ``state`` is the position before ``action``; each visit samples
+    # an outcome from ``chance_law`` and descends into that outcome's child.
+    chance_law: list[tuple[float, Any]] | None = None
+    outcome_children: dict[Any, _Node] = field(default_factory=dict)
 
     def q(self) -> float:
         if self.initial_value is not None:
@@ -737,6 +821,28 @@ class _Node:
             untried_actions=list(candidates),
             chooser=chooser,
         )
+        self.children.append(child)
+        return child
+
+    def add_chance_child(self, action: Action, prior: float, state: GameState, law: list[tuple[float, Any]]) -> _Node:
+        child = _Node(
+            state=state.clone(), player_id=self.player_id, action=action, prior=prior, parent=self, chance_law=law
+        )
+        self.children.append(child)
+        return child
+
+    def add_outcome_child(
+        self, outcome: Any, state: GameState, candidates: list[tuple[Action, float]], chooser: int | None
+    ) -> _Node:
+        child = _Node(
+            state=state,
+            player_id=self.player_id,
+            action=self.action,
+            parent=self,
+            untried_actions=list(candidates),
+            chooser=chooser,
+        )
+        self.outcome_children[outcome] = child
         self.children.append(child)
         return child
 
@@ -920,6 +1026,118 @@ def _buyer_draw_law(state: GameState, buyer: int) -> list[tuple[float, Any]]:
     return [(p, card) for p, card in law if p > 0]
 
 
+def _world_after_draw(state: GameState, viewer: int, card: Any, rng: random.Random) -> GameState:
+    """A world consistent with ``viewer``'s information in which ``card`` is the next draw.
+
+    The drawn card is fixed first; the other player's hidden slots (old/new counts kept)
+    and the rest of the deck are then re-sampled from the remaining unseen cards under the
+    same public VP bounds the determinizer uses (``observation._sample_bounded_vp``), so the
+    other hand is conditioned on the draw rather than patched by a swap.
+    """
+    world = state.clone()
+    holder = next(player_id for player_id in range(len(world.players)) if player_id != viewer)
+    player = world.players[holder]
+    old_count, new_count = sum(player.dev_cards.values()), sum(player.new_dev_cards.values())
+    slots = old_count + new_count
+    pool = list(world.dev_card_deck)
+    for cards in (player.dev_cards, player.new_dev_cards):
+        pool.extend(item for item, count in cards.items() for _ in range(count))
+    pool.remove(card)
+    pool.sort(key=lambda item: item.value)  # sampling depends only on contents and rng
+    low, high = _hidden_vp_bounds(state, holder, slots)
+    arranged = _sample_bounded_vp(pool, slots, max(0, low), max(0, high), rng)
+    player.dev_cards = normalize_dev_cards(dict(Counter(arranged[:old_count])))
+    player.new_dev_cards = normalize_dev_cards(dict(Counter(arranged[old_count:slots])))
+    world.dev_card_deck = [card, *arranged[slots:]]
+    return world
+
+
+# Purchases are evaluated exactly over the joint (draw x hidden assignment) space when it
+# needs at most this many successors and each draw's assignment space has at most this many
+# slot combinations; otherwise each draw is evaluated in one sampled re-deal. Sized so the
+# worst exact case costs a few tens of milliseconds; the enumeration also checks the
+# deadline as it goes.
+_EXACT_DRAW_MAX_WORLDS = 64
+_EXACT_DRAW_MAX_COMBINATIONS = 2_000
+
+
+def _hidden_assignments(
+    remaining: list[Any], old_count: int, new_count: int, low: int, high: int
+) -> list[tuple[float, tuple[Any, ...], tuple[Any, ...]]] | None:
+    """Exact law of the other player's (old, new) hidden cards: uniform over which remaining
+    cards land in its slots, restricted to the public VP bounds (the determinizer's law).
+    None when the slot-combination space is too large to enumerate."""
+    n = len(remaining)
+    if math.comb(n, old_count) * math.comb(n - old_count, new_count) > _EXACT_DRAW_MAX_COMBINATIONS:
+        return None
+    counts: dict[tuple[tuple[Any, ...], tuple[Any, ...]], int] = {}
+    indexes = range(n)
+    visited = 0
+    for old_idx in itertools.combinations(indexes, old_count):
+        rest = [i for i in indexes if i not in old_idx]
+        for new_idx in itertools.combinations(rest, new_count):
+            if visited % _DEADLINE_CHECK_STRIDE == 0:
+                _check_deadline()
+            visited += 1
+            old_cards = tuple(sorted((remaining[i] for i in old_idx), key=lambda item: item.value))
+            new_cards = tuple(sorted((remaining[i] for i in new_idx), key=lambda item: item.value))
+            vp = sum(card == DevCard.VICTORY_POINT for card in old_cards + new_cards)
+            if low <= vp <= high:
+                counts[(old_cards, new_cards)] = counts.get((old_cards, new_cards), 0) + 1
+    total = sum(counts.values())
+    if total == 0:
+        return None
+    return [(count / total, old_cards, new_cards) for (old_cards, new_cards), count in counts.items()]
+
+
+def _draw_successors(state: GameState, action: Action, viewer: int, rng: random.Random) -> list[tuple[float, GameState]]:
+    """(probability, successor) for a purchase from ``viewer``'s information.
+
+    Exact when small: every possible draw (bounded unseen-pool law) times every hidden
+    assignment of the other player's slots consistent with it, with exact weights.
+    Otherwise each draw is applied in one world re-dealt conditionally on it (sampled from
+    the search RNG).
+    """
+    holder = next(player_id for player_id in range(len(state.players)) if player_id != viewer)
+    player = state.players[holder]
+    old_count, new_count = sum(player.dev_cards.values()), sum(player.new_dev_cards.values())
+    pool = list(state.dev_card_deck)
+    for cards in (player.dev_cards, player.new_dev_cards):
+        pool.extend(item for item, count in cards.items() for _ in range(count))
+    low, high = _hidden_vp_bounds(state, holder, old_count + new_count)
+    law = _buyer_draw_law(state, viewer)
+    plans = []
+    for probability, card in law:
+        remaining = sorted(pool, key=lambda item: item.value)
+        remaining.remove(card)
+        assignments = _hidden_assignments(remaining, old_count, new_count, max(0, low), max(0, high))
+        if assignments is None:
+            plans = None
+            break
+        plans.append((probability, card, remaining, assignments))
+    if plans is not None and sum(len(item[3]) for item in plans) <= _EXACT_DRAW_MAX_WORLDS:
+        outcomes = []
+        for probability, card, remaining, assignments in plans:
+            for weight, old_cards, new_cards in assignments:
+                _check_deadline()
+                world = state.clone()
+                deck = list(remaining)
+                for item in old_cards + new_cards:
+                    deck.remove(item)
+                world.players[holder].dev_cards = normalize_dev_cards(dict(Counter(old_cards)))
+                world.players[holder].new_dev_cards = normalize_dev_cards(dict(Counter(new_cards)))
+                world.dev_card_deck = [card, *deck]
+                successor = apply_legal_action(world, action, outcome=DrawOutcome(card), record_history=False)
+                outcomes.append((probability * weight, successor))
+        return outcomes
+    outcomes = []
+    for probability, card in law:
+        _check_deadline()
+        world = _world_after_draw(state, viewer, card, rng)
+        outcomes.append((probability, apply_legal_action(world, action, outcome=DrawOutcome(card), record_history=False)))
+    return outcomes
+
+
 def _dev_card_outcomes(state: GameState, action: Action) -> list[tuple[float, GameState]] | None:
     """For BUY_DEV_CARD: (probability, successor) per card the buyer might draw."""
     if action.action_type != ActionType.BUY_DEV_CARD or not state.dev_card_deck:
@@ -932,6 +1150,86 @@ def _dev_card_outcomes(state: GameState, action: Action) -> list[tuple[float, Ga
             outcomes.append((probability, _apply(_with_card_on_top(state, buyer, card), action, random.Random(0))))
         except Exception:
             return None
+    return outcomes
+
+
+# Chance branches up to this many outcomes are evaluated exactly (every current kind is:
+# dice have 11 totals, steals at most 5 resources, draws at most 5 card types); larger
+# ones are estimated from this many weighted samples drawn from the search RNG.
+_EXACT_CHANCE_MAX_OUTCOMES = 12
+_SAMPLED_CHANCE_OUTCOMES = 8
+
+
+def _chance_nodes() -> bool:
+    """Whether this decision uses T3.2 chance nodes (``HeuristicOptions.chance``, off by default)."""
+    return bool(getattr(_HEURISTIC_OPTIONS.get(), "chance", False))
+
+
+def _chance_law(state: GameState, action: Action) -> list[tuple[float, Any]] | None:
+    """Exact outcome law of ``action`` from the searching seat's information, or None if
+    the action involves no chance.
+
+    Dice follow ``roll_distribution`` (2d6, with the balanced-dice nudge when it
+    applies). A steal draws from the victim's hand (public through resource tracking). A
+    dev-card draw (anyone's purchase) is uncertain to the searching seat: it comes from the
+    seat's unseen pool (deck plus the other player's hidden cards), weighted by what
+    public VP rules out, exactly as the root determinization weights worlds.
+    """
+    pending = pending_chance(state, action)
+    if pending is None:
+        return None
+    kind, _ordinal, context = pending
+    if kind == ChanceKind.ROLL:
+        return [(float(p), RollOutcome(total)) for total, p in roll_distribution(context).items()]
+    if kind == ChanceKind.STEAL:
+        law = [(float(p), StealOutcome(resource)) for resource, p in steal_distribution(context).items()]
+        return law or [(1.0, StealOutcome(None))]
+    if not state.dev_card_deck:
+        return None
+    viewer = _SEARCH_SEAT.get()
+    viewer = action.player_id if viewer is None else viewer
+    return [(p, DrawOutcome(card)) for p, card in _buyer_draw_law(state, viewer)]
+
+
+def _sample_outcome(law: list[tuple[float, Any]], rng: random.Random) -> Any:
+    threshold = rng.random()
+    cumulative = 0.0
+    for probability, outcome in law:
+        cumulative += probability
+        if threshold < cumulative:
+            return outcome
+    return law[-1][1]
+
+
+def _apply_outcome(state: GameState, action: Action, outcome: Any, rng: random.Random) -> GameState:
+    if isinstance(outcome, DrawOutcome):
+        # Condition the hidden cards on the draw (from the searching seat's information).
+        viewer = _SEARCH_SEAT.get()
+        state = _world_after_draw(state, action.player_id if viewer is None else viewer, outcome.card, rng)
+    return apply_legal_action(state, action, outcome=outcome, record_history=False)
+
+
+def _chance_successors(state: GameState, action: Action, rng: random.Random) -> list[tuple[float, GameState]] | None:
+    """(weight, successor) pairs for a chance action: every outcome with its exact
+    probability when the branch is small, else equally weighted samples from the search
+    RNG (repeatable for a fixed search seed). None for deterministic actions.
+
+    A dev-card purchase is scored from the buyer's own information (its unseen pool), so
+    a simulated opponent never weighs its draw with the searcher's private cards."""
+    if action.action_type == ActionType.BUY_DEV_CARD:
+        if not state.dev_card_deck:
+            return None
+        return _draw_successors(state, action, action.player_id, rng)
+    law = _chance_law(state, action)
+    if law is None:
+        return None
+    if len(law) > _EXACT_CHANCE_MAX_OUTCOMES:
+        picks = rng.choices(range(len(law)), weights=[p for p, _o in law], k=_SAMPLED_CHANCE_OUTCOMES)
+        law = [(1.0 / _SAMPLED_CHANCE_OUTCOMES, law[index][1]) for index in picks]
+    outcomes = []
+    for probability, outcome in law:
+        _check_deadline()
+        outcomes.append((probability, _apply_outcome(state, action, outcome, rng)))
     return outcomes
 
 
@@ -1300,8 +1598,19 @@ def _rollout(
                 candidates = _candidate_actions(current, mover, legal_actions, branch_limit, weights, value_network, rng, policy_probs)
                 action_scores = _action_values(current, mover, candidates, weights, value_network, rng, policy_probs)
                 action = max(zip(candidates, action_scores, strict=True), key=lambda item: item[1])[0]
-        current = _apply(current, action, rng)
+        current = _rollout_step(current, action, rng)
     return _reward(current, player_id, weights, value_network)
+
+
+def _rollout_step(state: GameState, action: Action, rng: random.Random) -> GameState:
+    """Apply a rollout move. With chance nodes on, chance actions resolve by sampling the
+    same law the tree uses from the search RNG (a dev-card draw never reads the
+    determinized deck order); otherwise the legacy transition applies."""
+    if _chance_nodes():
+        law = _chance_law(state, action)
+        if law is not None:
+            return _apply_outcome(state, action, _sample_outcome(law, rng), rng)
+    return _apply(state, action, rng)
 
 
 def _reward(
@@ -1689,19 +1998,31 @@ def _scored_main_candidates(
         indexes = groups[action_type][: quota[action_type]]
         actions = [legal_actions[index] for index in indexes]
         successors: list[GameState | None] = []
-        for index in indexes:
+        chance_outcomes: dict[int, list[tuple[float, GameState]]] = {}
+        chance_nodes = _chance_nodes()
+        for position, index in enumerate(indexes):
             _check_deadline()
-            successors.append(win_successors[index] if index in win_successors else _successor(state, legal_actions[index], rng))
-        scores = _score_successors(state, player_id, actions, successors, weights, value_network, policy_probs)
-        for position, action in enumerate(actions):
-            outcomes = _dev_card_outcomes(state, action) if successors[position] is not None else None
+            outcomes = _chance_successors(state, legal_actions[index], rng) if chance_nodes else None
             if outcomes:
-                # Score a dev-card buy by expectation over the unseen cards, never the
-                # (determinized) top card.
-                outcome_scores = _score_successors(
-                    state, player_id, [action] * len(outcomes), [o for _w, o in outcomes], weights, value_network, policy_probs
-                )
-                scores[position] = sum(w * v for (w, _o), v in zip(outcomes, outcome_scores, strict=True))
+                chance_outcomes[position] = outcomes
+                successors.append(outcomes[0][1])
+            else:
+                successors.append(win_successors[index] if index in win_successors else _successor(state, legal_actions[index], rng))
+        scores = _score_successors(state, player_id, actions, successors, weights, value_network, policy_probs)
+        if not chance_nodes:
+            # Without chance nodes (the default) only dev-card buys score by expectation.
+            for position, action in enumerate(actions):
+                outcomes = _dev_card_outcomes(state, action) if successors[position] is not None else None
+                if outcomes:
+                    chance_outcomes[position] = outcomes
+        for position, outcomes in chance_outcomes.items():
+            # Chance actions (dev-card buys, stealing knights) score by expectation over
+            # their outcomes, never one sampled outcome.
+            action = actions[position]
+            outcome_scores = _score_successors(
+                state, player_id, [action] * len(outcomes), [o for _w, o in outcomes], weights, value_network, policy_probs
+            )
+            scores[position] = sum(w * v for (w, _o), v in zip(outcomes, outcome_scores, strict=True))
         scored = [
             _ScoredAction(action, score, successor)
             for action, score, successor in zip(actions, scores, successors, strict=True)

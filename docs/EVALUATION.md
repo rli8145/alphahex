@@ -134,7 +134,9 @@ The pilot ranges remain selectable for reproduction. The pilot's `greedy` and `h
 results came from agent registry v1 and do not reproduce at registry v2 (T2.5b), which
 changed both agents to decide from seat observations. Default `heuristic` and `mcts`
 results from registry v2 likewise do not reproduce at v3 (T2.8 enabled retained-hand
-discards and viable-site roads by default). [T1.8 pilot report](baselines/pilot-post-bank.md)
+discards and viable-site roads by default). Registry v4 adds the `chance` flag (T3.2 chance
+nodes, default 0); default play is unchanged from v3, but identities and digests differ.
+[T1.8 pilot report](baselines/pilot-post-bank.md)
 
 ### T2.5b observation-based agents
 

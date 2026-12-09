@@ -98,9 +98,9 @@ def test_search_tree_has_the_opponent_take_the_contested_spot() -> None:
     _give(state, 0, lumber=1, brick=1)  # player 0 can only build a road or end the turn
     _give(state, 1, lumber=1, brick=1, wool=1, grain=1)
     legal = get_legal_actions(state)
-    opponent_nodes = 0
+    opponent_nodes = compared = 0
     for seed in range(3):
-        bot = _bot(iterations=40)
+        bot = _bot(iterations=80)
         bot.choose_action(create_observation(state, 0), legal, random.Random(seed))
         for node in _walk(bot.last_search_root):
             node_state = node.state
@@ -119,8 +119,11 @@ def test_search_tree_has_the_opponent_take_the_contested_spot() -> None:
                 for child in node.children
                 if child.action.action_type in {ActionType.BUILD_ROAD, ActionType.BUY_DEV_CARD}
             ]
-            assert others and block_q < min(others), (block_q, others)
-    assert opponent_nodes > 0
+            if not others:  # dice outcomes split the visits; some nodes expand only the block
+                continue
+            compared += 1
+            assert block_q < min(others), (block_q, others)
+    assert opponent_nodes > 0 and compared > 0
 
 
 # --- Selection convention: Q for the root's choices, 1 - Q for the opponent's ----------------
