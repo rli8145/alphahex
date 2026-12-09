@@ -23,18 +23,18 @@ from catan_engine.observation import Observation, determinize
 from catan_engine.rules import apply_action
 from catan_engine.state import GameState
 
-AGENT_REGISTRY_VERSION = 2
+AGENT_REGISTRY_VERSION = 3
 _IDENTIFIER = re.compile(r"[a-z][a-z0-9_-]*")
 _HEURISTIC_OPTIONS = {"it": "iterations", "d": "rollout_depth", "b": "branch_limit"}
-_HEURISTIC_FLAGS = ("discard", "opening", "roads", "trades")
+_HEURISTIC_FLAGS = ("discard", "roads")
 _AGENT_NAMES = ("random", "greedy", "heuristic", "legacy", "mcts", "optimal", "nn")
 
 
 class AgentIdentity(TypedDict):
     """JSON-serializable identity for the settings and model pinned to an agent.
 
-    model_digest hashes the registry version, effective weights, and network
-    as canonical JSON. Agents without weights or a network use None.
+    model_digest hashes the registry version, effective weights, network, and
+    resolved heuristic options as canonical JSON. Agents without a model use None.
     """
 
     registry_version: int
@@ -179,8 +179,8 @@ def create_agent(
     """Build an agent from a spec, pinning its config and model at creation.
 
     Greedy accepts custom heuristic weights. Heuristic and MCTS search accept
-    custom weights and an explicit value network. The heuristic spec supports
-    discard, opening, roads, and trades overrides (0 or 1). Without a network override,
+    custom weights and an explicit value network. Both specs support discard
+    and roads overrides (0 or 1). Without a network override,
     heuristic uses weights only and MCTS loads the serving checkpoint, if any.
     Trainers can borrow an in-memory network held constant for a whole match
     with pin_value_network=False. Only local serving opts into reload.
@@ -196,7 +196,7 @@ def create_agent(
     if search_options is not None and name not in {"heuristic", "mcts", "optimal"}:
         raise ValueError(f"{name} does not accept search options")
     exploration = asdict(search_options) if search_options is not None else {}
-    if name == "heuristic":
+    if name in {"heuristic", "mcts", "optimal"}:
         settings = {}
         flags = {}
         for key, value in parsed.options.items():
@@ -205,6 +205,8 @@ def create_agent(
                     raise ValueError(f"heuristic option {key} must be 0 or 1")
                 flags[key] = value == "1"
                 continue
+            if name != "heuristic":
+                raise ValueError(f"unknown {name} option: {key}; expected {', '.join(_HEURISTIC_FLAGS)}")
             if key not in _HEURISTIC_OPTIONS:
                 raise ValueError(f"unknown heuristic option: {key}; expected it, d, b, {', '.join(_HEURISTIC_FLAGS)}")
             if not value.isascii() or not value.isdecimal() or int(value) < 1:
@@ -212,9 +214,13 @@ def create_agent(
             settings[_HEURISTIC_OPTIONS[key]] = int(value)
         if flags:
             settings["heuristic_options"] = replace(DEFAULT_HEURISTIC_OPTIONS, **flags)
-        network = _snapshot_network(value_network) if pin_value_network else value_network
-        bot = MCTSBot(use_value_network=False, weights=weights, value_network=network, **settings, **exploration)
-        return _search_agent("heuristic", spec, bot)
+        network = value_network
+        if network is not None and pin_value_network:
+            network = _snapshot_network(network)
+        elif network is None and name != "heuristic" and not reload:
+            network = load_value_network(require_serving_ready=True)
+        bot = MCTSBot(use_value_network=reload, weights=weights, value_network=network, **settings, **exploration)
+        return _search_agent("heuristic" if name == "heuristic" else "mcts", spec, bot, reload=reload)
     if parsed.options:
         raise ValueError(f"agent {name} does not accept options")
     if name == "random":
@@ -243,16 +249,6 @@ def create_agent(
             raise ValueError("legacy agent is unavailable; it requires the frozen T0.3 bot") from exc
         return _search_agent("legacy", spec, bot)
 
-    # Match the default MCTSBot's checkpoint selection at construction time.
-    # Passing the snapshot explicitly disables checkpoint refresh during play.
-    network = value_network
-    if network is not None and pin_value_network:
-        network = _snapshot_network(network)
-    elif network is None and not reload:
-        network = load_value_network(require_serving_ready=True)
-    bot = MCTSBot(weights=weights, value_network=network, use_value_network=reload, **exploration)
-    return _search_agent("mcts", spec, bot, reload=reload)
-
 
 @dataclass
 class _RegisteredAgent:
@@ -270,7 +266,8 @@ class _RegisteredAgent:
     def _network_identity(self) -> tuple[str | None, str | None]:
         network = self._search_bot.value_network
         data = network.to_dict() if network is not None else None
-        return _digest(data) if data is not None else None, _model_digest(self._config["weights"], data)
+        digest = _digest(data) if data is not None else None
+        return digest, _model_digest(self._config["weights"], data, self._config.get("heuristic_options"))
 
     @cached_property
     def _pinned_network_identity(self) -> tuple[str | None, str | None]:
@@ -412,8 +409,13 @@ def _digest(data: dict) -> str:
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
-def _model_digest(weights: dict, network: dict | None) -> str:
-    return _digest({"registry_version": AGENT_REGISTRY_VERSION, "weights": weights, "value_network": network})
+def _model_digest(weights: dict, network: dict | None, heuristic_options: dict | None = None) -> str:
+    return _digest({
+        "registry_version": AGENT_REGISTRY_VERSION,
+        "weights": weights,
+        "value_network": network,
+        "heuristic_options": heuristic_options,
+    })
 
 
 def _search_agent(name: str, requested_spec: str, bot: Any, *, reload: bool = False) -> Agent:
@@ -438,12 +440,7 @@ def _search_agent(name: str, requested_spec: str, bot: Any, *, reload: bool = Fa
     if name != "legacy":
         flags = asdict(bot.heuristic_options)
         settings["heuristic_options"] = flags
-        if name == "heuristic":
-            requested_options = parse_spec(requested_spec).options
-            options.update({
-                key: str(int(enabled)) for key, enabled in flags.items()
-                if key in requested_options
-            })
+        options.update({key: str(int(enabled)) for key, enabled in flags.items()})
     spec = str(AgentSpec(name, options))
     adapter = _choose_legacy if name == "legacy" else _choose_sampled_search
     return _RegisteredAgent(

@@ -78,6 +78,9 @@ def test_legacy_reports_missing_frozen_bot(monkeypatch):
         ("heuristic:it=0", "must be a positive integer"),
         ("heuristic:d=-1", "must be a positive integer"),
         ("heuristic:b=1.5", "must be a positive integer"),
+        ("heuristic:opening=1", "unknown heuristic option"),
+        ("heuristic:trades=1", "unknown heuristic option"),
+        ("mcts:roads=2", "must be 0 or 1"),
     ],
 )
 def test_factory_rejects_unsupported_options(spec, message):
@@ -264,13 +267,13 @@ def test_greedy_self_play_builds_early_and_scores():
 
 
 def test_agent_identity_is_stable_and_json_serializable():
-    agent = create_agent("Heuristic:it=8,b=3")
+    agent = create_agent("Heuristic:it=8,b=3,discard=1,roads=0")
     identity = agent.describe()
     assert json.loads(json.dumps(identity)) == identity
     assert identity["registry_version"] == AGENT_REGISTRY_VERSION
     assert identity["name"] == agent.name == "heuristic"
-    assert identity["spec"] == "heuristic:b=3,d=6,it=8"
-    assert agent.requested_spec == "Heuristic:it=8,b=3"
+    assert identity["spec"] == "heuristic:b=3,d=6,discard=1,it=8,roads=0"
+    assert agent.requested_spec == "Heuristic:it=8,b=3,discard=1,roads=0"
     assert identity["config"] == agent.config
     assert identity["config"]["iterations"] == 8
     assert identity["config"]["rollout_depth"] == mcts_bot.MCTSBot(use_value_network=False).rollout_depth
@@ -278,7 +281,7 @@ def test_agent_identity_is_stable_and_json_serializable():
     assert identity["config"]["use_value_network"] is False
     assert len(identity["model_digest"]) == 64
     agent.config["weights"]["own_vp"] = 0.0
-    assert agent.describe() == identity == create_agent("heuristic:b=3,it=8").describe()
+    assert agent.describe() == identity == create_agent("heuristic:b=3,it=8,roads=0,discard=1").describe()
 
 
 def test_greedy_model_digest_distinguishes_registry_versions():
@@ -289,8 +292,24 @@ def test_greedy_model_digest_distinguishes_registry_versions():
 
 def test_heuristic_specs_normalize_defaults_and_leading_zeroes():
     default = create_agent("heuristic").describe()
-    assert default["spec"] == "heuristic:b=6,d=6,it=4"
+    discard = int(mcts_bot.DEFAULT_HEURISTIC_OPTIONS.discard)
+    assert default["spec"] == f"heuristic:b=6,d=6,discard={discard},it=4,roads=1"
     assert create_agent(" Heuristic:it=004 , d=06,b=006 ").describe() == default
+
+
+@pytest.mark.usefixtures("no_live_checkpoint")
+@pytest.mark.parametrize("name", ["heuristic", "mcts", "optimal"])
+def test_resolved_heuristic_flags_distinguish_search_identities(name):
+    default = create_agent(name).describe()
+    disabled = create_agent(f"{name}:discard=0,roads=0").describe()
+    discard = create_agent(f"{name}:discard=1,roads=0").describe()
+    roads = create_agent(f"{name}:discard=0,roads=1").describe()
+    for identity in (default, disabled, discard, roads):
+        assert create_agent(identity["spec"]).describe() == identity
+    assert len({identity["spec"] for identity in (disabled, discard, roads)}) == 3
+    digests = {identity["model_digest"] for identity in (disabled, discard, roads)}
+    assert len(digests) == 3
+    assert create_agent("legacy").describe()["model_digest"] not in digests
 
 
 @pytest.mark.usefixtures("no_live_checkpoint")
