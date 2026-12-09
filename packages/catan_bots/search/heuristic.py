@@ -27,7 +27,7 @@ class HeuristicOptions:
     trades: bool = False
 
 
-DEFAULT_HEURISTIC_OPTIONS = HeuristicOptions()
+DEFAULT_HEURISTIC_OPTIONS = HeuristicOptions(discard=True, roads=True)
 
 
 def opening_production_value(state: GameState, nodes: Iterable[int]) -> float:

@@ -809,7 +809,9 @@ def _determinized_world(
     ``determinize`` assigns the opponent's hidden dev slots and the deck from the unseen
     pool without replacement. Legal actions are regenerated on that world (the search's
     fast-path transitions require actions generated for the position) and must match the
-    caller's set. On an inconsistent observation this warns and returns None (the caller
+    caller's set. Discard scoring uses the caller's legal actions directly because it
+    scores the retained hand without applying any of those actions. On an inconsistent
+    observation this warns and returns None (the caller
     plays its legal fallback; the true state is never consulted), or raises when
     ``CATAN_SEARCH_STRICT_DETERMINIZE=1`` (set for the search tests).
     """
