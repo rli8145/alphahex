@@ -18,6 +18,12 @@ quality issue, not a fairness leak: the root's choice still depends only on the 
 observation. The standard fix is information-set MCTS: per-player determinizations and
 statistics keyed by each chooser's information set, so opponent nodes are searched from
 the opponent's own belief.
+
+Related limitation of chance nodes (opt-in): an in-tree draw child stores one conditioned
+hidden re-deal. Children are keyed by the drawn card and its immediate public result (the
+winner), so the purchase transition itself is exact, but later public outcomes that depend
+on the re-dealt hidden cards (e.g. a VP-card win on a later move) are frozen per child.
+Re-determinizing the hidden part on every traversal is part of the ISMCTS follow-up.
 """
 
 from __future__ import annotations
@@ -1048,9 +1054,11 @@ def _world_after_draw(state: GameState, viewer: int, card: Any, rng: random.Rand
 
 # Purchases are evaluated exactly over the joint (draw x hidden assignment) space when it
 # needs at most this many successors and each draw's assignment space has at most this many
-# slot combinations; otherwise each draw is evaluated in one sampled re-deal.
-_EXACT_DRAW_MAX_WORLDS = 256
-_EXACT_DRAW_MAX_COMBINATIONS = 20_000
+# slot combinations; otherwise each draw is evaluated in one sampled re-deal. Sized so the
+# worst exact case costs a few tens of milliseconds; the enumeration also checks the
+# deadline as it goes.
+_EXACT_DRAW_MAX_WORLDS = 64
+_EXACT_DRAW_MAX_COMBINATIONS = 2_000
 
 
 def _hidden_assignments(
@@ -1064,9 +1072,13 @@ def _hidden_assignments(
         return None
     counts: dict[tuple[tuple[Any, ...], tuple[Any, ...]], int] = {}
     indexes = range(n)
+    visited = 0
     for old_idx in itertools.combinations(indexes, old_count):
         rest = [i for i in indexes if i not in old_idx]
         for new_idx in itertools.combinations(rest, new_count):
+            if visited % _DEADLINE_CHECK_STRIDE == 0:
+                _check_deadline()
+            visited += 1
             old_cards = tuple(sorted((remaining[i] for i in old_idx), key=lambda item: item.value))
             new_cards = tuple(sorted((remaining[i] for i in new_idx), key=lambda item: item.value))
             vp = sum(card == DevCard.VICTORY_POINT for card in old_cards + new_cards)

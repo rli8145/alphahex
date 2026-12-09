@@ -373,3 +373,77 @@ def test_purchase_value_is_the_exact_expectation_when_small(opponent_visible_vp)
             outcomes = mcts_bot._draw_successors(world, buy, 0, random.Random(seed))
             value = sum(p * mcts_bot._reward(s, 0, DEFAULT_WEIGHTS, None) for p, s in outcomes)
             assert value == pytest.approx(brute, rel=1e-12)
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason=(
+        "Known limitation (documented): an in-tree draw child stores one conditioned hidden "
+        "re-deal, so hidden cards behind it are frozen for later moves. Exact only for the "
+        "immediate transition; re-determinizing per traversal is the ISMCTS follow-up."
+    ),
+)
+def test_hidden_cards_behind_a_draw_child_are_redealt_per_visit() -> None:
+    # Fixture for the ISMCTS follow-up: seat 1 at 2 of 4 VP, one old hidden card, unseen
+    # {VP, Knight, Monopoly}. After it draws the Knight its old card is the VP or the
+    # Monopoly 50/50 (so a following city would win half the time). Reusing the cached
+    # Knight child gives the same old card on every visit (0% or 100% by seed).
+    from catan_engine.dev_cards import DevCard
+
+    state = trade_heavy_state()
+    state.config = replace(state.config, target_vp=4)
+    nodes = sorted(node for node in state.board.nodes if node not in state.players[0].settlements)
+    state.players[1].settlements = set(nodes[-2:])
+    state.players[1].resources = {resource: 2 for resource in Resource}
+    state.players[1].dev_cards[DevCard.MONOPOLY] = 1
+    state.dev_card_deck = [DevCard.VICTORY_POINT, DevCard.KNIGHT]
+    state.current_player, state.phase = 1, Phase.MAIN
+    buy = next(a for a in get_legal_actions(state) if a.action_type == ActionType.BUY_DEV_CARD)
+    token = mcts_bot._SEARCH_SEAT.set(0)
+    try:
+        node = mcts_bot._Node(state=state.clone(), player_id=0, action=buy, chance_law=_chance_law(state, buy))
+        bot, rng = _bot(), random.Random(0)
+        holds_vp = []
+        for _ in range(2000):
+            child, _created = bot._chance_step(node, 0, rng)
+            if child.state.players[1].new_dev_cards[DevCard.KNIGHT]:
+                holds_vp.append(child.state.players[1].dev_cards[DevCard.VICTORY_POINT] == 1)
+        assert holds_vp
+        assert sum(holds_vp) / len(holds_vp) == pytest.approx(0.5, abs=0.05)
+    finally:
+        mcts_bot._SEARCH_SEAT.reset(token)
+
+
+def _near_threshold_purchase_world():
+    """Seat 0 buys; seat 1 holds 2 old + 1 new hidden cards; the deck holds 14 cards of two
+    kinds, so each draw's exact space has 1,680 slot combinations and the joint space 54
+    distinct successors (both just under the caps)."""
+    from catan_engine.dev_cards import DevCard
+
+    state = trade_heavy_state()
+    state.dev_card_deck = [DevCard.KNIGHT] * 10 + [DevCard.VICTORY_POINT] * 4
+    state.players[1].dev_cards[DevCard.KNIGHT] = 2
+    state.players[1].new_dev_cards[DevCard.MONOPOLY] = 1
+    return state
+
+
+def test_exact_purchase_enumeration_respects_a_deadline() -> None:
+    # Review: exact enumeration could run ~600 ms past a 50 ms soft deadline. The space is
+    # now capped and the enumeration checks the deadline as it goes.
+    import time
+
+    world = _near_threshold_purchase_world()
+    buy = next(a for a in get_legal_actions(world) if a.action_type == ActionType.BUY_DEV_CARD)
+    started = time.perf_counter()
+    exact = mcts_bot._draw_successors(world, buy, 0, random.Random(0))
+    assert time.perf_counter() - started < 0.5  # the capped worst case stays cheap
+    assert len(exact) > len(mcts_bot._buyer_draw_law(world, 0))  # really the exact path
+    token = mcts_bot._SEARCH_DEADLINE.set(time.perf_counter() + 0.05)
+    started = time.perf_counter()
+    try:
+        mcts_bot._draw_successors(world, buy, 0, random.Random(0))
+    except mcts_bot._DeadlineReached:
+        pass
+    finally:
+        mcts_bot._SEARCH_DEADLINE.reset(token)
+    assert time.perf_counter() - started < 0.05 + 0.1  # generous margin, never ~600 ms late

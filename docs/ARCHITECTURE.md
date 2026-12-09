@@ -143,6 +143,12 @@ root's decision still depends only on the root's observation (T2.5), so this lim
 quality, not fairness. Follow-up: information-set MCTS (per-player determinizations with
 statistics keyed by each chooser's information set).
 
+With chance nodes on, an in-tree draw child stores one hidden re-deal conditioned on the
+drawn card. Children are keyed by the card and its immediate public result (the winner), so
+the purchase transition is exact, but later public outcomes that depend on those hidden
+cards (a VP-card win on a later move, say) are frozen per child. Re-determinizing the hidden
+part on every traversal belongs to the same ISMCTS follow-up.
+
 Evaluator components (`mcts_bot.py`): `_evaluate_state` (weighted VP,
 resources, production, ports, expansion spots, road length, knights, dev cards),
 `_action_tactical_value` (per-action-type hand-written bonuses), setup
