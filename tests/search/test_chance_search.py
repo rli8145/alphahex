@@ -212,8 +212,8 @@ def test_draw_chance_law_is_the_searchers_belief_with_public_vp_bounds() -> None
         buy = next(a for a in get_legal_actions(free) if a.action_type == ActionType.BUY_DEV_CARD)
         law = {o.card: p for p, o in _chance_law(free, buy)}
         assert law == pytest.approx({DevCard.VICTORY_POINT: 0.5, DevCard.KNIGHT: 0.5})
-        # Drawing the Knight (in seat 1's hand in this world) swaps it into the deck first.
-        successor = mcts_bot._apply_outcome(free, buy, DrawOutcome(DevCard.KNIGHT))
+        # Drawing the Knight (in seat 1's hand in this world) re-deals seat 1's slot first.
+        successor = mcts_bot._apply_outcome(free, buy, DrawOutcome(DevCard.KNIGHT), random.Random(0))
         player = successor.players[1]
         assert player.new_dev_cards[DevCard.KNIGHT] == 1 and player.dev_cards[DevCard.VICTORY_POINT] == 1
         cards = lambda s: sum(sum(p.dev_cards.values()) + sum(p.new_dev_cards.values()) for p in s.players) + len(s.dev_card_deck)
@@ -237,3 +237,69 @@ def test_chance_nodes_are_off_by_default() -> None:
     enabled = _bot(iterations=40)
     enabled.choose_action(create_observation(state, 0), legal, random.Random(0))
     assert any(node.chance_law is not None for node in _walk(enabled.last_search_root))
+
+
+def _three_card_world(opponent_card, *, opponent_visible_vp: int = 0):
+    """Seat 0 can buy; unseen to it: VP, Knight, Monopoly. Seat 1 holds ``opponent_card``
+    (its single hidden slot), the deck holds the other two."""
+    from catan_engine.dev_cards import DevCard
+
+    state = trade_heavy_state()
+    state.config = replace(state.config, target_vp=3)
+    cards = [DevCard.VICTORY_POINT, DevCard.KNIGHT, DevCard.MONOPOLY]
+    state.dev_card_deck = [card for card in cards if card != opponent_card]
+    state.players[1].dev_cards[opponent_card] = 1
+    nodes = sorted(node for node in state.board.nodes if node not in state.players[0].settlements)
+    state.players[1].settlements = set(nodes[-opponent_visible_vp:]) if opponent_visible_vp else set()
+    return state
+
+
+def test_draw_resamples_the_other_hand_conditioned_on_the_draw() -> None:
+    # Review P2: given the buyer draws the Knight, seat 1 holds the VP with probability 1/2
+    # (VP or Monopoly), from every starting determinization. The old swap gave 1/3.
+    from collections import Counter as _Counter
+
+    from catan_engine.dev_cards import DevCard
+
+    for start in (DevCard.VICTORY_POINT, DevCard.KNIGHT, DevCard.MONOPOLY):
+        world = _three_card_world(start)
+        held = _Counter()
+        for seed in range(4000):
+            after = mcts_bot._world_after_draw(world, 0, DevCard.KNIGHT, random.Random(seed))
+            assert after.dev_card_deck[0] == DevCard.KNIGHT
+            (card,) = [c for c, n in after.players[1].dev_cards.items() if n]
+            held[card] += 1
+        assert set(held) == {DevCard.VICTORY_POINT, DevCard.MONOPOLY}
+        assert held[DevCard.VICTORY_POINT] / 4000 == pytest.approx(0.5, abs=0.03)
+
+
+def test_draw_resampling_respects_a_binding_vp_bound() -> None:
+    # Seat 1 is visibly one below the target: its slot can't be the VP, so after the Knight
+    # is drawn it holds the Monopoly in every world, whatever the starting determinization.
+    from catan_engine.dev_cards import DevCard
+
+    for start in (DevCard.KNIGHT, DevCard.MONOPOLY):  # starting worlds consistent with the bound
+        world = _three_card_world(start, opponent_visible_vp=2)
+        for seed in range(200):
+            after = mcts_bot._world_after_draw(world, 0, DevCard.KNIGHT, random.Random(seed))
+            assert after.players[1].dev_cards[DevCard.MONOPOLY] == 1
+            assert after.players[1].dev_cards[DevCard.VICTORY_POINT] == 0
+
+
+def test_rollout_draws_follow_the_law_not_the_deck_order() -> None:
+    # Review P2: rollouts used to take the determinized deck's top card after a buy.
+    from catan_engine.dev_cards import DevCard
+
+    state = trade_heavy_state()
+    state.dev_card_deck = [DevCard.VICTORY_POINT, DevCard.KNIGHT]  # VP on top
+    buy = next(a for a in get_legal_actions(state) if a.action_type == ActionType.BUY_DEV_CARD)
+    drawn = lambda s: next(c for c, n in s.players[0].new_dev_cards.items() if n)
+    cards = [drawn(mcts_bot._rollout_step(state, buy, random.Random(seed))) for seed in range(2000)]
+    assert cards.count(DevCard.VICTORY_POINT) / 2000 == pytest.approx(0.5, abs=0.04)
+    again = [drawn(mcts_bot._rollout_step(state, buy, random.Random(seed))) for seed in range(50)]
+    assert again == cards[:50]  # repeatable for a fixed seed
+    token = mcts_bot._HEURISTIC_OPTIONS.set(mcts_bot.DEFAULT_HEURISTIC_OPTIONS)  # flag off
+    try:
+        assert {drawn(mcts_bot._rollout_step(state, buy, random.Random(seed))) for seed in range(20)} == {DevCard.VICTORY_POINT}
+    finally:
+        mcts_bot._HEURISTIC_OPTIONS.reset(token)

@@ -35,6 +35,7 @@ from contextvars import ContextVar
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from time import monotonic
+from collections import Counter
 from collections.abc import Callable, Iterable
 from typing import Any
 
@@ -61,8 +62,8 @@ from catan_engine.chance import (
     roll_distribution,
     steal_distribution,
 )
-from catan_engine.dev_cards import DevCard
-from catan_engine.observation import determinize
+from catan_engine.dev_cards import DevCard, normalize_dev_cards
+from catan_engine.observation import _sample_bounded_vp, determinize
 from catan_engine.resources import Resource
 from catan_engine.rules import (
     CITY_COST,
@@ -667,7 +668,7 @@ class MCTSBot(Bot):
         child = chance_node.outcome_children.get(outcome)
         if child is not None:
             return child, False
-        child_state = _apply_outcome(chance_node.state, chance_node.action, outcome)
+        child_state = _apply_outcome(chance_node.state, chance_node.action, outcome, rng)
         if child_state.phase == Phase.GAME_OVER:
             candidates, chooser = [], None
         else:
@@ -1010,6 +1011,43 @@ def _buyer_draw_law(state: GameState, buyer: int) -> list[tuple[float, Any]]:
     return [(p, card) for p, card in law if p > 0]
 
 
+def _world_after_draw(state: GameState, viewer: int, card: Any, rng: random.Random) -> GameState:
+    """A world consistent with ``viewer``'s information in which ``card`` is the next draw.
+
+    The drawn card is fixed first; the other player's hidden slots (old/new counts kept)
+    and the rest of the deck are then re-sampled from the remaining unseen cards under the
+    same public VP bounds the determinizer uses (``observation._sample_bounded_vp``), so the
+    other hand is conditioned on the draw rather than patched by a swap.
+    """
+    world = state.clone()
+    holder = next(player_id for player_id in range(len(world.players)) if player_id != viewer)
+    player = world.players[holder]
+    old_count, new_count = sum(player.dev_cards.values()), sum(player.new_dev_cards.values())
+    slots = old_count + new_count
+    pool = list(world.dev_card_deck)
+    for cards in (player.dev_cards, player.new_dev_cards):
+        pool.extend(item for item, count in cards.items() for _ in range(count))
+    pool.remove(card)
+    pool.sort(key=lambda item: item.value)  # sampling depends only on contents and rng
+    low, high = _hidden_vp_bounds(state, holder, slots)
+    arranged = _sample_bounded_vp(pool, slots, max(0, low), max(0, high), rng)
+    player.dev_cards = normalize_dev_cards(dict(Counter(arranged[:old_count])))
+    player.new_dev_cards = normalize_dev_cards(dict(Counter(arranged[old_count:slots])))
+    world.dev_card_deck = [card, *arranged[slots:]]
+    return world
+
+
+def _draw_successors(state: GameState, action: Action, viewer: int, rng: random.Random) -> list[tuple[float, GameState]]:
+    """(probability, successor) for a purchase from ``viewer``'s information: each possible
+    draw from the bounded unseen-pool law, applied in a world conditioned on that draw."""
+    outcomes = []
+    for probability, card in _buyer_draw_law(state, viewer):
+        _check_deadline()
+        world = _world_after_draw(state, viewer, card, rng)
+        outcomes.append((probability, apply_legal_action(world, action, outcome=DrawOutcome(card), record_history=False)))
+    return outcomes
+
+
 def _dev_card_outcomes(state: GameState, action: Action) -> list[tuple[float, GameState]] | None:
     """For BUY_DEV_CARD: (probability, successor) per card the buyer might draw."""
     if action.action_type != ActionType.BUY_DEV_CARD or not state.dev_card_deck:
@@ -1073,12 +1111,11 @@ def _sample_outcome(law: list[tuple[float, Any]], rng: random.Random) -> Any:
     return law[-1][1]
 
 
-def _apply_outcome(state: GameState, action: Action, outcome: Any) -> GameState:
-    if isinstance(outcome, DrawOutcome) and outcome.card not in state.dev_card_deck:
-        # The drawn card sits in the other hand in this world: swap it into the deck so
-        # the world stays consistent (the searching seat couldn't tell the difference).
+def _apply_outcome(state: GameState, action: Action, outcome: Any, rng: random.Random) -> GameState:
+    if isinstance(outcome, DrawOutcome):
+        # Condition the hidden cards on the draw (from the searching seat's information).
         viewer = _SEARCH_SEAT.get()
-        state = _with_card_on_top(state, action.player_id if viewer is None else viewer, outcome.card)
+        state = _world_after_draw(state, action.player_id if viewer is None else viewer, outcome.card, rng)
     return apply_legal_action(state, action, outcome=outcome, record_history=False)
 
 
@@ -1090,7 +1127,9 @@ def _chance_successors(state: GameState, action: Action, rng: random.Random) -> 
     A dev-card purchase is scored from the buyer's own information (its unseen pool), so
     a simulated opponent never weighs its draw with the searcher's private cards."""
     if action.action_type == ActionType.BUY_DEV_CARD:
-        return _dev_card_outcomes(state, action)
+        if not state.dev_card_deck:
+            return None
+        return _draw_successors(state, action, action.player_id, rng)
     law = _chance_law(state, action)
     if law is None:
         return None
@@ -1100,7 +1139,7 @@ def _chance_successors(state: GameState, action: Action, rng: random.Random) -> 
     outcomes = []
     for probability, outcome in law:
         _check_deadline()
-        outcomes.append((probability, _apply_outcome(state, action, outcome)))
+        outcomes.append((probability, _apply_outcome(state, action, outcome, rng)))
     return outcomes
 
 
@@ -1469,8 +1508,19 @@ def _rollout(
                 candidates = _candidate_actions(current, mover, legal_actions, branch_limit, weights, value_network, rng, policy_probs)
                 action_scores = _action_values(current, mover, candidates, weights, value_network, rng, policy_probs)
                 action = max(zip(candidates, action_scores, strict=True), key=lambda item: item[1])[0]
-        current = _apply(current, action, rng)
+        current = _rollout_step(current, action, rng)
     return _reward(current, player_id, weights, value_network)
+
+
+def _rollout_step(state: GameState, action: Action, rng: random.Random) -> GameState:
+    """Apply a rollout move. With chance nodes on, chance actions resolve by sampling the
+    same law the tree uses from the search RNG (a dev-card draw never reads the
+    determinized deck order); otherwise the legacy transition applies."""
+    if _chance_nodes():
+        law = _chance_law(state, action)
+        if law is not None:
+            return _apply_outcome(state, action, _sample_outcome(law, rng), rng)
+    return _apply(state, action, rng)
 
 
 def _reward(
