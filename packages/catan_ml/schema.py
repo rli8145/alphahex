@@ -66,7 +66,9 @@ class TargetProvenance(TypedDict):
 
     Provide at least one identity. ``fair`` means the teacher chose using only
     information allowed by the observation contract. ``privileged`` means it
-    could read hidden state, as search over ``observation["_state"]`` does.
+    could read hidden state (as frozen ``legacy`` does through the runner's
+    private snapshot) or that its access is unknown, which is the default for
+    agents the runner can't vouch for.
     The writer rejects ``search_visits`` and ``heuristic_imitation`` rows
     unless the teacher is fair. Value-only rows can come from either.
     """

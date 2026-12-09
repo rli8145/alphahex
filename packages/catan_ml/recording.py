@@ -85,6 +85,8 @@ class TrainingRecorder:
         budget = info.get("target_budget", {})
         if type(visits) is not dict or type(budget) is not dict:
             raise ValueError("root_visits and target_budget must be maps")
+        # A custom agent's own ``teacher_observation`` claim is trusted, not verified: only the
+        # runner's access report for registered agents is a guarantee.
         access = info.get("teacher_observation")
         if "teacher_observation" in info and access not in ("fair", "privileged"):
             raise ValueError(f"teacher_observation must be 'fair' or 'privileged', not {access!r}")
