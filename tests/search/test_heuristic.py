@@ -1,23 +1,20 @@
 import random
-from dataclasses import replace
 
 import pytest
 
 from catan_bots.mcts_bot import MCTSBot
 from catan_bots.search.heuristic import (
     HeuristicOptions,
-    opening_production_value,
+    discard_scorer,
     road_target_scorer,
-    trade_scorer,
 )
-from catan_engine.board import Board
+from catan_engine.actions import Action, ActionType
 from catan_engine.observation import create_observation
-from catan_engine.resources import HexType, Resource
-from catan_engine.rules import apply_action, get_legal_actions
+from catan_engine.resources import BANK_CARDS_PER_RESOURCE, Resource
+from catan_engine.rules import apply_action, can_place_settlement, get_legal_actions
 from catan_engine.state import initialize_game
-from catan_eval.agents import create_agent
 
-from search_fixtures import _path_player, discard_state, trade_heavy_state
+from search_fixtures import _path_player, discard_state
 
 
 def test_discard_preserves_affordable_settlement_for_acting_seat():
@@ -38,30 +35,32 @@ def test_discard_preserves_affordable_settlement_for_acting_seat():
         )) == enabled
 
 
-def test_opening_prefers_more_roll_numbers_at_equal_resource_coverage():
-    state = initialize_game(seed=2)
-    board = state.board
-    left, right = next(
-        (left, right)
-        for left in state.board.nodes
-        for right in state.board.nodes
-        if len(state.board.get_hexes_for_node(left)) == len(state.board.get_hexes_for_node(right)) == 3
-        and not set(state.board.get_hexes_for_node(left)).intersection(state.board.get_hexes_for_node(right))
-    )
-    hexes = dict(board.hexes)
-    for node in (left, right):
-        for tile_id, kind in zip(state.board.get_hexes_for_node(node), (HexType.GRAIN, HexType.ORE, HexType.BRICK)):
-            hexes[tile_id] = replace(hexes[tile_id], hex_type=kind, number_token=6)
-    state.board = Board(hexes, board.nodes, board.edges, board.robber_hex_id)
-    repeated = opening_production_value(state, (left, right))
-    tile_id = board.get_hexes_for_node(right)[0]
-    hexes[tile_id] = replace(hexes[tile_id], number_token=8)
-    state.board = Board(hexes, board.nodes, board.edges, board.robber_hex_id)
-    more_rolls = opening_production_value(state, (left, right))
-    assert more_rolls > repeated
-    hexes[tile_id] = replace(hexes[tile_id], hex_type=HexType.LUMBER)
-    state.board = Board(hexes, board.nodes, board.edges, board.robber_hex_id)
-    assert opening_production_value(state, (left, right)) > more_rolls
+@pytest.mark.parametrize(("wool", "grain", "ore"), [(1, 1, 6), (2, 2, 4)])
+def test_discard_preserves_road_and_settlement_plan(wool, grain, ore):
+    state = discard_state()
+    state.pending_robber_player = 1
+    nodes, _edges = _path_player(state, 2, 1)
+    state.players[0].resources.update(LUMBER=2, BRICK=2, WOOL=wool, GRAIN=grain, ORE=ore)
+    assert can_place_settlement(state, nodes[2], setup=True, player_id=0)
+    assert not can_place_settlement(state, nodes[2], setup=False, player_id=0)
+    observation = create_observation(state, 0)
+    legal = get_legal_actions(state)
+    bot = MCTSBot(heuristic_options=HeuristicOptions(discard=True), use_value_network=False)
+    discard = bot.choose_action(observation, legal, random.Random(1))
+    retained = apply_action(state, discard).players[0].resources
+    assert retained == {Resource.LUMBER: 2, Resource.BRICK: 2, Resource.WOOL: 1, Resource.GRAIN: 1, Resource.ORE: 0}
+
+
+def test_discard_does_not_credit_swaps_for_unavailable_grain():
+    state = discard_state()
+    player = state.players[0]
+    player.resources.update(LUMBER=11, BRICK=0, WOOL=0, GRAIN=1, ORE=3)
+    production = dict.fromkeys(Resource, 4.0)
+    action = Action(ActionType.DISCARD, 0, {"resources": {"LUMBER": 7}})
+    assert action in get_legal_actions(state)
+    score_with_grain = discard_scorer(state, 0, production)(action)
+    state.players[1].resources[Resource.GRAIN] = BANK_CARDS_PER_RESOURCE - 1
+    assert discard_scorer(state, 0, production)(action) < score_with_grain
 
 
 def test_roads_advance_an_open_site_but_cannot_extend_through_an_opponent():
@@ -77,28 +76,3 @@ def test_roads_advance_an_open_site_but_cannot_extend_through_an_opponent():
     state.players[1].settlements.add(nodes[2])
     score = road_target_scorer(state, 0, lambda node: 10.0 if node == new_site else 0.0)
     assert score(edges[1:2]) == 0.0
-
-
-def test_trade_values_unlocked_build_and_accounts_for_cards_spent():
-    state = trade_heavy_state()
-    hand = state.players[0].resources
-    hand.update(LUMBER=0, BRICK=1, WOOL=4, GRAIN=1, ORE=4)
-    score = trade_scorer(state, 0)
-    assert score(Resource.WOOL, Resource.GRAIN, 4) > 0.0
-    assert score(Resource.ORE, Resource.GRAIN, 4) < 0.0
-    state.players[0].cities_remaining = 0
-    assert trade_scorer(state, 0)(Resource.WOOL, Resource.GRAIN, 4) < 0.0
-
-
-def test_arena_flags_are_independent_and_reproducible():
-    agent = create_agent("heuristic:discard=1,opening=0,roads=1,trades=0")
-    identity = agent.describe()
-    assert identity["config"]["heuristic_options"] == {
-        "discard": True,
-        "opening": False,
-        "roads": True,
-        "trades": False,
-    }
-    assert create_agent(identity["spec"]).describe() == identity
-    with pytest.raises(ValueError, match="must be 0 or 1"):
-        create_agent("heuristic:trades=2")

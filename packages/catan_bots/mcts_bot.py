@@ -40,9 +40,7 @@ from catan_bots.search.heuristic import (
     DEFAULT_HEURISTIC_OPTIONS,
     HeuristicOptions,
     discard_scorer,
-    opening_production_value,
     road_target_scorer,
-    trade_scorer,
 )
 from catan_bots.value_network import (
     DEFAULT_VALUE_NETWORK_PATH,
@@ -1532,7 +1530,6 @@ def _cheap_action_score(
     action: Action,
     *,
     road_targets: Callable[[Iterable[int]], float] | None = None,
-    trades: Callable[[Resource, Resource, int], float] | None = None,
 ) -> float:
     """Ranks actions within one type from the current state only (no successor)."""
     actor = action.player_id
@@ -1558,9 +1555,9 @@ def _cheap_action_score(
         fit = sum(_resource_need_value(state, actor, resource) for resource in gained)
         return 0.8 * fit + 0.85 * _affordability_gain(state, actor, {resource: gained.count(resource) for resource in gained})
     if action_type == ActionType.MARITIME_TRADE:
-        give, receive, give_count = _maritime_exchange(state, actor, action)
-        if trades is not None:
-            return trades(give, receive, give_count)
+        give = _resource_from_payload(action.payload["give"])
+        receive = _resource_from_payload(action.payload["receive"])
+        give_count = int(action.payload.get("give_count", maritime_trade_ratio(state, actor, give)))
         delta = _resource_need_value(state, actor, receive) - 0.35 * give_count * _resource_need_value(state, actor, give)
         return delta + 0.7 * _affordability_gain(state, actor, {receive: 1, give: -give_count})
     return 0.0
@@ -1657,13 +1654,9 @@ def _scored_main_candidates(
         groups.setdefault(action.action_type, []).append(index)
     order = {action_type: rank for rank, action_type in enumerate(_MAIN_PRIORITY_TYPES)}
     type_order = sorted(groups, key=lambda action_type: order.get(action_type, len(order)))
-    options = _HEURISTIC_OPTIONS.get()
     road_targets = None
-    trades = None
-    if options.roads and any(len(groups.get(kind, ())) > 1 for kind in _ROAD_AWARD_TYPES):
+    if _HEURISTIC_OPTIONS.get().roads and any(len(groups.get(kind, ())) > 1 for kind in _ROAD_AWARD_TYPES):
         road_targets = road_target_scorer(state, player_id, lambda node: _node_score(state, node))
-    if options.trades and len(groups.get(ActionType.MARITIME_TRADE, ())) > 1:
-        trades = trade_scorer(state, player_id)
     for action_type in type_order:
         indexes = groups[action_type]
         _check_deadline()
@@ -1672,7 +1665,7 @@ def _scored_main_candidates(
             for position, index in enumerate(indexes):
                 if position % _CHEAP_CHECK_STRIDE == 0:
                     _check_deadline()
-                cheap[index] = _cheap_action_score(state, legal_actions[index], road_targets=road_targets, trades=trades)
+                cheap[index] = _cheap_action_score(state, legal_actions[index], road_targets=road_targets)
             indexes.sort(key=lambda index: cheap[index], reverse=True)
 
     # Preview budget: enough to fill the cap, at least the top _MIN_PREVIEWS_PER_TYPE of
@@ -1927,19 +1920,10 @@ def _buy_dev_card_tactical_value(state: GameState, player_id: int) -> float:
     return score
 
 
-def _maritime_exchange(state: GameState, player_id: int, action: Action) -> tuple[Resource, Resource, int]:
+def _trade_tactical_value(state: GameState, next_state: GameState, player_id: int, action: Action) -> float:
     give = _resource_from_payload(action.payload["give"])
     receive = _resource_from_payload(action.payload["receive"])
-    give_count = action.payload.get("give_count")
-    if give_count is None:
-        give_count = maritime_trade_ratio(state, player_id, give)
-    return give, receive, int(give_count)
-
-
-def _trade_tactical_value(state: GameState, next_state: GameState, player_id: int, action: Action) -> float:
-    give, receive, give_count = _maritime_exchange(state, player_id, action)
-    if _HEURISTIC_OPTIONS.get().trades:
-        return trade_scorer(state, player_id)(give, receive, give_count)
+    give_count = int(action.payload.get("give_count", maritime_trade_ratio(state, player_id, give)))
     resource_delta = _resource_need_value(state, player_id, receive) - 0.35 * give_count * _resource_need_value(state, player_id, give)
     return resource_delta + 0.7 * _immediate_build_potential(next_state, player_id)
 
@@ -2086,8 +2070,6 @@ def _evaluate_state(state: GameState, player_id: int, weights: EvaluationWeights
     score += weights.opponent_resources * opponent.total_resources()
     score += weights.resource_diversity * sum(1 for amount in player.resources.values() if amount > 0)
     score += weights.production * _production_score(state, player_id)
-    if _HEURISTIC_OPTIONS.get().opening and state.turn_number <= 1:
-        score += opening_production_value(state, player.settlements)
     score += weights.port * _port_score(state, player_id)
     score += weights.expansion * _expansion_count(state, player_id)
     score += weights.road_length * calculate_longest_road(state.board, state, player_id)
@@ -2121,10 +2103,7 @@ def _setup_settlement_score(state: GameState, player_id: int, node_id: int) -> f
     score += _setup_pair_bonus(node_pips)
 
     production = _production_pips_by_resource(state, player_id)
-    if _HEURISTIC_OPTIONS.get().opening:
-        settlements = state.players[player_id].settlements
-        score += opening_production_value(state, settlements | {node_id}) - opening_production_value(state, settlements)
-    elif any(production.values()):
+    if any(production.values()):
         missing_resources = [resource for resource, pips in node_pips.items() if pips > 0.0 and production[resource] <= 0.0]
         weak_resources = [resource for resource, pips in node_pips.items() if pips > 0.0 and production[resource] < 3.0]
         score += 1.7 * len(missing_resources)

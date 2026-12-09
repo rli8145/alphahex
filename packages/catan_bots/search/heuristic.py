@@ -2,18 +2,18 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 
 from catan_engine.actions import Action
-from catan_engine.resources import HEX_TO_RESOURCE, Resource
+from catan_engine.board import Board
+from catan_engine.resources import Resource
 from catan_engine.rules import (
     CITY_COST,
     DEV_CARD_COST,
     ROAD_COST,
     SETTLEMENT_COST,
     can_build_road,
-    can_place_settlement,
     maritime_trade_ratio,
 )
 from catan_engine.state import GameState
@@ -22,32 +22,18 @@ from catan_engine.state import GameState
 @dataclass(frozen=True)
 class HeuristicOptions:
     discard: bool = False
-    opening: bool = False
     roads: bool = False
-    trades: bool = False
 
 
 DEFAULT_HEURISTIC_OPTIONS = HeuristicOptions(discard=True, roads=True)
 
 
-def opening_production_value(state: GameState, nodes: Iterable[int]) -> float:
-    """Reward balanced output and turns with a chance to produce something."""
-    resource_pips: dict[Resource, int] = {}
-    rolls = set()
-    for node in nodes:
-        for hex_id in state.board.get_hexes_for_node(node):
-            tile = state.board.hexes[hex_id]
-            resource = HEX_TO_RESOURCE.get(tile.hex_type)
-            if tile.number_token is None or resource is None:
-                continue
-            pips = 6 - abs(7 - tile.number_token)
-            rolls.add(tile.number_token)
-            resource_pips[resource] = resource_pips.get(resource, 0) + pips
+def _road_endpoints(board: Board, edges: Iterable[int]) -> set[int]:
+    return {node for edge in edges for node in (board.edges[edge].node_a, board.edges[edge].node_b)}
 
-    # Additional piles of the same resource help less than covering a new one.
-    coverage = sum(min(pips, 4) for pips in resource_pips.values())
-    roll_coverage = sum(6 - abs(7 - number) for number in rolls)
-    return 0.75 * coverage + 0.65 * roll_coverage
+
+def _open_site(board: Board, occupied: Mapping[int, int], node: int) -> bool:
+    return node not in occupied and all(adjacent not in occupied for adjacent in board.get_adjacent_nodes(node))
 
 
 def road_target_scorer(
@@ -61,10 +47,7 @@ def road_target_scorer(
     board = state.board
     occupied_nodes = state.occupied_nodes()
     occupied_edges = state.occupied_edges()
-    own_nodes = {
-        node for edge_id in player.roads
-        for node in (board.edges[edge_id].node_a, board.edges[edge_id].node_b)
-    } | player.settlements | player.cities
+    own_nodes = _road_endpoints(board, player.roads) | player.settlements | player.cities
     discounts = (1.0, 0.55, 0.30)
 
     def distances(sources: set[int], limit: int) -> dict[int, int]:
@@ -92,9 +75,7 @@ def road_target_scorer(
         edges = tuple(edges)
         if not edges:
             return 0.0
-        new_nodes = {
-            node for edge in edges for node in (board.edges[edge].node_a, board.edges[edge].node_b)
-        } - own_nodes
+        new_nodes = _road_endpoints(board, edges) - own_nodes
         after = distances(new_nodes, min(2, max(0, player.roads_remaining - len(edges))))
         gains = []
         for node, distance in after.items():
@@ -102,11 +83,7 @@ def road_target_scorer(
             if previous is not None and previous <= distance:
                 continue
             if node not in site_values:
-                site_values[node] = (
-                    site_value(node) if node not in occupied_nodes
-                    and all(neighbor not in occupied_nodes for neighbor in board.get_adjacent_nodes(node))
-                    else 0.0
-                )
+                site_values[node] = site_value(node) if _open_site(board, occupied_nodes, node) else 0.0
             previous_discount = discounts[previous] if previous is not None else 0.0
             gains.append(site_values[node] * (discounts[distance] - previous_discount))
         strongest = max(gains, default=0.0)
@@ -117,50 +94,31 @@ def road_target_scorer(
 
 def _feasible_builds(state: GameState, actor: int) -> list[tuple[dict[Resource, int], float]]:
     player = state.players[actor]
-    connected_nodes = {
-        node for edge_id in player.roads
-        for node in (state.board.edges[edge_id].node_a, state.board.edges[edge_id].node_b)
-    }
+    board = state.board
+    occupied = state.occupied_nodes()
+    connected_nodes = _road_endpoints(board, player.roads)
+    road_options = set()
+    if player.roads_remaining:
+        road_options = {
+            edge for node in connected_nodes | player.settlements | player.cities
+            for edge in board.get_edges_for_node(node)
+            if can_build_road(state, actor, edge)
+        }
     plans = []
     if player.cities_remaining and player.settlements:
         plans.append((CITY_COST, 9.0))
-    if player.settlements_remaining and any(
-        can_place_settlement(state, node, setup=False, player_id=actor) for node in connected_nodes
-    ):
-        plans.append((SETTLEMENT_COST, 8.0))
-    if player.roads_remaining and any(
-        can_build_road(state, actor, edge)
-        for node in connected_nodes | player.settlements | player.cities
-        for edge in state.board.get_edges_for_node(node)
-    ):
+    if player.settlements_remaining:
+        if any(_open_site(board, occupied, node) for node in connected_nodes):
+            plans.append((SETTLEMENT_COST, 8.0))
+        elif any(_open_site(board, occupied, node) for node in _road_endpoints(board, road_options)):
+            # Both builds are needed to add a production source in this position.
+            cost = {resource: count + ROAD_COST.get(resource, 0) for resource, count in SETTLEMENT_COST.items()}
+            plans.append((cost, 10.0))
+    if road_options:
         plans.append((ROAD_COST, 2.5))
     if state.dev_card_deck:
         plans.append((DEV_CARD_COST, 4.0))
     return plans
-
-
-def trade_scorer(state: GameState, actor: int) -> Callable[[Resource, Resource, int], float]:
-    """Score the change in feasible follow-up builds caused by one maritime exchange."""
-    hand = state.players[actor].resources
-    builds = _feasible_builds(state, actor)
-
-    def potential(resources: dict[Resource, int]) -> float:
-        scores = [
-            value * (0.35 ** sum(max(0, count - resources[resource]) for resource, count in cost.items()))
-            for cost, value in builds
-        ]
-        strongest = max(scores, default=0.0)
-        return strongest + 0.25 * (sum(scores) - strongest)
-
-    before = potential(hand)
-
-    def score(give: Resource, receive: Resource, give_count: int) -> float:
-        after = dict(hand)
-        after[give] -= give_count
-        after[receive] += 1
-        return potential(after) - before - 0.4 * (give_count - 1)
-
-    return score
 
 
 def discard_scorer(
@@ -170,6 +128,8 @@ def discard_scorer(
     player = state.players[actor]
     resources = tuple(Resource)
     ratios = tuple(maritime_trade_ratio(state, actor, resource) for resource in resources)
+    bank_counts = state.bank_counts()
+    bank = tuple(max(0, bank_counts[resource]) for resource in resources)
     # A blocked hex produces nothing for the current robber placement, but use
     # long-run production here because the robber is about to move.
     scarcity = tuple(1.0 + 3.0 / (3.0 + production[resource]) for resource in resources)
@@ -183,10 +143,11 @@ def discard_scorer(
         kept = tuple(player.resources[resource] - discarded.get(resource.name, 0) for resource in resources)
         plan_scores = []
         for cost, value in costs:
-            missing = sum(max(0, need - count) for need, count in zip(cost, kept))
+            deficits = tuple(max(0, need - count) for need, count in zip(cost, kept))
             swaps = sum(max(0, count - need) // ratio for count, need, ratio in zip(kept, cost, ratios))
             # A port can fill a gap, but spending cards to do so has a cost.
-            gaps = missing - 0.65 * min(missing, swaps)
+            buyable = sum(min(missing, supply) for missing, supply in zip(deficits, bank))
+            gaps = sum(deficits) - 0.65 * min(buyable, swaps)
             plan_scores.append(value / (1.0 + gaps))
         primary = max(plan_scores, default=0.0)
         # Securing one build matters more than holding overlapping partial builds.
