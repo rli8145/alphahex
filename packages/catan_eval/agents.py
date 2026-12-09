@@ -42,6 +42,34 @@ class AgentIdentity(TypedDict):
     model_digest: str | None
 
 
+DECISION_TELEMETRY_VERSION = 1
+
+
+class DecisionTelemetry(TypedDict, total=False):
+    """Keys an agent's ``last_decision_info()`` may report (DECISION_TELEMETRY_VERSION 1).
+
+    All keys are optional and values must be JSON-serializable. Runners act on one key:
+
+    proven_win: True only when the returned action wins the game immediately whatever
+        any chance resolution turns out to be (the searching agent proved it without
+        reading hidden information). A runner may keep such an action even if it arrives
+        after the deadline, but only after verifying on the true state that every
+        possible chance outcome wins for the acting seat; it never trusts the claim.
+
+    Purely informational keys include policy_distribution (action label -> probability),
+    phase, mode, elapsed_s, budget_s, overshoot_s and iterations.
+    """
+
+    proven_win: bool
+    policy_distribution: dict[str, float]
+    phase: str
+    mode: str
+    elapsed_s: float
+    budget_s: float | None
+    overshoot_s: float | None
+    iterations: int
+
+
 class Agent(Protocol):
     """A player that selects one of the runner's legal actions."""
 
