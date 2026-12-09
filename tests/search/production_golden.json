@@ -1,7 +1,7 @@
 {
  "schema_version": 1,
  "generated_at": {
-  "commit": "9187db0f2891b93b75a02e73c77bbcfc265a8fd1",
+  "commit": "459585b757f1f63761e113590112ffe91f11325d",
   "rules_version": 4
  },
  "bot": "MCTSBot(iterations=2, rollout_depth=2, branch_limit=4), heuristic only",
@@ -73,15 +73,19 @@
        [
         [
          "BRICK",
-         2
-        ],
-        [
-         "GRAIN",
          1
         ],
         [
-         "LUMBER",
+         "GRAIN",
          2
+        ],
+        [
+         "LUMBER",
+         1
+        ],
+        [
+         "ORE",
+         1
         ],
         [
          "WOOL",
@@ -160,15 +164,19 @@
        [
         [
          "BRICK",
-         2
-        ],
-        [
-         "GRAIN",
          1
         ],
         [
-         "LUMBER",
+         "GRAIN",
          2
+        ],
+        [
+         "LUMBER",
+         1
+        ],
+        [
+         "ORE",
+         1
         ],
         [
          "WOOL",
@@ -247,15 +255,19 @@
        [
         [
          "BRICK",
-         2
-        ],
-        [
-         "GRAIN",
          1
         ],
         [
-         "LUMBER",
+         "GRAIN",
          2
+        ],
+        [
+         "LUMBER",
+         1
+        ],
+        [
+         "ORE",
+         1
         ],
         [
          "WOOL",
