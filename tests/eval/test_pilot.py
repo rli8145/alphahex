@@ -73,7 +73,7 @@ def _write_run(directory: Path, agents, pairs, *, suite="dev", report_version=AR
                 action = game.get("trace", [directory.name, game["seed"], game["a_seat"]])
                 replay = {"events": [{"action": action, "outcomes": []}], "result": {"final_state_digest": "x"}}
                 (directory / replay_path).write_text(json.dumps(replay), encoding="utf-8")
-            games += json.dumps({**game, "replay_path": replay_path}) + "\n"
+            games += json.dumps({"report_version": report_version, **game, "replay_path": replay_path}) + "\n"
     (directory / "games.jsonl").write_text(games, encoding="utf-8")
     return directory
 
@@ -223,3 +223,33 @@ def test_summary_rejects_duplicate_seating(tmp_path):
 
     with pytest.raises(ValueError, match="seat-swapped"):
         build_summary([run])
+
+
+def test_pre_v4_runs_are_migrated_and_unknown_versions_rejected(tmp_path):
+    from catan_eval.pilot import PRE_LATE_WIN_ARENA_REPORT_VERSION, _load_run
+
+    old = _write_run(tmp_path / "v3", ["legacy", "greedy"], [(_game(1, 0, 0), _game(1, 1, 1))],
+                     report_version=PRE_LATE_WIN_ARENA_REPORT_VERSION)
+    _summary, games = _load_run(old)
+    assert all(d["late_proven_win"] is False for game in games for d in game["decisions"])
+    unknown = _write_run(tmp_path / "v1", ["legacy", "greedy"], [(_game(2, 0, 0), _game(2, 1, 1))], report_version=1)
+    with pytest.raises(ValueError, match="unsupported arena report version"):
+        _load_run(unknown)
+
+
+@pytest.mark.parametrize("version", [99, 3, None])
+def test_game_records_with_unsupported_versions_are_rejected(tmp_path, version):
+    import json as _json
+
+    from catan_eval.pilot import _load_run
+
+    run = _write_run(tmp_path / "v4", ["legacy", "greedy"], [(_game(1, 0, 0), _game(1, 1, 1))])
+    path = run / "games.jsonl"
+    rows = [_json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    if version is None:
+        del rows[0]["report_version"]  # A missing version is refused, not assumed.
+    else:
+        rows[0]["report_version"] = version
+    path.write_text("".join(_json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+    with pytest.raises(ValueError, match=f"game record version {version!r}"):
+        _load_run(run)

@@ -1,11 +1,38 @@
+"""Heuristic MCTS bot (MCTSBot) deciding from the seat's observation only.
+
+The root decision depends only on the acting seat's observation (T2.5): the search runs in
+a world determinized from that observation. Chance actions are not yet chance nodes: tree
+expansion stores one resolved successor per action (T3.2 adds outcome children). Simulated
+opponents score their own candidates from their own
+information (buyer pools, VP-masked evaluation and NN features).
+
+Known limitation (opponent omniscience / strategy fusion): the search is perfect-
+information MCTS on one determinized world. Simulated opponents choose by 1 - Q, and Q is
+the searching seat's reward in that world, which includes the searcher's exact hidden
+cards (e.g. its VP cards). So an opponent's simulated choice can depend on cards it could
+not see (it may answer a hidden VP card differently from a Knight). This is a search-
+quality issue, not a fairness leak: the root's choice still depends only on the root's
+observation. The standard fix is information-set MCTS: per-player determinizations and
+statistics keyed by each chooser's information set, so opponent nodes are searched from
+the opponent's own belief.
+"""
+
 from __future__ import annotations
 
+import hashlib
+import heapq
 import logging
 import math
+import os
 import random
+import threading
+import time
+import warnings
+from contextvars import ContextVar
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from time import monotonic
+from collections.abc import Iterable
 from typing import Any
 
 from catan_bots.base import Bot
@@ -16,17 +43,20 @@ from catan_bots.value_network import (
     extract_state_features,
     load_value_network,
 )
-from catan_engine.actions import Action, ActionType, Phase
+from catan_engine.actions import Action, ActionType, Phase, action_key
+from catan_engine.dev_cards import DevCard
+from catan_engine.observation import determinize
 from catan_engine.resources import Resource
 from catan_engine.rules import (
     CITY_COST,
     DEV_CARD_COST,
     ROAD_COST,
     SETTLEMENT_COST,
-    apply_action,
+    apply_legal_action,
     can_build_road,
     can_place_settlement,
     get_legal_actions,
+    iter_discard_actions,
     maritime_trade_ratio,
 )
 from catan_engine.scoring import calculate_longest_road, total_vp, visible_vp
@@ -78,6 +108,39 @@ _RESOURCE_BASE_VALUE = {
 _SETUP_SECOND_SETTLEMENT_STEPS = {4, 6}
 
 
+# --- Per-move deadline (T2.9) ---------------------------------------------------------------
+# The soft deadline for the decision in progress (perf_counter seconds), or None in
+# fixed-iteration mode. A ContextVar keeps concurrent decisions (e.g. API workers) apart.
+_SEARCH_DEADLINE: ContextVar[float | None] = ContextVar("catan_search_deadline", default=None)
+# Stop this far ahead of the hard deadline to absorb the last uninterruptible step
+# (one transition + evaluation) and the final choice.
+_DEADLINE_MARGIN_FRACTION = 0.1
+_DEADLINE_MARGIN_MIN_S = 0.01
+_DEADLINE_MARGIN_MAX_S = 0.1
+# Iteration ceiling in deadline mode (the clock, not this, normally ends the search).
+_DEADLINE_MODE_MAX_ITERATIONS = 100_000
+
+
+class _DeadlineReached(BaseException):
+    """Raised inside search once the soft per-move deadline has passed.
+
+    A BaseException so the search's ``except Exception`` guards around engine calls can't
+    swallow it; ``choose_action`` always catches it.
+    """
+
+
+def _check_deadline() -> None:
+    deadline = _SEARCH_DEADLINE.get()
+    if deadline is not None and time.perf_counter() >= deadline:
+        raise _DeadlineReached
+
+
+def _soft_deadline(start: float, deadline: float) -> float:
+    budget = max(0.0, deadline - start)
+    margin = min(_DEADLINE_MARGIN_MAX_S, max(_DEADLINE_MARGIN_MIN_S, _DEADLINE_MARGIN_FRACTION * budget))
+    return deadline - min(margin, 0.5 * budget)
+
+
 @dataclass(frozen=True)
 class _SearchBudget:
     iterations: int
@@ -124,6 +187,38 @@ def _checkpoint_signature(path: Path) -> tuple[int, int] | None:
         return None
 
 
+@dataclass
+class _Decision:
+    """Per-call search progress and outputs (never shared between calls)."""
+
+    fallback: Action
+    root: _Node | None = None
+    iterations: int = 0
+    stopped_by_deadline: bool = False
+    proven_win: bool = False
+    determinize_fallback: bool = False
+    phase: str | None = None
+    # True once the decision works on the determinized world's legal actions.
+    world_actions: bool = False
+    policy: dict[str, float] | None = None
+    root_evaluations: dict[Any, dict[str, Any]] | None = None
+    search_root: _Node | None = None
+
+    def record_policy(self, distribution: dict[str, float] | None) -> None:
+        self.policy = distribution or None
+
+    def best_so_far(self) -> Action:
+        """The action to play when the deadline cuts the search short."""
+        root = self.root
+        if root is not None and root.children:
+            self.search_root = root
+            action = _final_root_choice(root.children).action
+        else:
+            action = self.fallback
+        self.record_policy({action_policy_label(action): 1.0})
+        return action
+
+
 class MCTSBot(Bot):
     name = "mcts"
 
@@ -140,8 +235,15 @@ class MCTSBot(Bot):
         temperature_turns: int | None = None,
         root_dirichlet_alpha: float = 0.3,
         root_dirichlet_epsilon: float = 0.0,
+        time_budget_s: float | None = None,
     ) -> None:
         self.iterations = iterations
+        # Per-move time budget. None (default) keeps fixed-iteration mode for regression
+        # runs; a caller's ``deadline`` always takes precedence.
+        self.time_budget_s = None if time_budget_s is None else max(0.0, float(time_budget_s))
+        self._last_decision_info: dict[str, Any] | None = None
+        self.deadline_stats: dict[str, dict[str, float]] = {}
+        self._stats_lock = threading.Lock()
         self.rollout_depth = rollout_depth
         self.exploration = exploration
         self.branch_limit = branch_limit
@@ -151,6 +253,13 @@ class MCTSBot(Bot):
         self.root_dirichlet_epsilon = max(0.0, min(1.0, root_dirichlet_epsilon))
         self.last_policy_target: str | None = None
         self.last_policy_distribution: dict[str, float] | None = None
+        self.last_root_evaluations: dict[str, dict[str, Any]] | None = None
+        # Times the search could not determinize the seat's observation and played its
+        # legal fallback instead (should stay 0; see _determinized_world).
+        self.determinize_fallbacks = 0
+        self.last_determinize_fallback = False
+        # Root of the most recent search tree (None when no search ran); for tests/analysis.
+        self.last_search_root: _Node | None = None
         self.weights = weights or load_trained_weights()
         self.value_network = value_network
         self._reload_value_network = value_network is None and use_value_network
@@ -160,32 +269,183 @@ class MCTSBot(Bot):
         self._logged_checkpoint_error: str | None = None
         self._refresh_value_network()
 
-    def choose_action(self, observation: dict, legal_actions: list[Action], rng: random.Random) -> Action:
-        self.last_policy_target = None
-        self.last_policy_distribution = None
-        self._refresh_value_network()
+    def choose_action(
+        self,
+        observation: dict,
+        legal_actions: list[Action],
+        rng: random.Random,
+        *,
+        deadline: float | None = None,
+    ) -> Action:
+        """Choose an action; ``deadline`` is an absolute ``time.perf_counter()`` time in seconds.
+
+        With a deadline (or ``time_budget_s``) the search runs until a soft deadline just
+        before it and returns the best action found so far; a legal fallback is fixed
+        before any search work. Without either, the fixed iteration budget applies.
+
+        All per-decision progress lives in a local ``_Decision``; the ``last_*`` outputs
+        and ``last_decision_info()`` are published together when the call returns, so
+        concurrent calls on one bot can't hand each other their actions.
+        """
+        if "_state" in observation or "state" in observation:
+            raise ValueError(
+                "MCTSBot decides from the seat observation only (create_observation); drop the "
+                "'_state'/'state' keys. Only the frozen legacy bot takes a private state snapshot."
+            )
+        timed = deadline is not None or self.time_budget_s is not None
+        if not timed:
+            # Fixed-iteration mode may hot-reload the serving model before deciding. Timed
+            # calls keep the model pinned, so a reload can never eat into a deadline.
+            self._refresh_value_network()
+        start = time.perf_counter()
+        decision = _Decision(fallback=legal_actions[0])  # a legal answer from the start
+        if deadline is None and self.time_budget_s is not None:
+            deadline = start + self.time_budget_s
+        deadline_mode = deadline is not None
+        if deadline_mode and start >= deadline:
+            decision.record_policy({action_policy_label(legal_actions[0]): 1.0})
+            decision.stopped_by_deadline = True
+            action = legal_actions[0]
+        else:
+            token = _SEARCH_DEADLINE.set(_soft_deadline(start, deadline) if deadline_mode else None)
+            seat_token = _SEARCH_SEAT.set(observation.get("player_id"))
+            try:
+                action = self._decide(decision, observation, legal_actions, rng, deadline_mode)
+            except _DeadlineReached:
+                decision.stopped_by_deadline = True
+                action = decision.best_so_far()
+            finally:
+                _SEARCH_SEAT.reset(seat_token)
+                _SEARCH_DEADLINE.reset(token)
+        if decision.world_actions:
+            # Search acted on the determinized world's equal copies; hand back the caller's
+            # own object. Only searched (non-discard) decisions get here, and their legal
+            # lists are small; shortcuts and fallbacks already return the caller's object.
+            key = action_key(action)
+            action = next((item for item in legal_actions if action_key(item) == key), action)
+        # Publish last, so the reported time is the real time to return.
+        self._publish(decision, observation, legal_actions, start, deadline)
+        return action
+
+    def last_decision_info(self) -> dict[str, Any] | None:
+        """JSON-serializable timing/search info for the most recent decision (T1.1 protocol).
+
+        One snapshot published when the decision returns. Keys: phase, mode ("fixed" or
+        "deadline"), legal_actions, elapsed_s, budget_s, overshoot_s (None in fixed mode),
+        iterations, stopped_by_deadline, proven_win (the action wins on the spot, so a
+        runner may accept it even past the deadline), determinize_fallback (the search
+        could not determinize the seat's observation; should never be true),
+        policy_target and policy_distribution. Times are ``time.perf_counter()`` seconds.
+        """
+        snapshot = self._last_decision_info
+        if snapshot is None:
+            return None
+        info = dict(snapshot)
+        if info.get("policy_distribution") is not None:
+            info["policy_distribution"] = dict(info["policy_distribution"])
+        return info
+
+    def reset_deadline_stats(self) -> None:
+        with self._stats_lock:
+            self.deadline_stats = {}
+
+    def _publish(
+        self,
+        decision: _Decision,
+        observation: dict,
+        legal_actions: list[Action],
+        start: float,
+        deadline: float | None,
+    ) -> None:
+        end = time.perf_counter()
+        phase = decision.phase or observation.get("phase")
+        if phase is None:
+            seat_observation = _seat_observation(observation)
+            phase = seat_observation["phase"] if seat_observation is not None else "UNKNOWN"
+        phase = str(phase)
+        overshoot = None if deadline is None else max(0.0, end - deadline)
+        info: dict[str, Any] = {
+            "phase": phase,
+            "mode": "fixed" if deadline is None else "deadline",
+            "legal_actions": len(legal_actions),
+            "elapsed_s": end - start,
+            "budget_s": None if deadline is None else deadline - start,
+            "overshoot_s": overshoot,
+            "iterations": decision.iterations,
+            "stopped_by_deadline": decision.stopped_by_deadline,
+            "proven_win": decision.proven_win,
+            "determinize_fallback": decision.determinize_fallback,
+            "policy_target": max(decision.policy.items(), key=lambda item: item[1])[0] if decision.policy else None,
+            "policy_distribution": dict(decision.policy) if decision.policy else None,
+        }
+        self._record_policy(decision.policy)
+        self.last_root_evaluations = decision.root_evaluations
+        self.last_search_root = decision.search_root
+        self._last_decision_info = info  # single assignment: timing and policy together
+        self.last_determinize_fallback = decision.determinize_fallback
+        if decision.determinize_fallback:
+            with self._stats_lock:
+                self.determinize_fallbacks += 1
+        if deadline is None:
+            return
+        with self._stats_lock:
+            stats = self.deadline_stats.setdefault(
+                phase,
+                {"decisions": 0, "overshoots": 0, "max_overshoot_s": 0.0, "total_overshoot_s": 0.0, "max_elapsed_s": 0.0},
+            )
+            stats["decisions"] += 1
+            stats["max_elapsed_s"] = max(stats["max_elapsed_s"], end - start)
+            if overshoot and overshoot > 0.0:
+                stats["overshoots"] += 1
+                stats["total_overshoot_s"] += overshoot
+                stats["max_overshoot_s"] = max(stats["max_overshoot_s"], overshoot)
+
+    def _decide(
+        self,
+        decision: _Decision,
+        observation: dict,
+        legal_actions: list[Action],
+        rng: random.Random,
+        deadline_mode: bool,
+    ) -> Action:
+        # Decide from this seat's observation only (T2.5): the true GameState is never read.
+        seat_observation = _seat_observation(observation)
+        if seat_observation is not None:
+            decision.phase = str(seat_observation["phase"])
         if len(legal_actions) == 1:
-            self._record_policy({action_policy_label(legal_actions[0]): 1.0})
+            decision.record_policy({action_policy_label(legal_actions[0]): 1.0})
             return legal_actions[0]
+        if seat_observation is None:
+            raise ValueError("MCTSBot needs the seat observation from create_observation to choose")
 
-        state = observation.get("_state")
-        if state is None and "state" in observation:
-            state = GameState.from_dict(observation["state"])
-        if state is None:
-            action = rng.choice(legal_actions)
-            self._record_policy({action_policy_label(action): 1.0})
-            return action
-
-        player_id = observation["player_id"]
-        state = state.clone()
-        state.action_log = []
-        if state.phase == Phase.DISCARD:
+        player_id = int(seat_observation["player_id"])
+        phase = Phase[seat_observation["phase"]]
+        if phase == Phase.DISCARD:
             action = _least_valuable_discard(legal_actions)
-            self._record_policy({action_policy_label(action): 1.0})
+            decision.record_policy({action_policy_label(action): 1.0})
             return action
-        if state.phase in {Phase.ROLL, Phase.STEAL}:
-            self._record_policy({action_policy_label(legal_actions[0]): 1.0})
+        if phase in {Phase.ROLL, Phase.STEAL}:
+            decision.record_policy({action_policy_label(legal_actions[0]): 1.0})
             return legal_actions[0]
+        # Search draws all chance (previews, rollouts, tie-breaks) from its own stream,
+        # derived from the caller's RNG state without consuming it, so a preview can't
+        # replay the real dice/steal/draw outcome. The search plays in a world sampled
+        # from the observation: opponent dev slots and the deck are drawn without
+        # replacement from the seat's unseen pool.
+        rng = _search_rng(rng)
+        world = _determinized_world(seat_observation, legal_actions, rng)
+        if world is None:
+            decision.determinize_fallback = True
+            decision.record_policy({action_policy_label(decision.fallback): 1.0})
+            return decision.fallback
+        state, legal_actions = world
+        decision.world_actions = True
+        # Stop at the first proven win and play it, whatever the clock says afterwards.
+        winning_actions = _immediate_winning_actions(state, legal_actions, rng, first_only=True)
+        if winning_actions:
+            decision.proven_win = True
+            decision.record_policy({action_policy_label(winning_actions[0]): 1.0})
+            return winning_actions[0]
 
         budget = _effective_budget(
             state,
@@ -211,41 +471,42 @@ class MCTSBot(Bot):
             rng,
         )
         if len(root_candidates) == 1:
-            self._record_policy({action_policy_label(root_candidates[0][0]): 1.0})
+            decision.record_policy({action_policy_label(root_candidates[0][0]): 1.0})
             return root_candidates[0][0]
+        # Candidates come best heuristic score first: the fallback if time runs out now.
+        decision.fallback = root_candidates[0][0]
 
-        root = _Node(state=state.clone(), player_id=player_id, untried_actions=list(root_candidates))
-        for _ in range(max(0, budget.iterations)):
+        if state.phase == Phase.MAIN:
+            root = self._evaluated_root(decision, state, player_id, root_candidates, rng)
+        else:
+            # Setup and robber roots keep the original lazy, list-order expansion.
+            root = _Node(state=state.clone(), player_id=player_id, untried_actions=list(root_candidates), chooser=player_id)
+            decision.root = root
+        iterations = _DEADLINE_MODE_MAX_ITERATIONS if deadline_mode else max(0, budget.iterations)
+        for _ in range(iterations):
+            _check_deadline()
             node = root
-            search_state = state.clone()
+            search_state = state.clone_for_search()
+            fresh = False
 
             while not node.untried_actions and node.children:
                 node = node.select_child(self.exploration, rng)
-                search_state = node.state.clone()
+                search_state = node.state.clone_for_search()
+                if node.pending_expansion:
+                    # First visit of an eagerly created root child: list its candidates
+                    # now and roll out from it, like a newly expanded child.
+                    node.pending_expansion = False
+                    if search_state.phase != Phase.GAME_OVER:
+                        node.untried_actions, node.chooser = self._expansion_candidates(search_state, player_id, rng)
+                    fresh = True
+                    break
 
-            if node.untried_actions and search_state.phase != Phase.GAME_OVER:
+            if not fresh and node.untried_actions and search_state.phase != Phase.GAME_OVER:
                 index = max(range(len(node.untried_actions)), key=lambda i: node.untried_actions[i][1])
                 action, prior = node.untried_actions.pop(index)
-                search_state = apply_action(search_state, action, rng)
-                child_legal_actions = get_legal_actions(search_state)
-                child_budget = _effective_budget(
-                    search_state,
-                    player_id,
-                    child_legal_actions,
-                    iterations=self.iterations,
-                    rollout_depth=self.rollout_depth,
-                    branch_limit=self.branch_limit,
-                )
-                child_candidates = _candidates_with_priors(
-                    search_state,
-                    player_id,
-                    child_legal_actions,
-                    child_budget.branch_limit,
-                    self.weights,
-                    self.value_network,
-                    rng,
-                )
-                node = node.add_child(action, prior, search_state, child_candidates)
+                search_state = _apply(search_state, action, rng)
+                child_candidates, child_chooser = self._expansion_candidates(search_state, player_id, rng)
+                node = node.add_child(action, prior, search_state, child_candidates, child_chooser)
 
             reward = _rollout(
                 search_state,
@@ -260,18 +521,110 @@ class MCTSBot(Bot):
                 node.visits += 1
                 node.value += reward
                 node = node.parent
+            decision.iterations += 1
 
+        decision.search_root = root
+        decision.root_evaluations = {
+            action_key(child.action): {
+                "action": child.action.to_dict(),
+                "label": action_policy_label(child.action),
+                "initial_value": child.initial_value,
+                "visits": child.visits,
+                "q": child.q(),
+            }
+            for child in root.children
+            if child.action is not None
+        }
         policy_distribution = _root_label_distribution(root.children)
         if policy_distribution is None:
             policy_distribution = _candidate_label_distribution(root_candidates)
-        self._record_policy(policy_distribution)
+        decision.record_policy(policy_distribution)
 
         temperature = self._active_root_temperature(state)
         if temperature > 0.0:
             return _sample_root_action(root.children, root_candidates, temperature, rng)
         if root.children:
-            return max(root.children, key=lambda child: (child.visits, child.value / max(1, child.visits))).action
+            return _final_root_choice(root.children).action
         return max(root_candidates, key=lambda item: item[1])[0]
+
+    def _evaluated_root(
+        self,
+        decision: _Decision,
+        state: GameState,
+        player_id: int,
+        root_candidates: list[tuple[Action, float]],
+        rng: random.Random,
+    ) -> _Node:
+        """Root with every candidate's child created up front and given an initial value.
+
+        Each child's successor is scored once with ``_reward`` (heuristic, blended with the
+        NN value when one is loaded) and that value seeds its Q with a pseudo-count of one.
+        Selection then visits children in order of that evaluation rather than list
+        position, and a candidate the budget never rolls out (e.g. END_TURN with few
+        iterations) still competes on its evaluation.
+        """
+        root = _Node(state=state.clone(), player_id=player_id, chooser=player_id)
+        decision.root = root
+        for action, prior in root_candidates:
+            _check_deadline()
+            child_state = _successor(state, action, rng)
+            if child_state is None:
+                continue
+            outcomes = _dev_card_outcomes(state, action)
+            if outcomes:
+                initial_value = sum(
+                    weight * _reward(outcome, player_id, self.weights, self.value_network) for weight, outcome in outcomes
+                )
+            else:
+                initial_value = _reward(child_state, player_id, self.weights, self.value_network)
+            root.children.append(
+                _Node(
+                    state=child_state,
+                    player_id=player_id,
+                    action=action,
+                    prior=prior,
+                    parent=root,
+                    initial_value=initial_value,
+                    pending_expansion=True,
+                )
+            )
+        return root
+
+    def _expansion_candidates(
+        self, state: GameState, root_player: int, rng: random.Random
+    ) -> tuple[list[tuple[Action, float]], int | None]:
+        """Candidates and priors for a new tree node, ranked for the node's actual chooser."""
+        if state.phase == Phase.DISCARD and state.pending_discards:
+            # Rank discard bundles as they stream (T2.7); the full list is never built.
+            # Same result as ranking get_legal_actions with the node's branch limit.
+            chooser = min(state.pending_discards)
+            actions = _top_by(iter_discard_actions(state), _discard_cost, max(1, int(self.branch_limit)))
+            if not actions:
+                return [], None
+            return _priors_for(state, chooser, actions, self.value_network, len(actions) > 1), chooser
+        legal_actions = get_legal_actions(state)
+        if not legal_actions:
+            return [], None
+        chooser = _chooser(state, legal_actions)
+        budget = _effective_budget(
+            state,
+            chooser,
+            legal_actions,
+            iterations=self.iterations,
+            rollout_depth=self.rollout_depth,
+            branch_limit=self.branch_limit,
+            own_vp_hidden=chooser != root_player,
+        )
+        candidates = _candidates_with_priors(
+            state,
+            chooser,
+            legal_actions,
+            budget.branch_limit,
+            self.weights,
+            self.value_network,
+            rng,
+        )
+        return candidates, chooser
 
     def _refresh_value_network(self) -> None:
         if not self._reload_value_network:
@@ -333,8 +686,27 @@ class _Node:
     children: list[_Node] = field(default_factory=list)
     visits: int = 0
     value: float = 0.0
+    # Root children only: a static evaluation counted as one prior visit, and a flag for
+    # children created before their own candidates were listed.
+    initial_value: float | None = None
+    pending_expansion: bool = False
+    # Who picks among this node's children (the owner of its legal actions). Values stay
+    # relative to the root player (``player_id``); selection flips them for the opponent.
+    chooser: int | None = None
 
-    def add_child(self, action: Action, prior: float, state: GameState, candidates: list[tuple[Action, float]]) -> _Node:
+    def q(self) -> float:
+        if self.initial_value is not None:
+            return (self.initial_value + self.value) / (1 + self.visits)
+        return self.value / self.visits if self.visits else 0.5
+
+    def add_child(
+        self,
+        action: Action,
+        prior: float,
+        state: GameState,
+        candidates: list[tuple[Action, float]],
+        chooser: int | None = None,
+    ) -> _Node:
         child = _Node(
             state=state.clone(),
             player_id=self.player_id,
@@ -342,18 +714,21 @@ class _Node:
             prior=prior,
             parent=self,
             untried_actions=list(candidates),
+            chooser=chooser,
         )
         self.children.append(child)
         return child
 
     def select_child(self, exploration: float, rng: random.Random) -> _Node:
         # PUCT-style selection: the policy prior steers exploration instead of
-        # only ordering candidate moves.
+        # only ordering candidate moves. Q is root-relative, so a node whose chooser is
+        # the opponent selects on 1 - Q (the opponent maximizes its own value).
         sqrt_parent = math.sqrt(max(1, self.visits))
+        opponent_chooses = self.chooser is not None and self.chooser != self.player_id
         best_score = -float("inf")
         best_children: list[_Node] = []
         for child in self.children:
-            exploit = child.value / child.visits if child.visits else 0.5
+            exploit = 1.0 - child.q() if opponent_chooses else child.q()
             explore = exploration * child.prior * sqrt_parent / (1 + child.visits)
             score = exploit + explore
             if score > best_score:
@@ -362,6 +737,177 @@ class _Node:
             elif score == best_score:
                 best_children.append(child)
         return rng.choice(best_children)
+
+
+def _final_root_choice(children: list[_Node]) -> _Node:
+    """The root child to play.
+
+    Eagerly evaluated (MAIN) roots compare children by Q, counting the static preview as
+    one pseudo-visit exactly as selection does; visits only break ties. With a handful of
+    iterations a single rollout must not outrank a better-evaluated sibling just by being
+    visited. Other roots keep the original most-visited rule.
+    """
+    if any(child.initial_value is not None for child in children):
+        return max(children, key=lambda child: (child.q(), child.visits))
+    return max(children, key=lambda child: (child.visits, child.q()))
+
+
+def _search_rng(rng: random.Random) -> random.Random:
+    """An independent search stream derived from ``rng``'s state, leaving ``rng`` untouched.
+
+    The seed is a SHA-256 digest of the state's repr: ``hash()`` of the state is not
+    stable across processes (it contains ``None``, whose hash varies per process on some
+    CPython versions), and decisions must reproduce across processes.
+    """
+    digest = hashlib.sha256(b"catan-search-rng:" + repr(rng.getstate()).encode("ascii")).digest()
+    return random.Random(int.from_bytes(digest[:16], "big"))
+
+
+# Set to "1" to make a failed determinization raise instead of falling back (tests).
+STRICT_DETERMINIZE_ENV = "CATAN_SEARCH_STRICT_DETERMINIZE"
+
+
+def _seat_observation(observation: dict) -> dict | None:
+    """The seat's v3 observation (``create_observation``), or None if the caller gave none.
+
+    ``choose_action`` has already rejected any ``_state``/``state`` key: the true game
+    state never enters the bot.
+    """
+    if "observation_version" in observation:
+        return dict(observation)
+    return None
+
+
+def _determinized_world(
+    seat_observation: dict, legal_actions: list[Action], rng: random.Random
+) -> tuple[GameState, list[Action]] | None:
+    """A world sampled from the observation, with its own legal actions.
+
+    ``determinize`` assigns the opponent's hidden dev slots and the deck from the unseen
+    pool without replacement. Legal actions are regenerated on that world (the search's
+    fast-path transitions require actions generated for the position) and must match the
+    caller's set. On an inconsistent observation this warns and returns None (the caller
+    plays its legal fallback; the true state is never consulted), or raises when
+    ``CATAN_SEARCH_STRICT_DETERMINIZE=1`` (set for the search tests).
+    """
+    try:
+        world = determinize(seat_observation, rng)
+        world_legal = get_legal_actions(world)
+        if {action_key(action) for action in world_legal} != {action_key(action) for action in legal_actions}:
+            raise ValueError("legal actions in the determinized world differ from the caller's")
+        return world, world_legal
+    except ValueError as exc:
+        if os.environ.get(STRICT_DETERMINIZE_ENV) == "1":
+            raise
+        warnings.warn(
+            f"search could not determinize the observation ({exc}); playing the legal fallback",
+            RuntimeWarning,
+            stacklevel=2,
+        )
+        return None
+
+
+def _buyer_unseen_pool(state: GameState, buyer: int) -> dict[Any, int]:
+    """Dev cards the buyer can't see: the deck plus every other player's hidden cards.
+
+    In a determinized world the deck alone reflects the searching seat's real hand (its
+    cards are not in it). A simulated opponent doesn't know that hand, so its draw belief
+    must include those cards; for the searching seat this is exactly its observation's
+    unseen pool, independent of how the world was sampled.
+    """
+    pool: dict[Any, int] = {}
+    for card in state.dev_card_deck:
+        pool[card] = pool.get(card, 0) + 1
+    for player_id, player in enumerate(state.players):
+        if player_id == buyer:
+            continue
+        for cards in (player.dev_cards, player.new_dev_cards):
+            for card, count in cards.items():
+                if count:
+                    pool[card] = pool.get(card, 0) + count
+    return pool
+
+
+def _with_card_on_top(state: GameState, buyer: int, card: Any) -> GameState:
+    """A copy whose deck top is ``card``; if the deck has none, swap one in from another
+    player's hidden hand (that player takes the deck's top card in its place)."""
+    world = state.clone()
+    deck = world.dev_card_deck
+    if card in deck:
+        deck.remove(card)
+        deck.insert(0, card)
+        return world
+    for player_id, player in enumerate(world.players):
+        if player_id == buyer:
+            continue
+        for cards in (player.dev_cards, player.new_dev_cards):
+            if cards.get(card, 0):
+                # The holder takes a deck card in its place: a non-VP one when possible, so
+                # its hidden VP stays within what public information allows.
+                index = next((i for i, item in enumerate(deck) if item != DevCard.VICTORY_POINT), 0)
+                replacement = deck.pop(index)
+                cards[card] -= 1
+                cards[replacement] = cards.get(replacement, 0) + 1
+                deck.insert(0, card)
+                return world
+    raise ValueError(f"{card} is not unseen by player {buyer}")
+
+
+def _hidden_vp_bounds(state: GameState, holder: int, slots: int) -> tuple[int, int]:
+    """Bounds on how many VP cards ``holder``'s hidden slots can hold, as public facts
+    imply (the same rule ``catan_engine.observation.determinize`` applies): while the game
+    is running the holder is below the target; a public winner reached it."""
+    required = state.config.target_vp - visible_vp(state, holder)
+    low = required if state.winner == holder else 0
+    high = slots if state.phase == Phase.GAME_OVER else required - 1
+    return low, high
+
+
+def _buyer_draw_law(state: GameState, buyer: int) -> list[tuple[float, Any]]:
+    """Probability of each card being the buyer's next draw, from the buyer's information.
+
+    The buyer can't see the deck or the other player's hidden slots, so every card in that
+    unseen pool is a candidate, weighted the way the determinizer weights worlds: the
+    number of VP cards k in the other player's slots ranges over the publicly possible
+    values with weight C(V, k) * C(O, slots - k) (``observation._sample_bounded_vp``).
+    Without a binding bound this is exactly the pool proportions.
+    """
+    pool = _buyer_unseen_pool(state, buyer)
+    total = sum(pool.values())
+    proportional = [(pool[card] / total, card) for card in sorted(pool, key=lambda item: item.value)]
+    others = [player_id for player_id in range(len(state.players)) if player_id != buyer]
+    holder = others[0]
+    holder_player = state.players[holder]
+    slots = sum(holder_player.dev_cards.values()) + sum(holder_player.new_dev_cards.values())
+    vp, deck_size = pool.get(DevCard.VICTORY_POINT, 0), len(state.dev_card_deck)
+    other = total - vp
+    free_low, free_high = max(0, slots - other), min(vp, slots)
+    low, high = _hidden_vp_bounds(state, holder, slots)
+    k_low, k_high = max(low, free_low), min(high, free_high)
+    if len(others) != 1 or slots == 0 or deck_size == 0 or (k_low, k_high) == (free_low, free_high) or k_low > k_high:
+        return proportional
+    weights = {k: math.comb(vp, k) * math.comb(other, slots - k) for k in range(k_low, k_high + 1)}
+    weight_total = sum(weights.values())
+    p_vp = sum(w * (vp - k) / deck_size for k, w in weights.items()) / weight_total
+    law = [(p_vp, DevCard.VICTORY_POINT)] if p_vp > 0 else []
+    if other:
+        law += [((1.0 - p_vp) * pool[card] / other, card) for card in sorted(pool, key=lambda item: item.value) if card != DevCard.VICTORY_POINT]
+    return [(p, card) for p, card in law if p > 0]
+
+
+def _dev_card_outcomes(state: GameState, action: Action) -> list[tuple[float, GameState]] | None:
+    """For BUY_DEV_CARD: (probability, successor) per card the buyer might draw."""
+    if action.action_type != ActionType.BUY_DEV_CARD or not state.dev_card_deck:
+        return None
+    buyer = action.player_id
+    outcomes: list[tuple[float, GameState]] = []
+    for probability, card in _buyer_draw_law(state, buyer):
+        _check_deadline()
+        try:
+            outcomes.append((probability, _apply(_with_card_on_top(state, buyer, card), action, random.Random(0))))
+        except Exception:
+            return None
+    return outcomes
 
 
 def _with_dirichlet_noise(
@@ -471,12 +1017,57 @@ def _weighted_action_choice(weighted_actions: list[tuple[Action, float]], rng: r
     return weighted_actions[-1][0]
 
 
-def _policy_probs(state: GameState, value_network: ValueNetwork | None) -> dict[str, float] | None:
+def _policy_probs(
+    state: GameState,
+    value_network: ValueNetwork | None,
+    chooser: int | None = None,
+) -> dict[str, float] | None:
     """Run the NN policy head once for a state; callers reuse it for every action."""
     if value_network is None:
         return None
-    features = extract_state_features(state, state.current_player)
+    viewer = state.current_player if chooser is None else chooser
+    features = extract_state_features(_viewer_state(state, viewer), viewer)
     return value_network.predict_policy(features)
+
+
+# The seat the current decision searches for (set by choose_action). The NN is only ever
+# shown a position as its viewer may see it: when the viewer is the simulated opponent,
+# the searching seat's hidden VP cards are masked (see _viewer_state).
+_SEARCH_SEAT: ContextVar[int | None] = ContextVar("catan_search_seat", default=None)
+
+
+def _viewer_state(state: GameState, viewer: int) -> GameState:
+    """``state`` as ``viewer`` may see it, for NN features and heuristic evaluation.
+
+    The feature encoder and ``_evaluate_state`` both use the other player's total VP. A simulated opponent must not
+    see the searching seat's hidden VP cards, so in a copy they are relabelled as Knights:
+    total dev-card counts (public) stay the same and the searcher's total VP becomes its
+    visible VP. The searching seat sees the position unchanged.
+    """
+    seat = _SEARCH_SEAT.get()
+    if seat is None or viewer == seat:
+        return state
+    player = state.players[seat]
+    if not (player.dev_cards[DevCard.VICTORY_POINT] or player.new_dev_cards[DevCard.VICTORY_POINT]):
+        return state
+    masked = state.clone_for_search()
+    for cards in (masked.players[seat].dev_cards, masked.players[seat].new_dev_cards):
+        cards[DevCard.KNIGHT] += cards[DevCard.VICTORY_POINT]
+        cards[DevCard.VICTORY_POINT] = 0
+    return masked
+
+
+def _chooser(state: GameState, legal_actions: list[Action], default: int | None = None) -> int:
+    """The player who makes this decision: the owner of the legal actions.
+
+    It differs from ``GameState.turn_owner()`` for out-of-turn discards, and it follows the
+    snake order in setup (the same seat can choose twice in a row), robber moves and steals.
+    """
+    if legal_actions:
+        return int(legal_actions[0].player_id)
+    if default is not None:
+        return int(default)
+    return int(state.current_player)
 
 
 def _action_prior(action: Action, policy_probs: dict[str, float] | None) -> float:
@@ -496,6 +1087,7 @@ def _effective_budget(
     iterations: int,
     rollout_depth: int,
     branch_limit: int,
+    own_vp_hidden: bool = False,
 ) -> _SearchBudget:
     base_iterations = max(1, int(iterations))
     base_depth = max(1, int(rollout_depth))
@@ -528,7 +1120,7 @@ def _effective_budget(
                 _raised_budget(base_branch, multiplier=1.75, floor=10, cap=12),
             ),
         )
-    if state.phase == Phase.MAIN and _is_near_win_or_block_turn(state, player_id, legal_actions):
+    if state.phase == Phase.MAIN and _is_near_win_or_block_turn(state, player_id, legal_actions, own_vp_hidden):
         return _SearchBudget(
             iterations=_raised_budget(base_iterations, multiplier=3.0, floor=10, cap=18),
             rollout_depth=_raised_budget(base_depth, multiplier=1.25, floor=8, cap=10),
@@ -552,15 +1144,27 @@ def _raised_budget(base: int, *, multiplier: float, floor: int, cap: int) -> int
     return base
 
 
-def _is_near_win_or_block_turn(state: GameState, player_id: int, legal_actions: list[Action]) -> bool:
+def _is_near_win_or_block_turn(
+    state: GameState,
+    player_id: int,
+    legal_actions: list[Action],
+    own_vp_hidden: bool = False,
+) -> bool:
+    """Widen the search near the end of the game.
+
+    ``player_id`` is the chooser. When the chooser is the searching seat's opponent
+    (``own_vp_hidden``), only its visible VP may be used: its hidden VP cards are not
+    known to the searcher. The searching seat may use its own true VP.
+    """
     opponent_id = state.opponent_id(player_id)
     pressure_line = max(0, state.config.target_vp - 3)
-    if total_vp(state, player_id) >= pressure_line:
+    own_vp = visible_vp(state, player_id) if own_vp_hidden else total_vp(state, player_id)
+    if own_vp >= pressure_line:
         return True
     if visible_vp(state, opponent_id) >= pressure_line:
         return True
     vp_action_types = {ActionType.BUILD_CITY, ActionType.BUILD_SETTLEMENT}
-    return total_vp(state, player_id) >= state.config.target_vp - 4 and any(
+    return own_vp >= state.config.target_vp - 4 and any(
         action.action_type in vp_action_types for action in legal_actions
     )
 
@@ -574,14 +1178,31 @@ def _candidates_with_priors(
     value_network: ValueNetwork | None,
     rng: random.Random,
 ) -> list[tuple[Action, float]]:
-    policy_probs = _policy_probs(state, value_network) if len(legal_actions) > 1 else None
-    actions = _candidate_actions(state, player_id, legal_actions, branch_limit, weights, value_network, rng, policy_probs)
+    # Rank and weigh actions for whoever actually chooses here, not the searching player.
+    chooser = _chooser(state, legal_actions, default=player_id)
+    policy_probs = _policy_probs(state, value_network, chooser) if len(legal_actions) > 1 else None
+    actions = _candidate_actions(state, chooser, legal_actions, branch_limit, weights, value_network, rng, policy_probs)
+    return _priors_for(state, chooser, actions, value_network, len(legal_actions) > 1, policy_probs=policy_probs)
+
+
+def _priors_for(
+    state: GameState,
+    chooser: int,
+    actions: list[Action],
+    value_network: ValueNetwork | None,
+    use_policy: bool = True,
+    *,
+    policy_probs: dict[str, float] | None = None,
+) -> list[tuple[Action, float]]:
+    """Priors for already-chosen candidates: NN policy when available, else heuristic."""
+    if policy_probs is None and use_policy and value_network is not None:
+        policy_probs = _policy_probs(state, value_network, chooser)
     if policy_probs is None:
-        return _heuristic_priors(state, player_id, actions)
+        return _heuristic_priors(state, chooser, actions)
     raw = [_action_prior(action, policy_probs) for action in actions]
     total = sum(raw)
     if total <= 0.0:
-        return _heuristic_priors(state, player_id, actions)
+        return _heuristic_priors(state, chooser, actions)
     return [(action, prior / total) for action, prior in zip(actions, raw, strict=True)]
 
 
@@ -605,6 +1226,8 @@ def _phase_action_score(state: GameState, player_id: int, action: Action) -> flo
         return _setup_road_score(state, player_id, int(action.payload["edge_id"]))
     if state.phase == Phase.MOVE_ROBBER and action.action_type == ActionType.MOVE_ROBBER:
         return _robber_score(state, player_id, int(action.payload["hex_id"]))
+    if state.phase == Phase.DISCARD and action.action_type == ActionType.DISCARD:
+        return -float(_discard_cost(action))
     return 0.0
 
 
@@ -619,24 +1242,35 @@ def _rollout(
 ) -> float:
     current = state
     for _ in range(depth):
+        _check_deadline()
         if current.phase == Phase.GAME_OVER:
             break
+        if current.phase == Phase.DISCARD:
+            # Stream the bundles (T2.7) instead of materializing every discard.
+            action = _least_valuable_discard(iter_discard_actions(current))
+            if action is None:
+                break
+            current = _apply(current, action, rng)
+            continue
         legal_actions = get_legal_actions(current)
         if not legal_actions:
             break
-        if current.phase == Phase.DISCARD:
-            action = _least_valuable_discard(legal_actions)
-        elif current.phase in {Phase.ROLL, Phase.STEAL}:
+        if current.phase in {Phase.ROLL, Phase.STEAL}:
             action = legal_actions[0]
         elif len(legal_actions) == 1:
             action = legal_actions[0]
         else:
-            mover = current.current_player
-            policy_probs = _policy_probs(current, value_network)
-            candidates = _candidate_actions(current, mover, legal_actions, branch_limit, weights, value_network, rng, policy_probs)
-            action_scores = _action_values(current, mover, candidates, weights, value_network, rng, policy_probs)
-            action = max(zip(candidates, action_scores, strict=True), key=lambda item: item[1])[0]
-        current = apply_action(current, action, rng)
+            mover = _chooser(current, legal_actions)
+            policy_probs = _policy_probs(current, value_network, mover)
+            if current.phase == Phase.MAIN:
+                # Candidates come back scored with the same _action_values, so reuse them.
+                scored = _scored_main_candidates(current, mover, legal_actions, branch_limit, weights, value_network, rng, policy_probs)
+                action = max(scored, key=lambda item: item.score).action
+            else:
+                candidates = _candidate_actions(current, mover, legal_actions, branch_limit, weights, value_network, rng, policy_probs)
+                action_scores = _action_values(current, mover, candidates, weights, value_network, rng, policy_probs)
+                action = max(zip(candidates, action_scores, strict=True), key=lambda item: item[1])[0]
+        current = _apply(current, action, rng)
     return _reward(current, player_id, weights, value_network)
 
 
@@ -658,6 +1292,31 @@ def _reward(
     return 0.7 * value_network.predict_state(state, player_id) + 0.3 * heuristic_reward
 
 
+_DEADLINE_CHECK_STRIDE = 256
+_CHEAP_CHECK_STRIDE = 16
+
+
+def _top_by(actions: Iterable[Action], key, limit: int, *, reverse: bool = False) -> list[Action]:
+    """``sorted(actions, key=key, reverse=reverse)[:limit]`` as a streaming bounded heap.
+
+    ``actions`` may be any iterable (e.g. ``iter_discard_actions``), so a huge discard set
+    is never materialized; the deadline is checked as it streams. Ties keep input order,
+    exactly like the stable sort.
+    """
+
+    def keyed():
+        for index, action in enumerate(actions):
+            if index % _DEADLINE_CHECK_STRIDE == 0:
+                _check_deadline()
+            yield key(action), index, action
+
+    if reverse:
+        best = heapq.nlargest(limit, keyed(), key=lambda item: (item[0], -item[1]))
+    else:
+        best = heapq.nsmallest(limit, keyed(), key=lambda item: (item[0], item[1]))
+    return [action for _key, _index, action in best]
+
+
 def _candidate_actions(
     state: GameState,
     player_id: int,
@@ -669,50 +1328,378 @@ def _candidate_actions(
     policy_probs: dict[str, float] | None = None,
 ) -> list[Action]:
     if state.phase == Phase.SETUP_SETTLEMENT:
-        return sorted(
+        return _top_by(
             legal_actions,
-            key=lambda action: _setup_settlement_score(state, player_id, int(action.payload["node_id"])),
+            lambda action: _setup_settlement_score(state, player_id, int(action.payload["node_id"])),
+            branch_limit,
             reverse=True,
-        )[:branch_limit]
+        )
     if state.phase == Phase.SETUP_ROAD:
-        return sorted(
+        return _top_by(
             legal_actions,
-            key=lambda action: _setup_road_score(state, player_id, int(action.payload["edge_id"])),
+            lambda action: _setup_road_score(state, player_id, int(action.payload["edge_id"])),
+            branch_limit,
             reverse=True,
-        )[:branch_limit]
+        )
     if state.phase == Phase.MOVE_ROBBER:
-        return sorted(
+        return _top_by(
             legal_actions,
-            key=lambda action: _robber_score(state, player_id, int(action.payload["hex_id"])),
+            lambda action: _robber_score(state, player_id, int(action.payload["hex_id"])),
+            branch_limit,
             reverse=True,
-        )[:branch_limit]
+        )
 
-    if len(legal_actions) <= branch_limit:
-        return legal_actions
+    if state.phase == Phase.DISCARD:
+        # Rank by the same cheap rule the bot uses to discard (no successor previews), so
+        # the kept discards include the one the discarder would actually choose. The sort
+        # is stable, so the first candidate is exactly _least_valuable_discard's pick.
+        return _top_by(legal_actions, _discard_cost, branch_limit)
+    if state.phase != Phase.MAIN:
+        # ROLL / STEAL keep the old cheap path: no successor previews.
+        return legal_actions[:branch_limit]
+    return [
+        item.action
+        for item in _scored_main_candidates(state, player_id, legal_actions, branch_limit, weights, value_network, rng, policy_probs)
+    ]
 
-    priority_types = (
-        ActionType.BUILD_CITY,
+
+@dataclass(frozen=True)
+class _ScoredAction:
+    action: Action
+    score: float
+    successor: GameState | None = None
+
+
+# Action types checked for guaranteed immediate wins: deterministic actions that can add VP
+# (buildings, and roads/knights via the Longest Road / Largest Army awards). Chance-driven
+# or hidden-information actions are never guaranteed wins: ROLL_DICE, STEAL_RESOURCE and
+# BUY_DEV_CARD (the deck order is hidden, so a winning VP draw is not guaranteed). Trades,
+# Year of Plenty, Monopoly and END_TURN can't change VP, so the scan skips them too.
+_VP_CAPABLE_ACTION_TYPES = frozenset(
+    {
         ActionType.BUILD_SETTLEMENT,
-        ActionType.PLAY_KNIGHT,
-        ActionType.PLAY_MONOPOLY,
-        ActionType.PLAY_YEAR_OF_PLENTY,
-        ActionType.PLAY_ROAD_BUILDING,
-        ActionType.BUY_DEV_CARD,
+        ActionType.BUILD_CITY,
         ActionType.BUILD_ROAD,
-        ActionType.MARITIME_TRADE,
-        ActionType.END_TURN,
-    )
-    ordered: list[Action] = []
-    for action_type in priority_types:
-        typed = [action for action in legal_actions if action.action_type == action_type]
-        if not typed:
+        ActionType.PLAY_ROAD_BUILDING,
+        ActionType.PLAY_KNIGHT,
+    }
+)
+# Every variant of these types has the same VP effect (a city is +1; a knight's VP effect
+# is Largest Army, which only depends on the knight count), so one representative decides
+# for the whole type.
+_VP_UNIFORM_ACTION_TYPES = frozenset({ActionType.BUILD_CITY, ActionType.PLAY_KNIGHT})
+# Largest VP gain per action type: a settlement is +1 and can also swing Longest Road (+2)
+# by cutting the opponent's road; roads / Road Building / knights only gain an award (+2).
+_MAX_VP_GAIN_BY_TYPE = {
+    ActionType.BUILD_SETTLEMENT: 3,
+    ActionType.BUILD_CITY: 1,
+    ActionType.BUILD_ROAD: 2,
+    ActionType.PLAY_ROAD_BUILDING: 2,
+    ActionType.PLAY_KNIGHT: 2,
+}
+_ROAD_AWARD_TYPES = frozenset({ActionType.BUILD_ROAD, ActionType.PLAY_ROAD_BUILDING})
+_MAIN_PRIORITY_TYPES = (
+    ActionType.BUILD_CITY,
+    ActionType.BUILD_SETTLEMENT,
+    ActionType.PLAY_KNIGHT,
+    ActionType.PLAY_MONOPOLY,
+    ActionType.PLAY_YEAR_OF_PLENTY,
+    ActionType.PLAY_ROAD_BUILDING,
+    ActionType.BUY_DEV_CARD,
+    ActionType.BUILD_ROAD,
+    ActionType.MARITIME_TRADE,
+    ActionType.END_TURN,
+)
+# Score given to a guaranteed win so it always sorts first.
+_WIN_SCORE = 1e9
+# Full successor previews per action type when it has more actions than this.
+_MIN_PREVIEWS_PER_TYPE = 2
+
+
+def _apply(state: GameState, action: Action, rng: random.Random) -> GameState:
+    """Search-internal transition (T2.6 fast path).
+
+    ``action`` must come from ``get_legal_actions`` on this position (or an identical
+    copy of it), which holds for every caller here: candidates, rollouts and previews all
+    act on lists generated for the state they apply to. No history is recorded; public
+    dev-card totals are kept. Chance resolves exactly as with ``apply_action``.
+    """
+    return apply_legal_action(state, action, rng, record_history=False)
+
+
+def _successor(state: GameState, action: Action, rng: random.Random) -> GameState | None:
+    """Apply ``action`` without advancing the caller's RNG stream (like ``_action_value``)."""
+    rng_state = rng.getstate()
+    try:
+        return _apply(state, action, rng)
+    except Exception:
+        return None
+    finally:
+        rng.setstate(rng_state)
+
+
+def _immediate_winning_actions(
+    state: GameState,
+    legal_actions: list[Action],
+    rng: random.Random | None = None,
+    successors: dict[int, GameState] | None = None,
+    first_only: bool = False,
+) -> list[Action]:
+    """Legal actions that win the game on the spot, whatever chance does afterwards.
+
+    Only deterministic, VP-capable actions are checked (``_VP_CAPABLE_ACTION_TYPES``), and
+    only types whose maximum VP gain can reach the target. A knight's optional steal is
+    random but its VP effect is not, so knights count. ``successors`` (if given) collects
+    the applied states by index into ``legal_actions`` so callers can reuse them.
+    """
+    if state.phase != Phase.MAIN or not legal_actions:
+        return []
+    rng = rng or random.Random(0)
+    wins: list[Action] = []
+    uniform_result: dict[ActionType, bool] = {}
+    for index, action in enumerate(legal_actions):
+        action_type = action.action_type
+        if action_type not in _VP_CAPABLE_ACTION_TYPES:
             continue
-        typed_scores = _action_values(state, player_id, typed, weights, value_network, rng, policy_probs)
-        typed = [action for action, _score in sorted(zip(typed, typed_scores, strict=True), key=lambda item: item[1], reverse=True)]
-        ordered.extend(typed)
-        if len(ordered) >= branch_limit:
-            return ordered[:branch_limit]
-    return legal_actions[:branch_limit]
+        mover = action.player_id
+        if not 0 <= mover < len(state.players):
+            continue
+        need = state.config.target_vp - total_vp(state, mover)
+        if need > _MAX_VP_GAIN_BY_TYPE[action_type]:
+            continue
+        if action_type in _ROAD_AWARD_TYPES and state.longest_road_owner == mover:
+            continue
+        _check_deadline()
+        if action_type in _VP_UNIFORM_ACTION_TYPES and action_type in uniform_result:
+            if uniform_result[action_type]:
+                wins.append(action)
+                if first_only:
+                    return wins
+            continue
+        next_state = _successor(state, action, rng)
+        if next_state is None:
+            continue
+        if successors is not None:
+            successors[index] = next_state
+        won = next_state.winner is not None and next_state.winner == mover
+        if action_type in _VP_UNIFORM_ACTION_TYPES:
+            uniform_result[action_type] = won
+        if won:
+            wins.append(action)
+            if first_only:
+                return wins
+    return wins
+
+
+def _per_type_cap(branch_limit: int) -> int:
+    return max(2, branch_limit // 2)
+
+
+def _cheap_action_score(state: GameState, action: Action) -> float:
+    """Ranks actions within one type from the current state only (no successor)."""
+    actor = action.player_id
+    action_type = action.action_type
+    if not 0 <= actor < len(state.players):
+        return 0.0
+    if action_type == ActionType.BUILD_CITY:
+        return _city_tactical_value(state, actor, int(action.payload["node_id"]))
+    if action_type == ActionType.BUILD_SETTLEMENT:
+        return _settlement_tactical_value(state, actor, int(action.payload["node_id"]))
+    if action_type in _ROAD_AWARD_TYPES:
+        return _best_road_frontier_target(state, actor, _action_edge_ids(action)) + 0.5 * len(_action_edge_ids(action))
+    if action_type == ActionType.PLAY_KNIGHT:
+        return _robber_score(state, actor, int(action.payload["robber_hex_id"]), action.payload.get("target_player"))
+    if action_type == ActionType.PLAY_MONOPOLY:
+        resource = _resource_from_payload(action.payload["resource"])
+        take = state.players[state.opponent_id(actor)].resources[resource]
+        return take * (1.1 + _resource_need_value(state, actor, resource))
+    if action_type == ActionType.PLAY_YEAR_OF_PLENTY:
+        gained = [_resource_from_payload(resource) for resource in action.payload.get("resources", [])[:2]]
+        fit = sum(_resource_need_value(state, actor, resource) for resource in gained)
+        return 0.8 * fit + 0.85 * _affordability_gain(state, actor, {resource: gained.count(resource) for resource in gained})
+    if action_type == ActionType.MARITIME_TRADE:
+        give = _resource_from_payload(action.payload["give"])
+        receive = _resource_from_payload(action.payload["receive"])
+        give_count = int(action.payload.get("give_count", maritime_trade_ratio(state, actor, give)))
+        delta = _resource_need_value(state, actor, receive) - 0.35 * give_count * _resource_need_value(state, actor, give)
+        return delta + 0.7 * _affordability_gain(state, actor, {receive: 1, give: -give_count})
+    return 0.0
+
+
+def _affordability_gain(state: GameState, player_id: int, delta: dict[Resource, int]) -> float:
+    """Cheap stand-in for ``_immediate_build_potential``: value of costs a hand change unlocks."""
+    hand = dict(state.players[player_id].resources)
+    after = {resource: hand.get(resource, 0) + delta.get(resource, 0) for resource in hand}
+
+    def affordable(resources: dict[Resource, int], cost: dict[Resource, int]) -> bool:
+        return all(resources.get(resource, 0) >= amount for resource, amount in cost.items())
+
+    gain = 0.0
+    for cost, value in ((CITY_COST, 6.0), (SETTLEMENT_COST, 4.0), (ROAD_COST, 1.5), (DEV_CARD_COST, 1.0)):
+        gain += value * (affordable(after, cost) - affordable(hand, cost))
+    return gain
+
+
+def _score_successors(
+    state: GameState,
+    player_id: int,
+    actions: list[Action],
+    successors: list[GameState | None],
+    weights: EvaluationWeights,
+    value_network: ValueNetwork | None,
+    policy_probs: dict[str, float] | None,
+) -> list[float]:
+    """Same score as ``_action_values`` for already-applied successors."""
+    scores: list[float] = []
+    nn_states: list[GameState] = []
+    nn_indexes: list[int] = []
+    for index, (action, next_state) in enumerate(zip(actions, successors, strict=True)):
+        _check_deadline()
+        if next_state is None:
+            scores.append(-float("inf"))
+            continue
+        score = _evaluate_state(_viewer_state(next_state, player_id), player_id, weights) + _action_tactical_value(
+            state, next_state, player_id, action
+        )
+        if value_network is not None:
+            score += 3.0 * _action_prior(action, policy_probs)
+            nn_states.append(next_state)
+            nn_indexes.append(index)
+        scores.append(score)
+    if value_network is not None and nn_states:
+        viewed = [_viewer_state(state_, player_id) for state_ in nn_states]
+        for index, prediction in zip(nn_indexes, value_network.predict_states(viewed, player_id), strict=True):
+            scores[index] += 8.0 * (prediction - 0.5)
+    return scores
+
+
+def _scored_main_candidates(
+    state: GameState,
+    player_id: int,
+    legal_actions: list[Action],
+    branch_limit: int,
+    weights: EvaluationWeights,
+    value_network: ValueNetwork | None,
+    rng: random.Random,
+    policy_probs: dict[str, float] | None = None,
+) -> list[_ScoredAction]:
+    """MAIN-phase candidates, best score first.
+
+    ``branch_limit`` caps only the *extra* variants; a reserved set is always kept and
+    may exceed it:
+
+    1. If guaranteed immediate wins exist, every proven win plus legal ``END_TURN``.
+    2. Otherwise legal ``END_TURN`` and the best previewed action of every available type.
+       Remaining slots up to ``branch_limit`` fill by score with at most
+       ``_per_type_cap`` per type while other types still have previewed actions, then by
+       score without the cap.
+
+    Actions are ranked within their type by a cheap current-state score, and only the top
+    few per type get a full successor preview (evaluation + tactical score), so large
+    types (Year of Plenty, trades, knights, Road Building pairs) stay cheap. Successors
+    already built by the win scan are reused.
+    """
+    limit = max(1, branch_limit)
+    win_successors: dict[int, GameState] = {}
+    wins = _immediate_winning_actions(state, legal_actions, rng, win_successors)
+    if wins:
+        reserved = [_ScoredAction(action, _WIN_SCORE) for action in wins]
+        end_turns = [action for action in legal_actions if action.action_type == ActionType.END_TURN]
+        for action in end_turns[:1]:
+            successor = _successor(state, action, rng)
+            if successor is not None:
+                score = _score_successors(state, player_id, [action], [successor], weights, value_network, policy_probs)[0]
+                reserved.append(_ScoredAction(action, score, successor))
+        return reserved
+
+    groups: dict[ActionType, list[int]] = {}
+    for index, action in enumerate(legal_actions):
+        groups.setdefault(action.action_type, []).append(index)
+    order = {action_type: rank for rank, action_type in enumerate(_MAIN_PRIORITY_TYPES)}
+    type_order = sorted(groups, key=lambda action_type: order.get(action_type, len(order)))
+    for action_type in type_order:
+        indexes = groups[action_type]
+        _check_deadline()
+        if len(indexes) > 1:
+            cheap = {}
+            for position, index in enumerate(indexes):
+                if position % _CHEAP_CHECK_STRIDE == 0:
+                    _check_deadline()
+                cheap[index] = _cheap_action_score(state, legal_actions[index])
+            indexes.sort(key=lambda index: cheap[index], reverse=True)
+
+    # Preview budget: enough to fill the cap, at least the top _MIN_PREVIEWS_PER_TYPE of
+    # each type, extra slots handed out round-robin in type priority order.
+    target_previews = min(len(legal_actions), limit)
+    per_type = max(_MIN_PREVIEWS_PER_TYPE, math.ceil(limit / max(1, len(groups))))
+    quota = {action_type: min(len(groups[action_type]), per_type) for action_type in type_order}
+    while sum(quota.values()) < target_previews:
+        grew = False
+        for action_type in type_order:
+            if sum(quota.values()) >= target_previews:
+                break
+            if quota[action_type] < len(groups[action_type]):
+                quota[action_type] += 1
+                grew = True
+        if not grew:
+            break
+
+    by_type: dict[ActionType, list[_ScoredAction]] = {}
+    for action_type in type_order:
+        indexes = groups[action_type][: quota[action_type]]
+        actions = [legal_actions[index] for index in indexes]
+        successors: list[GameState | None] = []
+        for index in indexes:
+            _check_deadline()
+            successors.append(win_successors[index] if index in win_successors else _successor(state, legal_actions[index], rng))
+        scores = _score_successors(state, player_id, actions, successors, weights, value_network, policy_probs)
+        for position, action in enumerate(actions):
+            outcomes = _dev_card_outcomes(state, action) if successors[position] is not None else None
+            if outcomes:
+                # Score a dev-card buy by expectation over the unseen cards, never the
+                # (determinized) top card.
+                outcome_scores = _score_successors(
+                    state, player_id, [action] * len(outcomes), [o for _w, o in outcomes], weights, value_network, policy_probs
+                )
+                scores[position] = sum(w * v for (w, _o), v in zip(outcomes, outcome_scores, strict=True))
+        scored = [
+            _ScoredAction(action, score, successor)
+            for action, score, successor in zip(actions, scores, successors, strict=True)
+            if successor is not None
+        ]
+        if scored:
+            by_type[action_type] = sorted(scored, key=lambda item: item.score, reverse=True)
+
+    previewed = sum(len(items) for items in by_type.values())
+    if previewed <= limit:
+        return sorted((item for items in by_type.values() for item in items), key=lambda item: item.score, reverse=True)
+
+    # Reserved: END_TURN and every type's best action, whatever the cap.
+    selected = [items[0] for items in by_type.values()]
+    taken = {action_type: 1 for action_type in by_type}
+
+    if len(selected) < limit:
+        cap = _per_type_cap(limit)
+        rest = sorted(
+            ((action_type, item) for action_type, items in by_type.items() for item in items[taken[action_type]:]),
+            key=lambda pair: pair[1].score,
+            reverse=True,
+        )
+        overflow: list[_ScoredAction] = []
+        for action_type, item in rest:
+            if len(selected) >= limit:
+                break
+            if taken[action_type] >= cap:
+                overflow.append(item)
+                continue
+            selected.append(item)
+            taken[action_type] += 1
+        for item in overflow:
+            if len(selected) >= limit:
+                break
+            selected.append(item)
+
+    return sorted(selected, key=lambda item: item.score, reverse=True)
 
 
 def _action_values(
@@ -732,23 +1719,25 @@ def _action_values(
     next_states: list[GameState] = []
     next_indexes: list[int] = []
     for index, action in enumerate(actions):
+        _check_deadline()
         try:
             rng.setstate(rng_state)
-            next_state = apply_action(state, action, rng)
+            next_state = _apply(state, action, rng)
         except Exception:
             scores.append(-float("inf"))
             continue
         finally:
             rng.setstate(rng_state)
         scores.append(
-            _evaluate_state(next_state, player_id, weights)
+            _evaluate_state(_viewer_state(next_state, player_id), player_id, weights)
             + _action_tactical_value(state, next_state, player_id, action)
             + 3.0 * _action_prior(action, policy_probs)
         )
         next_states.append(next_state)
         next_indexes.append(index)
 
-    for index, prediction in zip(next_indexes, value_network.predict_states(next_states, player_id), strict=True):
+    viewed = [_viewer_state(state_, player_id) for state_ in next_states]
+    for index, prediction in zip(next_indexes, value_network.predict_states(viewed, player_id), strict=True):
         scores[index] += 8.0 * (prediction - 0.5)
     return scores
 
@@ -762,20 +1751,21 @@ def _action_value(
     rng: random.Random,
     policy_probs: dict[str, float] | None = None,
 ) -> float:
+    _check_deadline()
     rng_state = rng.getstate()
     try:
-        next_state = apply_action(state, action, rng)
+        next_state = _apply(state, action, rng)
     except Exception:
         return -float("inf")
     finally:
         rng.setstate(rng_state)
-    score = _evaluate_state(next_state, player_id, weights)
+    score = _evaluate_state(_viewer_state(next_state, player_id), player_id, weights)
     score += _action_tactical_value(state, next_state, player_id, action)
     if value_network is not None:
         # The NN value head scores the resulting state, while the policy head
         # gives a small prior to exact actions self-play has favored before.
         # policy_probs is computed once per state by the caller.
-        score += 8.0 * (value_network.predict_state(next_state, player_id) - 0.5)
+        score += 8.0 * (value_network.predict_state(_viewer_state(next_state, player_id), player_id) - 0.5)
         score += 3.0 * _action_prior(action, policy_probs)
     return score
 
@@ -1259,9 +2249,24 @@ def _expected_steal_value(state: GameState, player_id: int, target_player: int) 
     return 1.0 + expected_resource + min(hand_size, 8) * 0.05
 
 
-def _least_valuable_discard(legal_actions: list[Action]) -> Action:
-    values = {"LUMBER": 0, "BRICK": 1, "WOOL": 2, "GRAIN": 3, "ORE": 4}
-    return min(
-        legal_actions,
-        key=lambda action: sum(values[resource] * count for resource, count in action.payload["resources"].items()),
-    )
+_DISCARD_RESOURCE_COST = {"LUMBER": 0, "BRICK": 1, "WOOL": 2, "GRAIN": 3, "ORE": 4}
+
+
+def _discard_cost(action: Action) -> int:
+    """How much a discard gives up under the cheap discard rule (lower is better)."""
+    return sum(_DISCARD_RESOURCE_COST[resource] * count for resource, count in action.payload["resources"].items())
+
+
+def _least_valuable_discard(legal_actions: Iterable[Action]) -> Action | None:
+    """The first cheapest discard (like ``min``); streams any iterable with deadline checks.
+
+    Returns None only for an empty iterable (a list from ``get_legal_actions`` never is).
+    """
+    best, best_cost = None, None
+    for index, action in enumerate(legal_actions):
+        if index % _DEADLINE_CHECK_STRIDE == 0:
+            _check_deadline()
+        cost = _discard_cost(action)
+        if best_cost is None or cost < best_cost:
+            best, best_cost = action, cost
+    return best

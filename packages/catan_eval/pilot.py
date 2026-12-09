@@ -14,6 +14,9 @@ from catan_eval.arena import ARENA_REPORT_VERSION, _game_score, _percentile
 
 PILOT_SUMMARY_VERSION = 1
 LEGACY_ARENA_REPORT_VERSION = 2
+# Arena v3 decision records predate late_proven_win (added in v4); they are migrated on load.
+PRE_LATE_WIN_ARENA_REPORT_VERSION = 3
+SUPPORTED_ARENA_REPORT_VERSIONS = (LEGACY_ARENA_REPORT_VERSION, PRE_LATE_WIN_ARENA_REPORT_VERSION, ARENA_REPORT_VERSION)
 ALPHA = 0.05
 POWER = 0.80
 TARGET_SCORES = (0.55, 0.60, 0.65)
@@ -66,12 +69,28 @@ def _trace_digest(replay_path: Path) -> str:
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
+def _migrate_decisions(games: list[dict]) -> None:
+    """Bring pre-v4 decision records up to v4: nothing was kept late before late_proven_win."""
+    for game in games:
+        for decision in game.get("decisions", []):
+            decision.setdefault("late_proven_win", False)
+
+
 def _load_run(run_dir: Path) -> tuple[dict, list[dict]]:
     summary = json.loads((run_dir / "summary.json").read_text(encoding="utf-8"))
-    if summary["report_version"] not in (LEGACY_ARENA_REPORT_VERSION, ARENA_REPORT_VERSION):
+    if summary["report_version"] not in SUPPORTED_ARENA_REPORT_VERSIONS:
         raise ValueError(f"unsupported arena report version in {run_dir}")
     with (run_dir / "games.jsonl").open(encoding="utf-8") as stream:
         games = [json.loads(line) for line in stream if line.strip()]
+    for game in games:
+        # Check every record before interpreting or migrating it: a run's records share the
+        # summary's version. Every supported writer stamps each record, so a missing version
+        # is refused rather than assumed.
+        record_version = game.get("report_version")
+        if record_version not in SUPPORTED_ARENA_REPORT_VERSIONS or record_version != summary["report_version"]:
+            raise ValueError(f"unsupported or mismatched game record version {record_version!r} in {run_dir}")
+    if summary["report_version"] < ARENA_REPORT_VERSION:
+        _migrate_decisions(games)
     if len(games) != summary["games"]:
         raise ValueError(f"arena summary and game records disagree on game count in {run_dir}")
     for game in games:

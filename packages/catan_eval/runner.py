@@ -14,7 +14,7 @@ from catan_engine.actions import Action, IllegalActionError, Phase
 from catan_engine.chance import SeededChance, derive_seed
 from catan_engine.observation import OBSERVATION_VERSION, create_observation
 from catan_engine.replay import FailureKind, Replay, ReplayFailure, ReplayRecorder, StopReason, _normalized_json
-from catan_engine.rules import apply_action, get_legal_actions
+from catan_engine.rules import apply_action, get_legal_actions, pending_chance
 from catan_engine.scoring import total_vp
 from catan_engine.state import GameConfig, GameState, initialize_game
 from catan_eval.agents import Agent, AgentIdentity, _RegisteredAgent, create_agent
@@ -29,6 +29,9 @@ class Decision:
     latency_s: float
     deadline_fallback: bool = False
     telemetry_error: str | None = None
+    # A late action the agent reported as a proven immediate win: kept, latency records
+    # the overshoot (search lane T2.9 guarantee).
+    late_proven_win: bool = False
 
 
 @dataclass(frozen=True)
@@ -70,6 +73,30 @@ class GameResult:
 
 
 ActionObserver = Callable[[GameState, Action, dict | None], None]
+
+
+def _is_verified_proven_win(bot, state: GameState, action: Action, seat: int) -> bool:
+    """Whether a late action may be kept: the agent claims a proven win
+    (DecisionTelemetry.proven_win) and the action involves no chance at all and wins for
+    ``seat`` on the true state.
+
+    Chance-free is the fair rule: the verdict then can't depend on hidden information
+    (the deck order or composition, or the other player's hidden cards). Dev-card
+    purchases and knights that steal are never kept late.
+    """
+    read_info = getattr(bot, "last_decision_info", None)
+    if read_info is None:
+        return False
+    try:
+        info = read_info()
+    except Exception:
+        return False
+    if not (isinstance(info, dict) and info.get("proven_win") is True):
+        return False
+    try:
+        return pending_chance(state, action) is None and apply_action(state, action).winner == seat
+    except Exception:
+        return False
 
 
 def play_game(
@@ -164,7 +191,6 @@ def play_game(
         bot = bots[state.current_player]
         # Only the frozen legacy adapter gets a detached private snapshot.
         legacy_state = deepcopy(state) if isinstance(bot, _RegisteredAgent) and bot.name == "legacy" else None
-        started = perf_counter()
         seat, phase = state.current_player, state.phase
         legal = get_legal_actions(state)
         if not legal:
@@ -173,6 +199,10 @@ def play_game(
         observation = create_observation(state, seat)
         if legacy_state is not None:
             observation["_state"] = legacy_state
+        # The agent's clock starts once the referee has listed the legal actions and built
+        # the observation: a huge discard list (~96k bundles) is the runner's cost, not
+        # the agent's budget.
+        started = perf_counter()
         deadline = started + deadline_s if deadline_s is not None else None
         asked = deadline is None or perf_counter() < deadline
         try:
@@ -197,7 +227,12 @@ def play_game(
             failure = GameFailure("illegal_action", seat, phase, f"agent returned {action!r}")
             break
         expired = deadline is not None and ended >= deadline
-        decisions.append(Decision(seat, phase, ended - started, deadline_fallback=expired))
+        late_proven_win = asked and expired and _is_verified_proven_win(bot, state, action, seat)
+        if late_proven_win:
+            expired = False
+        decisions.append(
+            Decision(seat, phase, ended - started, deadline_fallback=expired, late_proven_win=late_proven_win)
+        )
         if expired:
             action = legal[0]
 

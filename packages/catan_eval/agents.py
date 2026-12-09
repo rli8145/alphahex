@@ -310,7 +310,11 @@ class _RegisteredAgent:
             return None
         read_info = getattr(self._search_bot, "last_decision_info", None)
         info = dict(read_info() or {}) if read_info is not None else {}
-        if self._search_bot.last_policy_distribution is not None:
+        if "policy_distribution" in info:
+            # One snapshot from the bot: timing and policy of the same decision.
+            if info["policy_distribution"] is None:
+                del info["policy_distribution"]
+        elif self._search_bot.last_policy_distribution is not None:
             info["policy_distribution"] = dict(self._search_bot.last_policy_distribution)
         return info or None
 
@@ -327,13 +331,17 @@ def _choose_random(observation: dict, legal_actions: list[Action], rng: random.R
     return rng.choice(legal_actions)
 
 
-def _sample_world(observation: dict, rng: random.Random) -> GameState:
+def _require_seat_observation(observation: dict) -> None:
     missing = Observation.__required_keys__ - observation.keys()
     if missing:
         fields = ", ".join(sorted(missing))
         raise ValueError(
             f"Agent previews require a seat observation from create_observation. Missing fields: {fields}"
         )
+
+
+def _sample_world(observation: dict, rng: random.Random) -> GameState:
+    _require_seat_observation(observation)
     return determinize(observation, rng)
 
 
@@ -365,11 +373,12 @@ def _choose_greedy(
 def _choose_sampled_search(
     choose: Callable[..., Action], observation: dict, legal_actions: list[Action], rng: random.Random, **kwargs: Any
 ) -> Action:
-    # Preserve the seat observation for the search bot. State-based search
-    # can use a hypothetical root sampled with the agent RNG.
+    # The search bot decides from the seat observation and determinizes it itself
+    # (search T2.5), so pass the observation through with no state attached and leave
+    # the agent RNG to the bot.
     search_observation = {key: value for key, value in observation.items() if key not in {"_state", "state"}}
     if len(legal_actions) > 1:
-        search_observation["_state"] = _sample_world(observation, rng)
+        _require_seat_observation(search_observation)
     return choose(search_observation, legal_actions, rng, **kwargs)
 
 

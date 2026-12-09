@@ -21,7 +21,7 @@ from catan_engine import (
     initialize_game,
     simulator,
 )
-from catan_engine.observation import create_observation, determinize
+from catan_engine.observation import create_observation
 from catan_engine.scoring import total_vp
 from catan_eval import AGENT_REGISTRY_VERSION, create_agent
 from catan_eval import agents
@@ -294,13 +294,13 @@ def test_heuristic_specs_normalize_defaults_and_leading_zeroes():
 
 
 @pytest.mark.usefixtures("no_live_checkpoint")
-def test_mcts_aliases_match_search_on_the_sampled_world():
+def test_mcts_aliases_match_search_on_the_seat_observation():
+    # The search bot determinizes the seat observation itself (search T2.5); the wrapper
+    # passes the observation through and leaves the agent RNG untouched.
     state = initialize_game(config=GameConfig(starting_player=0), seed=0)
     observation = create_observation(state, 0)
     legal_actions = get_legal_actions(state)
-    rng = random.Random(0)
-    sampled = determinize(observation, rng)
-    expected = create_bot("mcts").choose_action({"_state": sampled, "player_id": 0}, legal_actions, rng)
+    expected = create_bot("mcts").choose_action(dict(observation), legal_actions, random.Random(0))
     canonical = create_agent("mcts").describe()
     for spec in ("mcts", " OPTIMAL "):
         agent = create_agent(spec)

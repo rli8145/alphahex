@@ -14,6 +14,7 @@ from catan_api.auth import current_user
 from catan_api.db import fetch_recent_games, record_finished_game
 from catan_api.schemas import BotMatchRequest, BotStepRequest, GameActionRequest, NewGameRequest
 from catan_engine.actions import Action, IllegalActionError, Phase
+from catan_engine.chance import derive_seed
 from catan_engine.dev_cards import dev_cards_to_json
 from catan_engine.observation import create_observation
 from catan_engine.rules import apply_action, get_legal_actions
@@ -35,6 +36,9 @@ _MAX_LOCAL_GAMES = 128
 class _LocalGame:
     state: GameState
     lock: Lock = field(default_factory=Lock)
+    # The bot's own randomness, independent of the environment seed (state.rng_seed), so
+    # hidden environment randomness can't steer its choice (search review, T2.5).
+    agent_seed: int = field(default_factory=lambda: randbits(63))
 
 
 _games: OrderedDict[str, _LocalGame] = OrderedDict()
@@ -86,10 +90,11 @@ def bot_step(request: BotStepRequest, user_id: str | None = Depends(current_user
         if state.current_player == _HUMAN_SEAT:
             raise HTTPException(status_code=409, detail="it is the human's move")
 
+        # The bot decides from the seat observation only; the live state never leaves here.
         observation = create_observation(state, state.current_player)
-        observation["_state"] = state
+        agent_rng = random.Random(derive_seed(game.agent_seed, f"agent/{state.current_player}", str(len(state.action_log))))
+        action = _BOT.choose_action(observation, get_legal_actions(state), agent_rng)
         rng = random.Random(state.rng_seed + len(state.action_log))
-        action = _BOT.choose_action(observation, get_legal_actions(state), rng)
         return _advance_game(request.game_id, game, action, rng, user_id)
 
 
