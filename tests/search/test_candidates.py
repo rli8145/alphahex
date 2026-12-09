@@ -349,9 +349,12 @@ def test_knight_preview_is_an_expectation_over_the_victims_hand() -> None:
     state = knight_win_state()
     set_played_knights(state, 0, 0)  # no Largest Army: knights are ordinary moves here
     legal = get_legal_actions(state)
+    from dataclasses import replace
+
+    chance = replace(mcts_bot.DEFAULT_HEURISTIC_OPTIONS, chance=True)  # chance nodes are opt-in
     values = set()
     for seed in range(6):
-        bot = _bot(iterations=1, branch_limit=len(legal))
+        bot = _bot(iterations=1, branch_limit=len(legal), heuristic_options=chance)
         bot.choose_action(create_observation(state, 0), legal, random.Random(seed))
         knights = [
             record

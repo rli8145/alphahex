@@ -26,7 +26,20 @@ from catan_engine.observation import create_observation
 from catan_engine.rules import get_legal_actions
 
 
+# Chance nodes are opt-in (HeuristicOptions.chance / spec flag chance=1); these tests turn
+# them on, both for whole searches and for the module-level helpers they call directly.
+CHANCE_OPTIONS = replace(mcts_bot.DEFAULT_HEURISTIC_OPTIONS, chance=True)
+
+
+@pytest.fixture(autouse=True)
+def chance_nodes_on():
+    token = mcts_bot._HEURISTIC_OPTIONS.set(CHANCE_OPTIONS)
+    yield
+    mcts_bot._HEURISTIC_OPTIONS.reset(token)
+
+
 def _bot(**kwargs) -> MCTSBot:
+    kwargs.setdefault("heuristic_options", CHANCE_OPTIONS)
     return MCTSBot(use_value_network=False, weights=DEFAULT_WEIGHTS, **kwargs)
 
 
@@ -207,3 +220,20 @@ def test_draw_chance_law_is_the_searchers_belief_with_public_vp_bounds() -> None
         assert cards(successor) == cards(free)
     finally:
         mcts_bot._SEARCH_SEAT.reset(token)
+
+
+def test_chance_nodes_are_off_by_default() -> None:
+    # Default play stays the pre-T3.2 search: one resolved successor per chance action.
+    state = trade_heavy_state()
+    legal = get_legal_actions(state)
+    token = mcts_bot._HEURISTIC_OPTIONS.set(mcts_bot.DEFAULT_HEURISTIC_OPTIONS)
+    try:
+        default = MCTSBot(use_value_network=False, weights=DEFAULT_WEIGHTS, iterations=40)
+        assert default.heuristic_options.chance is False
+        default.choose_action(create_observation(state, 0), legal, random.Random(0))
+        assert not any(node.chance_law is not None for node in _walk(default.last_search_root))
+    finally:
+        mcts_bot._HEURISTIC_OPTIONS.reset(token)
+    enabled = _bot(iterations=40)
+    enabled.choose_action(create_observation(state, 0), legal, random.Random(0))
+    assert any(node.chance_law is not None for node in _walk(enabled.last_search_root))

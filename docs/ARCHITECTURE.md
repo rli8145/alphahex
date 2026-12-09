@@ -115,7 +115,8 @@ choose_action(seat_observation, legal_actions, agent_rng, *, deadline=None)
  |-- DISCARD: rank legal bundles by retained-hand value when discard scoring is enabled
  |-- search RNG derived from the agent RNG (not consumed); root world = determinize(observation)
  |-- proven immediate win (in the determinized world; may include a winning Knight's steal) -> play it
- |-- chance actions (dice, steals, dev-card draws) are chance nodes: each visit samples an
+ |-- opt-in (spec flag chance=1, off by default until T3.3/T3.5 show a gain at a real budget):
+ |       chance actions (dice, steals, dev-card draws) are chance nodes: each visit samples an
  |       outcome by its exact law (2d6 / balanced dice, victim's hand, the seat's unseen pool
  |       under public VP bounds) and descends into that outcome's child; previews and root
  |       values of chance actions are exact expectations over small branches
@@ -156,7 +157,8 @@ free a piece before the bonus applies. Normal road length and Longest Road scori
 still apply while settlement pieces are exhausted.
 
 Registry version 3 pins both scoring flags in the canonical `heuristic` and
-`mcts` specs and includes their resolved values in the model digest. Reproduce
+`mcts` specs and includes their resolved values in the model digest. Version 4 adds the
+`chance` flag (T3.2 chance nodes, opt-in, default 0) the same way. Reproduce
 older reports with the recorded code revision and configuration.
 
 ## Neural network (value_network.py)

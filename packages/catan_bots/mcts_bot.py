@@ -1,10 +1,12 @@
 """Heuristic MCTS bot (MCTSBot) deciding from the seat's observation only.
 
 The root decision depends only on the acting seat's observation (T2.5): the search runs in
-a world determinized from that observation. Chance actions (dice, steals, dev-card draws)
-are chance nodes (T3.2): each visit samples an outcome from the search RNG by its exact law
-and descends into that outcome's child, and previews use exact expectations over small
-branches. Simulated opponents score their own candidates from their own information (buyer
+a world determinized from that observation. Chance nodes (T3.2) exist but are opt-in
+(``HeuristicOptions.chance``, spec flag ``chance=1``) until T3.3/T3.5 show a gain at a real
+search budget: with them, each visit of a dice/steal/draw action samples an outcome from the
+search RNG by its exact law and descends into that outcome's child, and previews use exact
+expectations over small branches. By default tree expansion stores one resolved successor
+per chance action and only dev-card buys are previewed by expectation. Simulated opponents score their own candidates from their own information (buyer
 pools, VP-masked evaluation and NN features).
 
 Known limitation (opponent omniscience / strategy fusion): the search is perfect-
@@ -546,7 +548,7 @@ class MCTSBot(Bot):
             if not fresh and node.untried_actions and search_state.phase != Phase.GAME_OVER:
                 index = max(range(len(node.untried_actions)), key=lambda i: node.untried_actions[i][1])
                 action, prior = node.untried_actions.pop(index)
-                law = _chance_law(search_state, action)
+                law = _chance_law(search_state, action) if _chance_nodes() else None
                 if law is None:
                     search_state = _apply(search_state, action, rng)
                     child_candidates, child_chooser = self._expansion_candidates(search_state, player_id, rng)
@@ -615,7 +617,7 @@ class MCTSBot(Bot):
         decision.root = root
         for action, prior in root_candidates:
             _check_deadline()
-            law = _chance_law(state, action)
+            law = _chance_law(state, action) if _chance_nodes() else None
             if law is not None:
                 # Chance action: a chance node whose initial value is the expectation over
                 # its outcomes (exact when the branch is small).
@@ -638,7 +640,13 @@ class MCTSBot(Bot):
             child_state = _successor(state, action, rng)
             if child_state is None:
                 continue
-            initial_value = _reward(child_state, player_id, self.weights, self.value_network)
+            outcomes = _dev_card_outcomes(state, action)
+            if outcomes:
+                initial_value = sum(
+                    weight * _reward(outcome, player_id, self.weights, self.value_network) for weight, outcome in outcomes
+                )
+            else:
+                initial_value = _reward(child_state, player_id, self.weights, self.value_network)
             root.children.append(
                 _Node(
                     state=child_state,
@@ -1022,6 +1030,11 @@ def _dev_card_outcomes(state: GameState, action: Action) -> list[tuple[float, Ga
 # ones are estimated from this many weighted samples drawn from the search RNG.
 _EXACT_CHANCE_MAX_OUTCOMES = 12
 _SAMPLED_CHANCE_OUTCOMES = 8
+
+
+def _chance_nodes() -> bool:
+    """Whether this decision uses T3.2 chance nodes (``HeuristicOptions.chance``, off by default)."""
+    return bool(getattr(_HEURISTIC_OPTIONS.get(), "chance", False))
 
 
 def _chance_law(state: GameState, action: Action) -> list[tuple[float, Any]] | None:
@@ -1846,15 +1859,22 @@ def _scored_main_candidates(
         actions = [legal_actions[index] for index in indexes]
         successors: list[GameState | None] = []
         chance_outcomes: dict[int, list[tuple[float, GameState]]] = {}
+        chance_nodes = _chance_nodes()
         for position, index in enumerate(indexes):
             _check_deadline()
-            outcomes = _chance_successors(state, legal_actions[index], rng)
+            outcomes = _chance_successors(state, legal_actions[index], rng) if chance_nodes else None
             if outcomes:
                 chance_outcomes[position] = outcomes
                 successors.append(outcomes[0][1])
             else:
                 successors.append(win_successors[index] if index in win_successors else _successor(state, legal_actions[index], rng))
         scores = _score_successors(state, player_id, actions, successors, weights, value_network, policy_probs)
+        if not chance_nodes:
+            # Without chance nodes (the default) only dev-card buys score by expectation.
+            for position, action in enumerate(actions):
+                outcomes = _dev_card_outcomes(state, action) if successors[position] is not None else None
+                if outcomes:
+                    chance_outcomes[position] = outcomes
         for position, outcomes in chance_outcomes.items():
             # Chance actions (dev-card buys, stealing knights) score by expectation over
             # their outcomes, never one sampled outcome.
