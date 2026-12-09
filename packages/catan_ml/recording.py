@@ -31,7 +31,7 @@ class _Position:
     legal_mask: list[ActionId]
     visits: dict[ActionId, int]
     teacher_action_id: ActionId | None
-    teacher_observation: TeacherObservation
+    teacher_observation: TeacherObservation | None
     budget: TeacherBudget
 
 
@@ -49,11 +49,13 @@ class TrainingRecorder:
     the teacher action is dropped. ``target_budget`` can provide effective
     limits in TeacherBudget units, overriding the registered limits.
 
-    Policy targets are kept only when telemetry declares
-    ``teacher_observation: "fair"``. It defaults to ``"privileged"``: an agent
-    has to state that it chose from the observation alone. Decisions without usable
-    policy targets, including deadline fallbacks, supply only a value target.
-    Legacy ``policy_distribution`` is ignored.
+    Registry v2 agents choose from the acting seat's observation, with the
+    frozen ``legacy`` adapter receiving a private snapshot. The runner reports
+    this access per seat. Custom agents default to ``"privileged"`` and may
+    declare ``teacher_observation: "fair"`` for observation-only targets.
+    Policy targets require fair access. Decisions without usable policy
+    targets, including deadline fallbacks, supply only a value target.
+    Coarse ``policy_distribution`` telemetry is ignored.
     """
 
     def __init__(
@@ -83,20 +85,17 @@ class TrainingRecorder:
         budget = info.get("target_budget", {})
         if type(visits) is not dict or type(budget) is not dict:
             raise ValueError("root_visits and target_budget must be maps")
-        access = info.get("teacher_observation", "privileged")
-        if access not in ("fair", "privileged"):
+        # A custom agent's own ``teacher_observation`` claim is trusted, not verified: only the
+        # runner's access report for registered agents is a guarantee.
+        access = info.get("teacher_observation")
+        if "teacher_observation" in info and access not in ("fair", "privileged"):
             raise ValueError(f"teacher_observation must be 'fair' or 'privileged', not {access!r}")
-        teacher_action_id = info.get("teacher_action_id")
-        if access != "fair":
-            visits, teacher_action_id = {}, None
-        elif visits:
-            teacher_action_id = None
         self._positions.append(_Position(
             observation=create_observation(state, seat),
             action_id=canonical_action_id(action),
             legal_mask=sorted({canonical_action_id(legal) for legal in get_legal_actions(state)}),
             visits=dict(visits),
-            teacher_action_id=teacher_action_id,
+            teacher_action_id=info.get("teacher_action_id"),
             teacher_observation=access,
             budget=dict(budget),
         ))
@@ -128,10 +127,18 @@ class TrainingRecorder:
                 limits["deadline_ms"] = 1000 * self._deadline_s
             limits.update(position.budget)
 
+            observation_only = result.agent_observation_only[seat]
+            access = position.teacher_observation
+            if observation_only is False:
+                access = "privileged"
+            elif access is None:
+                access = "fair" if observation_only else "privileged"
+            visits = position.visits if access == "fair" else {}
+            teacher_action_id = position.teacher_action_id if access == "fair" and not visits else None
             teacher: TeacherType = "value_only"
-            if position.visits:
+            if visits:
                 teacher = "search_visits"
-            elif position.teacher_action_id is not None:
+            elif teacher_action_id is not None:
                 teacher = "heuristic_imitation"
             outcome: Literal[0, 1] | None = None if truncated else (1 if winner == seat else 0)
             records.append({
@@ -142,11 +149,11 @@ class TrainingRecorder:
                 "observation": position.observation,
                 "action_id": position.action_id,
                 "legal_mask": position.legal_mask,
-                "visit_counts": position.visits,
-                "teacher_action_id": position.teacher_action_id,
+                "visit_counts": visits,
+                "teacher_action_id": teacher_action_id,
                 "provenance": {
                     "teacher_type": teacher,
-                    "teacher_observation": position.teacher_observation,
+                    "teacher_observation": access,
                     "agent_spec": identity["spec"],
                     "agent_digest": identity["model_digest"],
                     "budget": cast(TeacherBudget, limits),
