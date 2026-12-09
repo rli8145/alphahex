@@ -156,6 +156,7 @@ def play_game(
     state.config = replace(config or state.config, starting_player=starting_player)
     state.current_player = starting_player
     bots = tuple(create_agent(seat) if isinstance(seat, str) else seat for seat in seats)
+    observation_only = tuple(bot.name != "legacy" if isinstance(bot, _RegisteredAgent) else None for bot in bots)
     chance = SeededChance(seed)
     rngs = [random.Random(derive_seed(seed, f"agent/{seat}")) for seat in range(2)]
     identities: list[AgentIdentity | None] = [None, None]
@@ -196,10 +197,10 @@ def play_game(
             stop_reason = StopReason.ACTION_CAP
             break
 
-        bot = bots[state.current_player]
-        # Only the frozen legacy adapter gets a detached private snapshot.
-        legacy_state = deepcopy(state) if isinstance(bot, _RegisteredAgent) and bot.name == "legacy" else None
         seat, phase = state.current_player, state.phase
+        bot = bots[seat]
+        # Only the frozen legacy adapter gets a detached private snapshot.
+        legacy_state = deepcopy(state) if observation_only[seat] is False else None
         legal = get_legal_actions(state)
         if not legal:
             failure = GameFailure("empty_legal_set", seat, phase, "nonterminal state has no legal actions")
@@ -301,6 +302,7 @@ def play_game(
     return GameResult(
         seed, state, stop_reason, (total_vp(state, 0), total_vp(state, 1)), agent_identities,
         tuple(decisions), failure, replay, recorder_failure,
+        agent_observation_only=(observation_only[0], observation_only[1]),
     )
 
 
