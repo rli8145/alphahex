@@ -1,9 +1,10 @@
-"""Run fixed-budget, seat-swapped matches and write reproducible evaluation reports."""
+"""Run seat-swapped matches with fixed work or a per-move time budget."""
 
 from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import random
 from collections import Counter, defaultdict
@@ -21,10 +22,11 @@ from catan_engine.state import RULES_VERSION, GameConfig
 from catan_eval.agents import AgentIdentity, create_agent
 from catan_eval.runner import GameFailure, play_game
 
+# v5: run metadata records deadline_s (null for fixed work).
 # v4: decision records carry late_proven_win (a late action kept because it wins whatever
 # chance does; see DecisionTelemetry). v2/v3 records lack it; readers migrate them with
 # late_proven_win=False (catan_eval.pilot) and reject any other version.
-ARENA_REPORT_VERSION = 4
+ARENA_REPORT_VERSION = 5
 SUITE_VERSION = 3
 SUITES = {
     "dev": tuple(range(10_000, 10_500)),
@@ -54,6 +56,7 @@ def _play_pair(
     config: GameConfig | None,
     max_turns: int,
     max_actions: int,
+    deadline_s: float | None,
     directory: Path,
     expected_agents: tuple[AgentIdentity, AgentIdentity] | None = None,
 ) -> tuple[dict, dict]:
@@ -65,6 +68,7 @@ def _play_pair(
         seats = agents if a_seat == 0 else agents[::-1]
         result = play_game(
             seats, seed=seed, config=config, max_turns=max_turns, max_actions=max_actions, record_replay=True,
+            deadline_s=deadline_s,
         )
         replay = result.replay
         replay_path = save_error = None
@@ -223,6 +227,8 @@ def _report(summary: dict) -> str:
     interval = paired["score_ci95"]
     paired_score = paired["score"]
     failures = sum(summary["errors"].values())
+    deadline = summary["deadline_s"]
+    budget = "Fixed work" if deadline is None else f"{deadline:g} s per move for each agent"
     lines = [
         "# Arena report",
         "",
@@ -231,6 +237,8 @@ def _report(summary: dict) -> str:
         f"Suite `{summary['suite']}` v{summary['suite_version']} with {len(summary['seeds'])} seed pairs",
         "",
         f"Seeds {summary['seed_start']} through {summary['seeds'][-1]} (inclusive)",
+        "",
+        budget,
         "",
     ]
     if failures:
@@ -292,6 +300,7 @@ def run_arena(
     config: GameConfig | None = None,
     max_turns: int = 300,
     max_actions: int | None = None,
+    deadline_s: float | None = None,
     output_dir: Path | None = None,
 ) -> dict:
     """Run both seat assignments per seed and return the persisted summary.
@@ -300,6 +309,7 @@ def run_arena(
     By default the selection begins at the first seed of the suite.
     Timing and replay creation timestamps vary across runs. Seeds, states and
     decisions are reproducible for fixed-simulation agents with pinned models.
+    Set ``deadline_s`` to give both agents the same wall-clock budget per decision.
     """
     if suite not in SUITES:
         choices = ", ".join(SUITES)
@@ -315,6 +325,8 @@ def run_arena(
         raise ValueError(f"pairs must be between 1 and {remaining} starting at seed {seed_start} in suite {suite!r}")
     if workers < 1 or max_turns < 0 or (max_actions is not None and max_actions < 0):
         raise ValueError("workers must be positive and caps must be nonnegative")
+    if deadline_s is not None and (not math.isfinite(deadline_s) or deadline_s < 0):
+        raise ValueError("deadline_s must be finite and nonnegative")
     action_cap = max_actions if max_actions is not None else max_turns * 200
     seeds = suite_seeds[start_index:start_index + pairs]
     agents = create_agent(agent_a), create_agent(agent_b)
@@ -325,7 +337,7 @@ def run_arena(
     directory.mkdir(parents=True, exist_ok=False)
     play_pair = partial(
         _play_pair, specs=(agent_a, agent_b), config=config, max_turns=max_turns,
-        max_actions=action_cap, directory=directory, expected_agents=identities,
+        max_actions=action_cap, deadline_s=deadline_s, directory=directory, expected_agents=identities,
     )
     completed = []
     with (directory / "games.jsonl").open("w", encoding="utf-8") as stream:
@@ -354,6 +366,7 @@ def run_arena(
         "config": config.to_dict() if config is not None else None,
         "max_turns": max_turns,
         "max_actions": action_cap,
+        "deadline_s": deadline_s,
         "workers": min(workers, pairs),
     }
     summary = {**metadata, **_summarize(completed), "run_dir": relative_directory}
@@ -374,6 +387,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--target-vp", type=int)
     parser.add_argument("--max-turns", type=int, default=300)
     parser.add_argument("--max-actions", type=int)
+    parser.add_argument("--deadline-s", type=float, help="wall-clock seconds per move for each agent")
     parser.add_argument("--output-dir", type=Path)
     args = parser.parse_args(argv)
     if args.target_vp is not None and args.target_vp < 1:
@@ -383,7 +397,7 @@ def main(argv: list[str] | None = None) -> int:
         summary = run_arena(
             args.agent_a, args.agent_b, suite=args.suite, pairs=args.pairs, seed_start=args.seed_start,
             workers=args.workers, config=config, max_turns=args.max_turns, max_actions=args.max_actions,
-            output_dir=args.output_dir,
+            deadline_s=args.deadline_s, output_dir=args.output_dir,
         )
     except (ValueError, NotImplementedError, OSError) as exc:
         parser.error(str(exc))

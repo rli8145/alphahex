@@ -16,7 +16,10 @@ PILOT_SUMMARY_VERSION = 1
 LEGACY_ARENA_REPORT_VERSION = 2
 # Arena v3 decision records predate late_proven_win (added in v4); they are migrated on load.
 PRE_LATE_WIN_ARENA_REPORT_VERSION = 3
-SUPPORTED_ARENA_REPORT_VERSIONS = (LEGACY_ARENA_REPORT_VERSION, PRE_LATE_WIN_ARENA_REPORT_VERSION, ARENA_REPORT_VERSION)
+PRE_DEADLINE_ARENA_REPORT_VERSION = 4
+SUPPORTED_ARENA_REPORT_VERSIONS = (
+    LEGACY_ARENA_REPORT_VERSION, PRE_LATE_WIN_ARENA_REPORT_VERSION, PRE_DEADLINE_ARENA_REPORT_VERSION, ARENA_REPORT_VERSION,
+)
 # v2: dev and heldout; v3 adds dev2. Both keep dev and heldout seeds unchanged.
 SUPPORTED_SUITE_VERSIONS = (2, 3)
 ALPHA = 0.05
@@ -93,7 +96,7 @@ def _load_run(run_dir: Path) -> tuple[dict, list[dict]]:
         record_version = game.get("report_version")
         if record_version not in SUPPORTED_ARENA_REPORT_VERSIONS or record_version != summary["report_version"]:
             raise ValueError(f"unsupported or mismatched game record version {record_version!r} in {run_dir}")
-    if summary["report_version"] < ARENA_REPORT_VERSION:
+    if summary["report_version"] <= PRE_LATE_WIN_ARENA_REPORT_VERSION:
         _migrate_decisions(games)
     if len(games) != summary["games"]:
         raise ValueError(f"arena summary and game records disagree on game count in {run_dir}")
@@ -126,6 +129,7 @@ def _matchup(summary: dict, games: list[dict], seed_traces: tuple | None) -> dic
             "max_turns", "max_actions", "workers", "games", "finished_games", "truncated_games", "stop_reasons",
             "wins", "draws", "losses", "mean_vp_margin", "starting_seat_wins", "errors", "errors_by_agent",
         )},
+        "deadline_s": summary.get("deadline_s"),
         "complete_pairs": len(scores),
         "score_a": paired["score"],
         "score_ci95": paired["score_ci95"],

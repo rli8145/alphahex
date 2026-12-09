@@ -254,6 +254,19 @@ def test_pre_v4_runs_are_migrated_and_unknown_versions_rejected(tmp_path):
         _load_run(unknown)
 
 
+def test_v4_runs_are_read_as_fixed_work_and_keep_late_win_flags(tmp_path):
+    from catan_eval.pilot import PRE_DEADLINE_ARENA_REPORT_VERSION, _load_run
+
+    first, second = _game(1, 0, 0), _game(1, 1, 1)
+    first["decisions"][0]["late_proven_win"] = True
+    run = _write_run(tmp_path / "v4", ["legacy", "greedy"], [(first, second)],
+                     report_version=PRE_DEADLINE_ARENA_REPORT_VERSION)
+    _, games = _load_run(run)
+    assert games[0]["decisions"][0]["late_proven_win"] is True
+    matchup, = build_summary([run])["pass1"]["matchups"]
+    assert matchup["deadline_s"] is None
+
+
 @pytest.mark.parametrize("version", [99, 3, None])
 def test_game_records_with_unsupported_versions_are_rejected(tmp_path, version):
     import json as _json
