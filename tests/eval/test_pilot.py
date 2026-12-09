@@ -90,6 +90,7 @@ def test_summary_scores_caps_as_draws_and_excludes_failed_pairs(tmp_path):
 
     report = build_summary([primary], [follow_up])
     row = report["pass1"]["matchups"][0]
+    assert row["suite_version"] == 2
     assert row["pair_scores"] == {1: 1.0, 2: 0.25}
     assert row["score_a"] == 0.625
     assert row["pair_variance"] == 0.28125
@@ -223,6 +224,22 @@ def test_summary_rejects_duplicate_seating(tmp_path):
 
     with pytest.raises(ValueError, match="seat-swapped"):
         build_summary([run])
+
+
+@pytest.mark.parametrize("suite_version", [1, 4, None])
+def test_runs_with_unsupported_suite_versions_are_rejected(tmp_path, suite_version):
+    from catan_eval.pilot import _load_run
+
+    run = _write_run(tmp_path / "run", ["legacy", "greedy"], [(_game(1, 0, 0), _game(1, 1, 1))])
+    path = run / "summary.json"
+    summary = json.loads(path.read_text(encoding="utf-8"))
+    if suite_version is None:
+        del summary["suite_version"]
+    else:
+        summary["suite_version"] = suite_version
+    path.write_text(json.dumps(summary), encoding="utf-8")
+    with pytest.raises(ValueError, match="unsupported arena suite version"):
+        _load_run(run)
 
 
 def test_pre_v4_runs_are_migrated_and_unknown_versions_rejected(tmp_path):

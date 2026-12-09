@@ -171,6 +171,8 @@ def test_recorded_rows_are_fair_imitation_targets():
         ({"train_start": 10_000}, "arena dev"),
         ({"train_start": 19_990}, "arena heldout"),
         ({"validation_start": 20_499}, "arena heldout"),
+        ({"train_start": 24_999}, "arena dev2"),
+        ({"validation_start": 29_999}, "arena dev2"),
         ({"validation_start": 40_000}, "train and validation"),
         ({"eval_start": 20_000}, "from 20064"),
         ({"eval_start": 20_450, "eval_games": 64}, "from 20064"),

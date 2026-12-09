@@ -114,23 +114,33 @@ games**.
 ## Arena
 
 ```bash
-python -m catan_eval.arena --agent-a greedy --agent-b legacy --suite heldout --seed-start 20039 --pairs 10
+python -m catan_eval.arena --agent-a greedy --agent-b legacy --suite dev2 --seed-start 25000 --pairs 10
 ```
 
-The CLI's `--seed-start` and the Python API's `run_arena(..., seed_start=20039)`
+The CLI's `--seed-start` and the Python API's `run_arena(..., suite="dev2", seed_start=25000)`
 select the first seed in the suite. `pairs` selects that many consecutive seeds,
 with both seat orders played for each seed. The selection must fit within the
 suite. When the start is omitted, it defaults to the suite's first seed. The
-summary and config record the starting seed and full seed list, and the Markdown
-report shows the inclusive range.
+summary and config record the suite name, suite version, starting seed and full
+seed list. The Markdown report shows the inclusive range.
 
-| Suite | Seed range | Seeds used in the T1.8 pilot |
+| Suite | Seed range | Use |
 | --- | --- | --- |
-| `dev` | 10000–10499 | 10000–10009 |
-| `heldout` | 20000–20499 | 20000–20038 |
+| `dev` | 10000–10499 | Exhausted by exploratory runs through 2026-12-09. Use for reproduction. |
+| `dev2` | 25000–29999 | Use for new exploratory and paired development arenas. |
+| `heldout` | 20000–20499 | Reserved for held-out benchmarks. Seeds 20000–20127 and 20498–20499 are used. T4.6 starts at 20128. |
 
-For a fresh held-out benchmark relative to the pilot, start at 20039 or later.
-The pilot ranges remain selectable for reproduction. The pilot's `greedy` and `heuristic`
+Suite version 3 adds `dev2`. The pilot reader accepts summaries from both suite
+versions 2 and 3, and the existing `dev` and `heldout` ranges remain selectable.
+The `dev2` range fits between the held-out allocation and the value pilot's
+training seeds starting at 30000. The policy pilot starts training at 40000 and
+validation at 41000. The range is clear of the tracked seed allocations in
+source, tests and reports.
+
+**`dev2` seed log.** No blocks have been used. Allocate a contiguous,
+non-overlapping block per task and record the task and inclusive range here.
+
+The T1.8 pilot's `greedy` and `heuristic`
 results came from agent registry v1 and do not reproduce at registry v2 (T2.5b), which
 changed both agents to decide from seat observations. Default `heuristic` and `mcts`
 results from registry v2 likewise do not reproduce at v3 (T2.8 enabled retained-hand
@@ -168,7 +178,7 @@ decisions changed from the `0dc0bb1` baseline.
 
 ### Recording and scoring errors
 
-Arena output uses report version 3. The pilot reader also accepts version 2.
+Arena output uses report version 4. The pilot reader also accepts versions 2 and 3.
 
 - `recorder_error` covers replay recorder setup, recording a move, or finalizing
   the replay. The game record includes `failure.agent: null`, `phase`, `ply`,

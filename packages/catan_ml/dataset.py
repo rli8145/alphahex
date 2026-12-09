@@ -22,6 +22,11 @@ from .schema import TRAINING_DATA_VERSION, DatasetManifest, GameMetadata, GameSh
 DEFAULT_DATA_ROOT = Path("data/training")
 _SPLITS = ("train", "val", "eval")
 _HELDOUT_SEEDS = frozenset(SUITES["heldout"])
+_ARENA_DEVELOPMENT_SUITE_BY_SEED = {
+    seed: suite
+    for suite, seeds in SUITES.items() if suite != "heldout"
+    for seed in seeds
+}
 _TEMP_PREFIX = ".training-"
 _STALE_TEMP_S = 3600.0
 # Windows can refuse to open or replace a file while another handle holds it.
@@ -121,13 +126,21 @@ def _hash_split(seed_key: _SeedKey) -> Split:
     return "eval"
 
 
+def _validate_arena_split(seed: int, split: Split) -> Split:
+    if split != "eval" and (suite := _ARENA_DEVELOPMENT_SUITE_BY_SEED.get(seed)) is not None:
+        raise ValueError(f"{split} game runner_seed {seed} is in the arena {suite} seed suite")
+    return split
+
+
 def split_game(game: GameMetadata, *, suite_splits: Mapping[str, Split] | None = None) -> Split:
     """Assign a game in isolation using its suite override or seed key.
 
     Use ``TrainingDataset.read(split=...)`` for training and evaluation. It
     assigns each group using all indexed games linked by pair ID or seed key.
     """
-    return _split_override(game, suite_splits or {}) or _hash_split(_seed_key(game))
+    key = _seed_key(game)
+    split = _split_override(game, suite_splits or {}) or _hash_split(key)
+    return _validate_arena_split(key[1], split)
 
 
 def _group_splits(games: Sequence[GameMetadata], suite_splits: Mapping[str, Split]) -> dict[_SeedKey, Split]:
@@ -157,7 +170,7 @@ def _group_splits(games: Sequence[GameMetadata], suite_splits: Mapping[str, Spli
     # Every union keeps the smallest seed key as the root. Ordinary groups
     # sharing one seed key retain their original hash assignment.
     groups = {key: overrides.get(key) or _hash_split(key) for key, parent in parents.items() if key == parent}
-    return {key: groups[root(key)] for key in parents}
+    return {key: _validate_arena_split(key[1], groups[root(key)]) for key in parents}
 
 
 @dataclass(frozen=True)
@@ -265,7 +278,8 @@ class TrainingDataset:
         This is the authoritative split assignment. All valid indexed headers
         are grouped by shared pair IDs and suite/seed keys before applying
         the recent-game limit. Adding a missing partner or restoring an invalid
-        header can change the assignment of its group.
+        header can change the assignment of its group. Split-aware reads reject
+        training or validation assignments on arena development seeds.
 
         Invalid rows are reported under ``quarantine/`` with source, line,
         reason and the original line. A report is named by a hash of the shard's

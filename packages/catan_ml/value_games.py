@@ -23,7 +23,7 @@ def generate_value_games(
 ) -> dict[str, int]:
     """Write pilot games and return completed final VP margins from seat 0.
 
-    Training seeds are consecutive from start_seed and outside both arena
+    Training seeds are consecutive from start_seed and outside all arena
     suites. Evaluation uses the first eval_games seeds of the heldout suite.
     Each game records one position per stride decisions, starting at
     runner_seed % stride. Margin labels are returned for optional in-process
@@ -34,8 +34,8 @@ def generate_value_games(
     if start_seed < 0 or max_turns < 1 or stride < 1:
         raise ValueError("generation needs a nonnegative seed and positive turn cap and stride")
     train_seeds = range(start_seed, start_seed + train_games)
-    for suite in ("dev", "heldout"):
-        if set(SUITES[suite]).intersection(train_seeds):
+    for suite, arena_seeds in SUITES.items():
+        if any(seed in train_seeds for seed in arena_seeds):
             raise ValueError(f"pilot training seeds overlap the arena {suite} seed suite")
 
     margins = {}

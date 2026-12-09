@@ -17,6 +17,8 @@ LEGACY_ARENA_REPORT_VERSION = 2
 # Arena v3 decision records predate late_proven_win (added in v4); they are migrated on load.
 PRE_LATE_WIN_ARENA_REPORT_VERSION = 3
 SUPPORTED_ARENA_REPORT_VERSIONS = (LEGACY_ARENA_REPORT_VERSION, PRE_LATE_WIN_ARENA_REPORT_VERSION, ARENA_REPORT_VERSION)
+# v2: dev and heldout; v3 adds dev2. Both keep dev and heldout seeds unchanged.
+SUPPORTED_SUITE_VERSIONS = (2, 3)
 ALPHA = 0.05
 POWER = 0.80
 TARGET_SCORES = (0.55, 0.60, 0.65)
@@ -80,6 +82,8 @@ def _load_run(run_dir: Path) -> tuple[dict, list[dict]]:
     summary = json.loads((run_dir / "summary.json").read_text(encoding="utf-8"))
     if summary["report_version"] not in SUPPORTED_ARENA_REPORT_VERSIONS:
         raise ValueError(f"unsupported arena report version in {run_dir}")
+    if summary.get("suite_version") not in SUPPORTED_SUITE_VERSIONS:
+        raise ValueError(f"unsupported arena suite version {summary.get('suite_version')!r} in {run_dir}")
     with (run_dir / "games.jsonl").open(encoding="utf-8") as stream:
         games = [json.loads(line) for line in stream if line.strip()]
     for game in games:
