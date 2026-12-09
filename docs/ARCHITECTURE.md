@@ -113,7 +113,7 @@ choose_action(seat_observation, legal_actions, agent_rng, *, deadline=None)
  |-- rejects any true-state input (_state/state); only the frozen legacy bot takes a snapshot
  |-- forced: 1 legal action / ROLL / STEAL -> first action;  DISCARD -> cheapest discard
  |-- search RNG derived from the agent RNG (not consumed); root world = determinize(observation)
- |-- proven immediate win among deterministic actions -> play it
+ |-- proven immediate win (in the determinized world; may include a winning Knight's steal) -> play it
  |-- root candidates (MAIN): END_TURN + best action of every type always kept; extra variants
  |       up to branch_limit by score (cheap pre-score, previews for the top few per type)
  |-- MAIN root children are pre-evaluated (static value = one pseudo-visit of Q)

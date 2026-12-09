@@ -1,8 +1,9 @@
 """Heuristic MCTS bot (MCTSBot) deciding from the seat's observation only.
 
 The root decision depends only on the acting seat's observation (T2.5): the search runs in
-a world determinized from that observation, chance actions are chance nodes (T3.2 adds
-outcome children), and simulated opponents score their own candidates from their own
+a world determinized from that observation. Chance actions are not yet chance nodes: tree
+expansion stores one resolved successor per action (T3.2 adds outcome children). Simulated
+opponents score their own candidates from their own
 information (buyer pools, VP-masked evaluation and NN features).
 
 Known limitation (opponent omniscience / strategy fusion): the search is perfect-
