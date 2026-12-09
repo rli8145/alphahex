@@ -2299,7 +2299,34 @@ def _production_pips_by_resource(state: GameState, player_id: int) -> dict[Resou
     return production
 
 
+# Node pips depend only on the static board layout (hex types and number tokens; the robber
+# is not considered), which clones share. Cache per layout, bounded to a few recent boards.
+_PIPS_CACHE: dict[int, tuple[Any, dict[int, dict[Resource, float]]]] = {}
+_PIPS_CACHE_BOARDS = 8
+_PIPS_CACHE_LOCK = threading.Lock()  # admission and eviction are atomic, so the bound holds
+
+
 def _node_pips_by_resource(state: GameState, node_id: int) -> dict[Resource, float]:
+    """Pips per resource around a node (read-only result; cached per board layout)."""
+    layout = state.board.hexes
+    entry = _PIPS_CACHE.get(id(layout))
+    if entry is None or entry[0] is not layout:
+        with _PIPS_CACHE_LOCK:
+            entry = _PIPS_CACHE.get(id(layout))
+            if entry is None or entry[0] is not layout:
+                _PIPS_CACHE.pop(id(layout), None)
+                while len(_PIPS_CACHE) >= _PIPS_CACHE_BOARDS:
+                    _PIPS_CACHE.pop(next(iter(_PIPS_CACHE)))
+                entry = (layout, {})
+                _PIPS_CACHE[id(layout)] = entry
+    node_id = int(node_id)
+    cached = entry[1].get(node_id)
+    if cached is None:
+        cached = entry[1][node_id] = _compute_node_pips(state, node_id)
+    return cached
+
+
+def _compute_node_pips(state: GameState, node_id: int) -> dict[Resource, float]:
     pips: dict[Resource, float] = {}
     for hex_id in state.board.get_hexes_for_node(int(node_id)):
         hex_tile = state.board.hexes[hex_id]
@@ -2326,10 +2353,14 @@ def _port_tactical_value(state: GameState, player_id: int, node_id: int, node_pi
 
 
 def _settlement_spots(state: GameState, player_id: int) -> list[int]:
+    # Outside setup a site must touch one of the player's roads, so only road endpoints can
+    # qualify; checking just those (in board order) gives the same list as scanning every node.
+    board = state.board
+    endpoints = {node for edge_id in state.players[player_id].roads for node in (board.edges[edge_id].node_a, board.edges[edge_id].node_b)}
     return [
         node_id
-        for node_id in state.board.nodes
-        if can_place_settlement(state, node_id, setup=False, player_id=player_id)
+        for node_id in board.nodes
+        if node_id in endpoints and can_place_settlement(state, node_id, setup=False, player_id=player_id)
     ]
 
 
