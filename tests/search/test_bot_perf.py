@@ -26,3 +26,37 @@ def test_settlement_spots_equal_a_full_board_scan() -> None:
         for player_id in (0, 1):
             full = [n for n in state.board.nodes if can_place_settlement(state, n, setup=False, player_id=player_id)]
             assert mcts_bot._settlement_spots(state, player_id) == full
+
+
+def test_node_pips_cache_stays_bounded_under_concurrent_misses() -> None:
+    import sys
+    import threading
+
+    boards = [initialize_game(seed=100 + seed) for seed in range(40)]
+    node = next(iter(boards[0].board.nodes))
+    barrier = threading.Barrier(8)
+    errors: list[BaseException] = []
+    previous = sys.getswitchinterval()
+    sys.setswitchinterval(1e-6)  # interleave threads as finely as possible
+
+    def worker(offset: int) -> None:
+        try:
+            barrier.wait()
+            for round_ in range(20):
+                for index in range(offset, len(boards), 8):
+                    state = boards[(index + round_) % len(boards)]
+                    assert mcts_bot._node_pips_by_resource(state, node) == mcts_bot._compute_node_pips(state, node)
+                    assert len(mcts_bot._PIPS_CACHE) <= mcts_bot._PIPS_CACHE_BOARDS
+        except BaseException as exc:  # noqa: BLE001 - reported below
+            errors.append(exc)
+
+    try:
+        threads = [threading.Thread(target=worker, args=(offset,)) for offset in range(8)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+    finally:
+        sys.setswitchinterval(previous)
+    assert not errors, errors[0]
+    assert len(mcts_bot._PIPS_CACHE) <= mcts_bot._PIPS_CACHE_BOARDS

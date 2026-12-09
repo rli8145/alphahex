@@ -2303,6 +2303,7 @@ def _production_pips_by_resource(state: GameState, player_id: int) -> dict[Resou
 # is not considered), which clones share. Cache per layout, bounded to a few recent boards.
 _PIPS_CACHE: dict[int, tuple[Any, dict[int, dict[Resource, float]]]] = {}
 _PIPS_CACHE_BOARDS = 8
+_PIPS_CACHE_LOCK = threading.Lock()  # admission and eviction are atomic, so the bound holds
 
 
 def _node_pips_by_resource(state: GameState, node_id: int) -> dict[Resource, float]:
@@ -2310,13 +2311,14 @@ def _node_pips_by_resource(state: GameState, node_id: int) -> dict[Resource, flo
     layout = state.board.hexes
     entry = _PIPS_CACHE.get(id(layout))
     if entry is None or entry[0] is not layout:
-        if len(_PIPS_CACHE) >= _PIPS_CACHE_BOARDS:
-            try:  # concurrent decisions may race here; a race only costs a recompute
-                _PIPS_CACHE.pop(next(iter(_PIPS_CACHE)), None)
-            except (RuntimeError, StopIteration):
-                pass
-        entry = (layout, {})
-        _PIPS_CACHE[id(layout)] = entry
+        with _PIPS_CACHE_LOCK:
+            entry = _PIPS_CACHE.get(id(layout))
+            if entry is None or entry[0] is not layout:
+                _PIPS_CACHE.pop(id(layout), None)
+                while len(_PIPS_CACHE) >= _PIPS_CACHE_BOARDS:
+                    _PIPS_CACHE.pop(next(iter(_PIPS_CACHE)))
+                entry = (layout, {})
+                _PIPS_CACHE[id(layout)] = entry
     node_id = int(node_id)
     cached = entry[1].get(node_id)
     if cached is None:
