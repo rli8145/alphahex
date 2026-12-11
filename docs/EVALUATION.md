@@ -159,6 +159,12 @@ nodes, default 0); default play is unchanged from v3, but identities and digests
 Registry v5 (T3.4) adds `lookahead1` and `lookahead2` (`b=` branch limit, default 4):
 one- and two-ply chance-aware lookahead from the seat observation. The arena's
 `--deadline-s` gives both seats the same per-move deadline and is recorded in the run.
+Registry v6 (T3.3) adds the `widen` flag to `heuristic`/`mcts` specs, on by default:
+progressive widening in merit order, first-play urgency for unvisited moves, and MAIN
+priors from candidate scores. Default `heuristic` and `mcts` play changes, so v5 results
+for them do not reproduce at v6; `widen=0` reproduces the v5 search exactly (same
+decision goldens). Decision telemetry v2 adds `root_child_visits`, `root_coverage`, `max_depth`
+and `mean_depth` for decisions that ran a search.
 [T1.8 pilot report](baselines/pilot-post-bank.md)
 
 ### T2.5b observation-based agents

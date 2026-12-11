@@ -24,10 +24,10 @@ from catan_engine.observation import Observation, determinize
 from catan_engine.rules import apply_action
 from catan_engine.state import GameState
 
-AGENT_REGISTRY_VERSION = 5
+AGENT_REGISTRY_VERSION = 6
 _IDENTIFIER = re.compile(r"[a-z][a-z0-9_-]*")
 _HEURISTIC_OPTIONS = {"it": "iterations", "d": "rollout_depth", "b": "branch_limit"}
-_HEURISTIC_FLAGS = ("discard", "roads", "chance")
+_HEURISTIC_FLAGS = ("discard", "roads", "chance", "widen")
 _AGENT_NAMES = ("random", "greedy", "heuristic", "legacy", "mcts", "optimal", "nn", "lookahead1", "lookahead2")
 
 
@@ -200,7 +200,7 @@ def create_agent(
     Greedy and lookahead accept custom heuristic weights. Lookahead2 accepts
     a positive branch limit (b). Heuristic and MCTS search accept
     custom weights and an explicit value network. Both specs support discard,
-    roads and chance overrides (0 or 1). Without a network override,
+    roads, chance and widen overrides (0 or 1). Without a network override,
     heuristic uses weights only and MCTS loads the serving checkpoint, if any.
     Trainers can borrow an in-memory network held constant for a whole match
     with pin_value_network=False. Only local serving opts into reload.
