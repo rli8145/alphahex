@@ -1,7 +1,7 @@
 {
  "schema_version": 1,
  "generated_at": {
-  "commit": "459585b757f1f63761e113590112ffe91f11325d",
+  "commit": "0cca9aca035a75300601bbaf9caeee905fb67136",
   "rules_version": 4
  },
  "bot": "MCTSBot(iterations=2, rollout_depth=2, branch_limit=4), heuristic only",
@@ -140,7 +140,7 @@
      [
       [
        "edge_id",
-       1
+       16
       ]
      ]
     ]
@@ -283,13 +283,13 @@
  "games": {
   "0": {
    "winner": 1,
-   "plies": 96,
-   "actions_sha256": "9c9c9f2f4c79337e73c37b117452bb2435ba11af78912801fa041a5b11c8a079"
+   "plies": 146,
+   "actions_sha256": "f387ec831b48cc34e9a3b8f71bbeaf07c079321f9324a9ec222d6f46deaad738"
   },
   "1": {
-   "winner": 0,
-   "plies": 71,
-   "actions_sha256": "ef71a198a2e38f024383a8cddb915d219b2eaf04e27963b0fc544f03abbccdf9"
+   "winner": 1,
+   "plies": 126,
+   "actions_sha256": "2bf8653c280e954f4f7545061cd4c19268e0abb55d1a7a8632081e10f84a288f"
   }
  }
 }

@@ -155,7 +155,8 @@ def test_nn_features_for_the_opponent_hide_the_searchers_vp_cards(monkeypatch) -
     monkeypatch.setattr(mcts_bot, "extract_state_features", features)
     state = trade_heavy_state()
     set_dev_cards(state, 0, DevCard.VICTORY_POINT, 2)  # the searching seat's hidden VP
-    bot = MCTSBot(use_value_network=False, weights=DEFAULT_WEIGHTS, value_network=FakeNet(), iterations=12)
+    # Enough iterations for merit-ordered widening (T3.3) to reach the opponent's turn.
+    bot = MCTSBot(use_value_network=False, weights=DEFAULT_WEIGHTS, value_network=FakeNet(), iterations=40)
     bot.choose_action(create_observation(state, 0), get_legal_actions(state), random.Random(0))
     opponent_views = [entry for entry in seen if entry[0] == 1]
     own_views = [entry for entry in seen if entry[0] == 0]

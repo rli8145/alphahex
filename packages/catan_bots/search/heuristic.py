@@ -26,9 +26,13 @@ class HeuristicOptions:
     # T3.2 chance nodes (dice/steal/draw outcome children, exact-expectation previews).
     # Opt-in until T3.3/T3.5 show a gain at a real search budget.
     chance: bool = False
+    # T3.3 expansion and selection: progressive widening in merit order, first-play urgency
+    # for unvisited moves, and MAIN priors from candidate scores. Off reproduces the
+    # expand-all-first search with uniform MAIN priors.
+    widen: bool = False
 
 
-DEFAULT_HEURISTIC_OPTIONS = HeuristicOptions(discard=True, roads=True)
+DEFAULT_HEURISTIC_OPTIONS = HeuristicOptions(discard=True, roads=True, widen=True)
 
 
 def _road_endpoints(board: Board, edges: Iterable[int]) -> set[int]:
