@@ -1,5 +1,60 @@
 # T3.5 equal-time search comparison
 
+## Decision
+
+**Keep `mcts` as the local default.** `lookahead1` scored highest and
+cleared the required 52.5% lower bound against MCTS. Against greedy its
+lower bound was **52.439%**, missing the threshold by 0.061 percentage
+points. Both intervals exclude parity, but the practical margin against
+greedy remains inconclusive. Greedy also failed the two-opponent gate.
+The fixed sample is closed. A new promotion attempt needs fresh boards.
+
+Both challengers met the held-out latency and cap requirements. The
+incumbent exceeded 1.5 seconds 24 times, with a 1,645.537 ms maximum.
+Retention follows the preregistered fallback rule. **MCTS still needs a
+deadline fix** before it can meet the same maximum-latency requirement.
+No default, search behavior or registry identity changed.
+
+### Held-out results
+
+Each row uses 123 pairs on `heldout2` 20500–20622. Scores, 95% paired
+intervals, W–D–L and mean final VP differences are from A's perspective.
+All games finished, so finished-only scores equal the scores with caps.
+
+| A vs B | Score | 95% CI | W–D–L | VP margin | Pair variance |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `lookahead1` vs `mcts` | 60.6% | 54.1%–67.1% | 149–0–97 | +0.79 | 0.1240 |
+| `lookahead1` vs `greedy` | 57.7% | 52.4%–62.6% | 142–0–104 | +0.70 | 0.0944 |
+| `greedy` vs `mcts` | 57.3% | 51.6%–63.0% | 141–0–105 | +0.94 | 0.0971 |
+
+### Development screen
+
+Each row uses 24 pairs on `dev2` 25410–25433. These exploratory intervals
+have no adjustment for selecting the finalist. Widening and chance nodes
+remain opt-in. Neither outscored `lookahead1` across the two baselines.
+
+| A vs B | Score | 95% CI | W–D–L | VP margin | Pair variance |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `lookahead1` vs `greedy` | 60.4% | 50.0%–70.8% | 29–0–19 | +0.73 | 0.0865 |
+| `lookahead2` vs `greedy` | 39.6% | 25.0%–54.2% | 19–0–29 | -0.94 | 0.1300 |
+| `mcts` vs `greedy` | 54.2% | 39.6%–68.8% | 26–0–22 | -0.38 | 0.1504 |
+| `lookahead1` vs `mcts` | 70.8% | 58.3%–83.3% | 34–0–14 | +1.98 | 0.1069 |
+| `lookahead2` vs `mcts` | 50.0% | 37.5%–64.6% | 24–0–24 | +0.88 | 0.1304 |
+| `mcts:widen=1` vs `greedy` | 43.8% | 33.3%–54.2% | 21–0–27 | -0.85 | 0.0720 |
+| `mcts:chance=1` vs `greedy` | 41.7% | 29.2%–54.2% | 20–0–28 | -0.50 | 0.1014 |
+| `mcts:widen=1` vs `mcts` | 45.8% | 33.3%–60.4% | 22–0–26 | +0.42 | 0.1069 |
+| `mcts:chance=1` vs `mcts` | 54.2% | 39.6%–68.8% | 26–0–22 | +1.00 | 0.1286 |
+
+| Panel | Games | Finished | Turn caps | Action caps | Errors | Starting-seat wins | Complete replays |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Screen | 432 | 432 | 0 | 0 | 0 | 203 | 432 |
+| Confirmation | 738 | 738 | 0 | 0 | 0 | 373 | 738 |
+
+The [pilot JSON](search-comparison-T3.5.summary.json) records the screen
+in `pass1` and confirmation in `pass2`. It includes pair scores, seed lists,
+stop reasons, resolved settings and digests, and phase counts and timings.
+The [seed log](../EVALUATION.md#arena) records both blocks.
+
 ## Preregistered confirmation
 
 The development screen on `dev2` 25410–25433 selected **`lookahead1`** at
@@ -46,3 +101,160 @@ runner fallbacks, and no increase in either turn or action caps against the
 common third opponent compared with the incumbent. Also require no caps in
 the direct match against the incumbent. If neither qualifies, retain MCTS
 and report any latency violations even for the retained agent.
+
+## Agents and time control
+
+At the measured revision the local web used `create_agent("mcts", reload=True)`.
+With no serving checkpoint, the pinned arena `mcts` and `heuristic` had identical
+configs and model digest `e9f5148784c57ddfee020fde8876b853b3e7acd8b3065d050600b89031ca5a97`.
+Both enabled T2.8 retained-hand discards and viable-site roads. One row
+therefore covers both. Default MCTS uses depth 6, branch limit 6, widening
+off and chance nodes off. Its four-iteration setting applies to fixed work.
+Each opt-in variant changes only its named flag.
+
+Greedy scores actions in a sampled world. The one- and two-ply lookaheads
+evaluate chance outcomes, with branch limit 4 for two plies. All contestants
+use the acting seat's observation. Frozen `legacy` sees private state and
+ignores the deadline, so the timed panel excludes it. No behavior change
+triggered a fixed-work legacy comparison.
+
+The arena gives both seats the same **deadline**. MCTS typically spends
+about 1.4 s on a searched move, while the faster agents often finish in
+milliseconds. The clock includes the legal-list copy and agent call,
+including initial ranking. It excludes referee legal generation, observation
+construction and HTTP overhead. The local human game uses fixed work.
+After T3.6 and T3.7 the web pins `mcts` per game and allows a deadline in
+spectator sessions. These measurements cover the arena decision only.
+
+### Decision latency
+
+All decisions including forced moves are pooled per agent within each
+panel. An overrun occurs at or after 1,500 ms. Every overrun here triggered
+the runner's first-legal-action fallback. There were no late proven wins,
+telemetry errors or reported determinization fallbacks. The scores include
+the substituted moves.
+
+| Panel | Agent | Decisions | p95 ms | Max ms | Overruns | Fallbacks |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Screen | `greedy` | 39,705 | 14.083 | 1053.184 | 0 | 0 |
+| Screen | `lookahead1` | 16,832 | 12.783 | 235.741 | 0 | 0 |
+| Screen | `lookahead2` | 16,893 | 36.623 | 1405.332 | 0 | 0 |
+| Screen | `mcts` | 40,140 | 1400.813 | 1652.922 | 28 | 28 |
+| Screen | `mcts:widen=1` | 15,828 | 1400.912 | 1739.400 | 17 | 17 |
+| Screen | `mcts:chance=1` | 15,830 | 1401.078 | 1639.088 | 13 | 13 |
+| Confirmation | `greedy` | 79,695 | 13.344 | 820.206 | 0 | 0 |
+| Confirmation | `lookahead1` | 81,089 | 12.541 | 271.529 | 0 | 0 |
+| Confirmation | `mcts` | 79,347 | 1400.654 | 1645.537 | 24 | 24 |
+
+### Phase detail
+
+Cells give p95 / maximum in milliseconds. Screen columns use the two
+opt-in flags as shorthand for the respective MCTS variants.
+
+**Screen**
+
+| Phase | `greedy` | `lookahead1` | `lookahead2` | `mcts` | `widen=1` | `chance=1` |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| DISCARD | 0.243 / 0.884 | 3.796 / 18.830 | 17.960 / 19.469 | 5.949 / 16.404 | 5.421 / 106.091 | 5.767 / 119.949 |
+| MAIN | 15.572 / 1053.184 | 17.380 / 235.741 | 60.823 / 1405.332 | 1401.055 / 1652.116 | 1401.178 / 1739.400 | 1401.558 / 1639.088 |
+| MOVE_ROBBER | 12.716 / 88.430 | 10.211 / 138.384 | 10.761 / 165.298 | 1401.810 / 1652.922 | 1402.443 / 1571.756 | 1402.254 / 1558.544 |
+| ROLL | 0.010 / 1.590 | 0.009 / 0.087 | 0.009 / 1.429 | 0.081 / 24.601 | 0.087 / 44.029 | 0.079 / 4.170 |
+| SETUP_ROAD | 2.983 / 7.908 | 2.921 / 10.870 | 11.216 / 70.479 | 1401.682 / 1480.318 | 1402.841 / 1486.005 | 1401.718 / 1467.719 |
+| SETUP_SETTLEMENT | 27.002 / 101.296 | 10.736 / 27.788 | 9.023 / 31.037 | 1402.223 / 1496.951 | 1402.337 / 1437.420 | 1401.855 / 1629.385 |
+| STEAL | 0.010 / 0.493 | 0.009 / 0.046 | 0.009 / 0.108 | 0.102 / 4.418 | 0.110 / 4.639 | 0.102 / 5.321 |
+
+**Confirmation**
+
+| Phase | `greedy` | `lookahead1` | `mcts` |
+| --- | ---: | ---: | ---: |
+| DISCARD | 0.272 / 27.788 | 4.529 / 96.475 | 5.247 / 126.274 |
+| MAIN | 14.885 / 820.206 | 17.374 / 271.529 | 1400.819 / 1557.005 |
+| MOVE_ROBBER | 11.800 / 129.796 | 9.883 / 105.627 | 1400.989 / 1645.537 |
+| ROLL | 0.009 / 1.270 | 0.008 / 0.840 | 0.071 / 5.087 |
+| SETUP_ROAD | 2.494 / 19.663 | 2.476 / 79.028 | 1400.960 / 1490.807 |
+| SETUP_SETTLEMENT | 25.990 / 181.484 | 10.655 / 85.141 | 1401.435 / 1513.308 |
+| STEAL | 0.009 / 0.484 | 0.008 / 2.028 | 0.078 / 7.631 |
+
+Screen fallback counts by phase were 23 MAIN and 5 MOVE_ROBBER for MCTS,
+16 MAIN and 1 MOVE_ROBBER for widening, and 9 MAIN, 2 MOVE_ROBBER and 2
+SETUP_SETTLEMENT for chance nodes. Held-out MCTS had 17 MAIN, 6 MOVE_ROBBER
+and 1 SETUP_SETTLEMENT. All other counts were zero. The search lane should
+investigate long steps near the soft deadline, especially during MAIN.
+
+### Search telemetry
+
+Means below cover MAIN decisions with completed iterations, from the
+archived decision telemetry. Widening reached greater depth on this screen
+without improving its score against the incumbent.
+
+| Panel | Search | Decisions | Iterations | Max depth | Mean depth | Root coverage |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Screen | `mcts` | 14,086 | 164.5 | 8.27 | 4.65 | 99.98% |
+| Screen | `mcts:widen=1` | 5,537 | 179.5 | 13.58 | 6.56 | 98.87% |
+| Screen | `mcts:chance=1` | 5,886 | 119.7 | 4.37 | 2.76 | 99.89% |
+| Confirmation | `mcts` | 28,473 | 183.6 | 8.77 | 4.91 | 99.99% |
+
+## Provenance
+
+- Screen commit `9c5fbe604dd03d51ed03c292bf5be0b9d1d37319`. Confirmation
+  used [the original preregistration commit](https://github.com/rli8145/alphahex/commit/c3381fcacc2c1091222735715709425ffdc5dc6f),
+  which changed only this report and the seed log. The publication branch
+  was subsequently rebased onto `dev`. Both panels used pre-T3.6 bot code.
+- Rules v4, chance v2, observation v3, replay v2, agent registry v6,
+  decision telemetry v2, runner telemetry v1, suite v4, arena report v5,
+  pilot summary v1.
+- December 11–12, 2026, Toronto time. Windows, Python 3.12.3, Ryzen 5 3600,
+  eight workers, one arena at a time, one BLAS thread per worker. Other
+  processes shared the host. Timed outcomes can change with scheduling.
+- An unexpected Windows shutdown interrupted the screen after all 48
+  `lookahead1` vs `mcts` game records and replays were written. The run
+  summary was rebuilt with the pinned arena's `_summarize` on those
+  original seat pairs. No games were replaced. Across both panels we
+  checked complete replay coverage, clean Git metadata, agent identities,
+  decision actors and phases against the game records. Each local replay
+  is identified by the JSON's `run_dir` plus `replays/<seed>-a<seat>.json`.
+  Archives contain private state and remain untracked.
+
+### Reproduction
+
+Run in Git Bash from a clean checkout at the measured code revision with
+no serving checkpoint. Use a fresh output root. The seat swap preserves
+the board, starting player and environment streams. Agent randomness is
+separate. The second pass here reproduces an already used benchmark.
+
+```bash
+export PYTHONPATH="$PWD/packages"
+export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1
+python -c 'import catan_eval.arena; print(catan_eval.arena.__file__)'
+root=data/eval/T3.5
+screen=()
+confirm=()
+while read -r stage a b slug; do
+  dir="$root/$stage/$slug"
+  if [[ $stage == screen ]]; then
+    suite=dev2 start=25410 pairs=24
+    screen+=("$dir")
+  else
+    suite=heldout2 start=20500 pairs=123
+    confirm+=(--follow-up "$dir")
+  fi
+  python -m catan_eval.arena --agent-a "$a" --agent-b "$b" --suite "$suite" \
+    --seed-start "$start" --pairs "$pairs" --deadline-s 1.5 --workers 8 \
+    --target-vp 15 --max-turns 300 --max-actions 60000 --output-dir "$dir" || exit 1
+done <<'PANEL'
+screen lookahead1 greedy l1-g
+screen lookahead2 greedy l2-g
+screen mcts greedy m-g
+screen lookahead1 mcts l1-m
+screen lookahead2 mcts l2-m
+screen mcts:widen=1 greedy w-g
+screen mcts:chance=1 greedy c-g
+screen mcts:widen=1 mcts w-m
+screen mcts:chance=1 mcts c-m
+confirm lookahead1 mcts f-m
+confirm lookahead1 greedy f-g
+confirm greedy mcts g-m
+PANEL
+python -m catan_eval.pilot "${screen[@]}" "${confirm[@]}" \
+  --output "$root/panel.json" --tables "$root/tables.md"
+```

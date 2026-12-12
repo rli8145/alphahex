@@ -129,7 +129,7 @@ seed list. The Markdown report shows the inclusive range.
 | `dev` | 10000–10499 | Exhausted by exploratory runs through 2026-12-09. Use for reproduction. |
 | `dev2` | 25000–29999 | Use for new exploratory and paired development arenas. |
 | `heldout` | 20000–20499 | Reserved for held-out benchmarks. Seeds 20000–20127 and 20498–20499 are used. T4.6 starts at 20128. |
-| `heldout2` | 20500–24999 | Reserved for new held-out benchmarks. T3.5 starts at 20500. |
+| `heldout2` | 20500–24999 | T3.5 used 20500–20622. The next free seed is 20623. |
 
 Suite version 3 adds `dev2` and version 4 adds `heldout2`. The pilot reader accepts
 suite versions 2 through 4. Existing seed ranges remain selectable. All arena
@@ -181,7 +181,8 @@ one- and two-ply chance-aware lookahead from the seat observation. The arena's
 `--deadline-s` gives both seats the same per-move deadline and is recorded in the run.
 Registry v6 (T3.3) adds the `widen` flag to `heuristic`/`mcts` specs, default 0. `widen=1`
 turns on progressive widening in merit order, first-play urgency for unvisited moves, and
-MAIN priors from candidate scores. It stays opt-in until T3.5 shows a gain at equal time.
+MAIN priors from candidate scores. It stays opt-in after T3.5, where it scored 45.8%
+against the default on the development screen.
 Default play is unchanged from v5: at fixed work the default makes the same decisions as
 the v5 search (the v5 decision goldens). Identities and digests differ because `widen` is
 always listed. Decision telemetry v2 adds `root_child_visits`, `root_coverage`,
