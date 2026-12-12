@@ -1,0 +1,13 @@
+import json
+
+from catan_eval.arena import SUITES
+from catan_ml import cycle_contract as contract
+
+
+def test_cycle_suites():
+    assert contract.SELF_PLAY_VERSION == 1
+    seeds = [s for block in contract.SEEDS.values() for s in block]
+    reserved = set(range(60000, 70000))
+    assert len(seeds) == len(set(seeds)) and set(seeds) <= reserved
+    assert all(reserved.isdisjoint(suite) for suite in SUITES.values())
+    assert contract.Position.__required_keys__ == {"chooser", "other", "search"}
