@@ -19,6 +19,9 @@ class _RngBot:
     def __init__(self):
         self.choices = []
 
+    def describe(self):
+        return {"registry_version": 0, "name": "rng", "spec": "rng", "config": {}, "model_digest": None}
+
     def choose_action(self, observation, legal_actions, rng):
         assert "_state" not in observation and "state" not in observation  # seat observation only
         assert "observation_version" in observation
@@ -48,7 +51,7 @@ def _bot_turn_game(client, env_seed: int, deck_seed: int, agent_seed: int) -> st
 
 def test_bot_choice_ignores_hidden_environment_randomness(client, monkeypatch):
     bot = _RngBot()
-    monkeypatch.setattr(routes_games, "_BOT", bot)
+    monkeypatch.setattr(routes_games, "_new_agent", lambda: bot)
     games = [_bot_turn_game(client, env_seed, deck_seed, agent_seed=7) for env_seed, deck_seed in ((1, 1), (99, 5))]
     states = [routes_games._games[game_id].state for game_id in games]
     assert observation_to_dict(create_observation(states[0], 1)) == observation_to_dict(create_observation(states[1], 1))
@@ -59,7 +62,7 @@ def test_bot_choice_ignores_hidden_environment_randomness(client, monkeypatch):
 
 def test_agent_seed_drives_the_bot_rng(client, monkeypatch):
     bot = _RngBot()
-    monkeypatch.setattr(routes_games, "_BOT", bot)
+    monkeypatch.setattr(routes_games, "_new_agent", lambda: bot)
     for agent_seed in range(6):
         game_id = _bot_turn_game(client, env_seed=1, deck_seed=1, agent_seed=agent_seed)
         assert client.post("/games/bot-step", json={"game_id": game_id, "ply": 0}).status_code == 200

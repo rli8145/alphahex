@@ -66,10 +66,14 @@ Key properties:
   world with the RNG supplied by its caller. The eval runner supplies separate
   RNG streams for each agent and the game. It gives a private state snapshot
   only to the frozen `legacy` adapter for historical comparisons.
-- **The bot is a module-level singleton** (`_BOT = create_agent("mcts", reload=True)`) using
-  `MCTSBot()` defaults: 4 iterations, rollout depth 6, branch limit 6. It loads
-  the NN only if `packages/catan_bots/mcts_value_network.json` exists *and* is
-  marked `training.serving_ready`. That file is gitignored and listed in
+- **Each live game pins its own agent** (`create_agent("mcts")`, one per bot seat)
+  when `/games/new` creates it (T3.6). It uses `MCTSBot()` defaults: 4
+  iterations, rollout depth 6 and branch limit 6. It loads the NN once, at
+  creation, and only if `packages/catan_bots/mcts_value_network.json` exists
+  *and* is marked `training.serving_ready`. It never reloads mid-match, and games
+  share no agent or decision state. An unusable checkpoint makes `/games/new`
+  return 503. Bot-step analysis goes only to spectator (bot-vs-bot) sessions; see
+  [API.md](API.md#bot-decision-analysis). That file is gitignored and listed in
   `.vercelignore`, so production always runs the heuristic-only search. The
   heuristic weights file `mcts_weights.json` is also excluded, so production uses
   the hard-coded `EvaluationWeights()` defaults.

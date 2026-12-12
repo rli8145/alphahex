@@ -170,10 +170,14 @@ checkpoints) have no converter.
 - Trainer and agent registry (`mcts` without reload): raise. If the live file is
   rejected, `train_mcts_nn` stops without overwriting it; pass `--fresh` to
   replace it.
-- The web server's playing bot and default `MCTSBot()`: log the error and play
-  heuristic-only. A rejected publish during hot reload keeps the network already
-  loaded. `/bots/version` describes the file on disk and reports the error as
-  `checkpoint_error`.
+- Live games (`/games/new`): each game pins its agent and model at creation
+  (`mcts` without reload). A rejected file makes `/games/new` log the error and
+  return 503 without the details. A model published mid-match reaches only games
+  created after it. `/bots/version` describes the file on disk and reports the
+  error as `checkpoint_error`.
+- Default `MCTSBot()` (direct use, outside the registry): logs the error and
+  plays heuristic-only. A rejected publish during hot reload keeps the network
+  already loaded.
 - `/games/bot-match` with an `mcts` bot (the default): no fallback. It logs the
   error and returns 503 without the details.
 - Historical-opponent pool: log the error and skip the file.
