@@ -48,3 +48,20 @@ class ModelManifest(TypedDict):
     version: int
     policy_sha256: str
     value_sha256: str
+
+
+CYCLE_VERSION = 1
+
+
+class CycleSummary(TypedDict):
+    """Only a complete, passing confirmation may promote, including cycle one."""
+
+    version: int
+    dataset: dict
+    curves: dict
+    models: dict
+    offline: dict
+    protocol: dict
+    matches: list[dict]
+    decision: Literal["retain", "promote"]
+    reasons: list[str]

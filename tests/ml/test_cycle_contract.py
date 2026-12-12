@@ -23,3 +23,10 @@ def test_manifest():
     manifest = contract.ModelManifest(version=1, policy_sha256="a"*64, value_sha256="b"*64)
     assert json.loads(json.dumps(manifest))["version"] == contract.MANIFEST_VERSION
     assert manifest.keys() == contract.ModelManifest.__required_keys__
+
+
+def test_cycle_summary():
+    summary = contract.CycleSummary(version=1, dataset={}, curves={}, models={}, offline={},
+                                    protocol={}, matches=[], decision="retain", reasons=["incomplete"])
+    assert summary.keys() == contract.CycleSummary.__required_keys__
+    assert json.loads(json.dumps(summary))["version"] == contract.CYCLE_VERSION
