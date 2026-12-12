@@ -11,7 +11,8 @@ store keyed by `game_id` with a compare-and-swap on `ply` for each move.
 | Method & path | Body / query | Returns | Notes |
 | --- | --- | --- | --- |
 | `GET /health` | - | `{status}` | |
-| `POST /games/new` | `{spectator?}` | `{game_id, ply, observation, legal_actions, winner}` | The server chooses a private seed, generates the board and pins each bot seat's agent (spec and model). `spectator: true` makes both seats bots (watch mode). Returns HTTP 503 if the serving checkpoint is unusable |
+| `GET /games/agents` | - | `{watch_version, registry_version, agents}` | Local watch picker. Each entry lists a playable name and its spec options |
+| `POST /games/new` | `{spectator?, agents?, deadline_s?}` | `{game_id, ply, observation, legal_actions, winner}` plus watch fields for spectators | The server chooses a private seed, generates the board and pins each bot seat's agent (spec and model). Returns HTTP 503 if the serving checkpoint is unusable |
 | `POST /games/action` | `{game_id, ply, action}` | Same live fields plus `action` | Applies a human action. Records the game in Postgres when it ends |
 | `POST /games/bot-step` | `{game_id, ply}` | Same live fields plus `action` and `analysis` | Advances the current bot seat with its pinned agent. `analysis` is filled only in spectator sessions. Returns HTTP 409 on a human move, and `action: null, analysis: null` for a completed game |
 | `POST /games/bot-match` | `{bot_a, bot_b, games, seed}` | simulator summary + per-game results | **No upper bound on `games`**. Writes replay files (fails on read-only FS) |
@@ -33,10 +34,47 @@ HTTP 409. Live endpoints return HTTP 503 on Vercel and reject unknown body
 fields with HTTP 422 in local play. Cross-origin requests to `/games/*` are
 allowed from `http://localhost:5173` and `http://127.0.0.1:5173`.
 
+## Local live watch (watch_version 1)
+
+Start the local API as above and run `npm ci` and `npm run dev` in `web/`.
+Choose **Watch live** at `http://localhost:5173`. Pick two agents and click
+**Start match**. The match opens paused at ply 0. **Step** advances one action.
+**Play** requests one action at a time. Speed changes the delay between requests
+and **Max** removes the delay. Pausing lets a pending move finish. Hover over
+or focus a candidate to locate it on the board. No replay flag is needed.
+
+Example `POST /games/new` body (omit `deadline_s` for fixed work):
+
+```json
+{"spectator": true, "agents": ["heuristic:it=2,d=1,b=3", "greedy"], "deadline_s": 1.5}
+```
+
+Watch sessions are bounded so one bot step can't tie up the local server: `deadline_s` must be finite and between 0 and 60, and a spec whose `iterations`, `rollout_depth` or `branch_limit` exceeds 2000, 50 or 64 is rejected with HTTP 422.
+
+- `agents` takes two registry specs in seat order. Omit it to use the live
+  default for both seats. `GET /games/agents` returns entries like
+  `{"name":"lookahead2","options":{"b":"positive_integer"}}`. A `flag` accepts
+  0 or 1. Omitted options use registry defaults. `optimal` resolves to `mcts`.
+  The reserved `nn` spec is unavailable. Invalid specs return HTTP 400 and
+  malformed arrays return HTTP 422. Human games reject watch settings.
+- Watch responses carry `watch_version: 1` and `hands`, a seat-ordered array
+  with the same fields as `final_reveal`. The observation stays at v3 and
+  `legal_actions` is empty. The seed and deck order stay on the server.
+  Only the frozen `legacy` agent receives a detached private snapshot, as in
+  the evaluation runner. Other agents receive their own seat observations.
+- The creation response also includes `agents` (two pinned identities with
+  `spec`, `registry_version`, `model_digest` as in analysis) and `deadline_s`.
+  A finite nonnegative deadline applies to each decision in both seats, after
+  legal actions and the observation are ready. This is cooperative. Agents
+  such as legacy may run past it. As in the runner, a late decision falls back
+  to the first legal action unless it is a verified, chance-free immediate win.
+  Zero skips the agent. Each applied bot step reports `deadline_fallback`.
+  On fallback the analysis describes the applied action without stale candidates.
+
 ## Bot decision analysis
 
 Each live game pins one agent per bot seat when `/games/new` creates it: the
-registry spec (`mcts`), weights and serving model at that moment. The game keeps
+registry spec, weights and serving model at that moment. The game keeps
 those agents to the end. A model published mid-match is never loaded into them;
 games created after the publish pin the new model. Games never share an agent or
 its decision state.
@@ -46,8 +84,7 @@ creates a bot-vs-bot watch session. Both seats are bots, `/games/action` returns
 HTTP 400 and finished sessions aren't recorded in the game history. Its
 `/games/bot-step` responses carry the move's `analysis`. A game with a human seat
 always gets `analysis: null`, because the analysis shows what the bot considered,
-including development cards in its hidden hand that it didn't play. Spectator
-sessions show seat 0's live view for now; the full watch view is T3.7.
+including development cards in its hidden hand that it didn't play.
 
 `analysis` is `DecisionAnalysis` (`analysis_version` 1,
 `packages/catan_bots/search/analysis.py`). Every key is always present, and a

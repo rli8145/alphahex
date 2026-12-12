@@ -4,12 +4,19 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+WATCH_VERSION = 1
+
 
 class NewGameRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     # A bot-vs-bot watch session: both seats are bots and bot steps return the full analysis.
     spectator: bool = False
+    # Seat order. Omit to pin the usual live agent in both seats.
+    agents: tuple[str, str] | None = None
+    # Range and finiteness are checked in the route: a validation error that echoes an
+    # infinite input can't be serialized, so it would surface as a 500 instead of a 422.
+    deadline_s: float | None = Field(default=None, strict=True)
 
 
 class BotStepRequest(BaseModel):

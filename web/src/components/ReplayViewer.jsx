@@ -2,26 +2,16 @@ import React, { useEffect, useMemo, useState } from "react";
 import { getReplay, getReplayStates, listReplays } from "../api.js";
 import { actionLabel, DEV_CARD_META, RESOURCE_META } from "../format.js";
 import ActionLog from "./ActionLog.jsx";
-import BankPanel from "./BankPanel.jsx";
 import Board from "./Board.jsx";
-import PlayerPanel from "./PlayerPanel.jsx";
+import { PlaybackControls, PLY_MS, seatNames, SpectatorHands } from "./Spectator.jsx";
 
 const FRAME_BATCH = 16;
-const PLY_MS = 800;
 const STOP_LABELS = {
   finished: "Finished",
   turn_cap: "Turn limit reached",
   action_cap: "Action limit reached",
   error: "Recording stopped with an error",
 };
-
-function seatNames(agents) {
-  const names = [0, 1].map((seat) => {
-    const agent = agents?.[seat];
-    return (typeof agent === "string" ? agent : agent?.name ?? agent?.spec) || `Seat ${seat}`;
-  });
-  return names[0] === names[1] ? names.map((name, seat) => `${name} (seat ${seat})`) : names;
-}
 
 function resultLabel(result, names) {
   if (names[result.winner]) return `${names[result.winner]} won`;
@@ -187,23 +177,16 @@ function ReplayPlayback({ replayId }) {
             disabled={lastPly === 0}
             onChange={(event) => seek(Number(event.target.value))}
           />
-          <div className="replay-transport">
-            <button className="btn-secondary" disabled={ply === 0} onClick={() => seek(ply - 1)}>
-              Previous
-            </button>
-            <button className="btn-primary" disabled={lastPly === 0 || !!currentFrameError} onClick={togglePlayback}>
-              {playing ? "Pause" : ply === lastPly && lastPly !== 0 ? "Replay" : "Play"}
-            </button>
-            <button className="btn-secondary" disabled={ply === lastPly} onClick={() => seek(ply + 1)}>
-              Next
-            </button>
-            <label className="replay-speed">
-              Speed
-              <select value={speed} onChange={(event) => setSpeed(Number(event.target.value))}>
-                {[0.5, 1, 2, 4].map((rate) => <option key={rate} value={rate}>{rate}×</option>)}
-              </select>
-            </label>
-          </div>
+          <PlaybackControls
+            playing={playing}
+            togglePlayback={togglePlayback}
+            playDisabled={lastPly === 0 || !!currentFrameError}
+            restart={ply === lastPly && lastPly !== 0}
+            previous={ply === 0 ? null : () => seek(ply - 1)}
+            next={ply === lastPly ? null : () => seek(ply + 1)}
+            speed={speed}
+            setSpeed={setSpeed}
+          />
           {loadingFrame && <p role="status">Loading ply {ply}…</p>}
           {currentFrameError && (
             <>
@@ -222,19 +205,7 @@ function ReplayPlayback({ replayId }) {
       </section>
       {state && (
         <>
-          <aside className="replay-players" aria-label="Spectator hands">
-            {names.map((name, seat) => (
-              <PlayerPanel
-                key={seat}
-                state={state}
-                playerId={seat}
-                targetVp={state.config.target_vp}
-                playerName={name}
-                spectator
-              />
-            ))}
-            <BankPanel state={state} />
-          </aside>
+          <SpectatorHands state={state} names={names} />
           <ActionLog entries={entries.slice(0, framePly)} emptyMessage="No actions yet." />
         </>
       )}

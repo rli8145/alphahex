@@ -57,8 +57,23 @@ function buildPorts(board, nodes) {
   return ports;
 }
 
+function MovePreview({ layout, action }) {
+  const { node_id, edge_id, edge_ids, hex_id, robber_hex_id } = action.payload;
+  const node = layout.nodes[node_id];
+  const hex = layout.hexes.find((item) => item.id === (hex_id ?? robber_hex_id));
+  const edges = layout.edges.filter((edge) => edge.id === edge_id || edge_ids?.includes(edge.id));
+  return (
+    <g pointerEvents="none" fill="none" stroke="#fff6ad" strokeWidth="4" className="watch-preview">
+      {node && <circle cx={node.x} cy={node.y} r="17" />}
+      {hex && <polygon points={hexPoints(hex.x, hex.y, SIZE - 4)} />}
+      {edges.map(({ id, mx, my }) => <circle key={id} cx={mx} cy={my} r="14" />)}
+    </g>
+  );
+}
+
 export default function Board({
   state,
+  previewAction,
   highlight = { nodes: new Set(), cities: new Set(), edges: new Set(), hexes: new Set() },
   pendingMark = null,
   selectedEdgeId = null,
@@ -296,6 +311,7 @@ export default function Board({
           />
         );
       })}
+      {previewAction && <MovePreview action={previewAction} layout={layout} />}
     </svg>
 
     {anchor && pendingPrompt && (
