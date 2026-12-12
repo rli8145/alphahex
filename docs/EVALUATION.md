@@ -129,7 +129,7 @@ seed list. The Markdown report shows the inclusive range.
 | `dev` | 10000–10499 | Exhausted by exploratory runs through 2026-12-09. Use for reproduction. |
 | `dev2` | 25000–29999 | Use for new exploratory and paired development arenas. |
 | `heldout` | 20000–20499 | Reserved for held-out benchmarks. Seeds 20000–20127 and 20498–20499 are used. T4.6 starts at 20128. |
-| `heldout2` | 20500–24999 | Reserved for new held-out benchmarks. T3.5 starts at 20500. |
+| `heldout2` | 20500–24999 | T3.5 and its follow-up cover 20500–20868. The next free seed is 20869. |
 
 Suite version 3 adds `dev2` and version 4 adds `heldout2`. The pilot reader accepts
 suite versions 2 through 4. Existing seed ranges remain selectable. All arena
@@ -141,7 +141,9 @@ each new held-out comparison.
 
 | Task | Seeds | Use |
 | --- | --- | --- |
-| T3.5 | Starting at 20500 | Equal-deadline confirmation. Exact blocks depend on development sizing. |
+| T3.5 | 20500–20622 | `lookahead1` vs `mcts`, `lookahead1` vs `greedy` and `greedy` vs `mcts` on the same 123 boards, `--deadline-s 1.5` |
+| T3.5 follow-up | 20623–20745 | `lookahead1` vs `mcts`, 123 pairs, `--deadline-s 1.5` |
+| T3.5 follow-up | 20746–20868 | `lookahead1` vs `greedy`, 123 pairs, `--deadline-s 1.5` |
 
 **`dev2` seed log.** Allocate a contiguous, non-overlapping block per task and
 record the task and inclusive range here.
@@ -163,10 +165,11 @@ record the task and inclusive range here.
 | T3.3 | 25320–25359 | Two uncommitted tuning variants vs `mcts:widen=0`, `--deadline-s 0.5` |
 | T3.3 | 25360–25379 | `mcts:widen=1,chance=1` vs `mcts:widen=0`, `--deadline-s 0.5` |
 | T3.3 | 25380–25409 | `mcts:widen=1` vs `mcts:widen=0`, fixed work (extends 25200–25219) |
+| T3.5 | 25410–25433 | `lookahead1`, `lookahead2`, `mcts:widen=1` and `mcts:chance=1` each vs both `greedy` and `mcts`, plus `mcts` vs `greedy`, `--deadline-s 1.5` |
 | T2.10 | 26000–26009 | T1.8 round robin, fixed work and `--deadline-s 1.5` |
 | T2.10 | 26010–26019 | `mcts`, `lookahead1` and `lookahead2` vs `greedy`, fixed work and `--deadline-s 1.5` |
 
-The next free block starts at 25410 (T3.3 is done, so 25410–25999 is free). T2.10 holds
+The next free block starts at 25434 (25434–25999 is free). T2.10 holds
 26000–26999; its next free seed is 26020.
 
 The T1.8 pilot's `greedy` and `heuristic`
@@ -180,7 +183,8 @@ one- and two-ply chance-aware lookahead from the seat observation. The arena's
 `--deadline-s` gives both seats the same per-move deadline and is recorded in the run.
 Registry v6 (T3.3) adds the `widen` flag to `heuristic`/`mcts` specs, default 0. `widen=1`
 turns on progressive widening in merit order, first-play urgency for unvisited moves, and
-MAIN priors from candidate scores. It stays opt-in until T3.5 shows a gain at equal time.
+MAIN priors from candidate scores. It stays opt-in after T3.5, where it scored 45.8%
+against the default on the development screen.
 Default play is unchanged from v5: at fixed work the default makes the same decisions as
 the v5 search (the v5 decision goldens). Identities and digests differ because `widen` is
 always listed. Decision telemetry v2 adds `root_child_visits`, `root_coverage`,
@@ -191,6 +195,7 @@ win probability), and lists `stopped_by_deadline`. The change is additive: v2 re
 telemetry lacks these keys and stays readable.
 [T1.8 pilot report](baselines/pilot-post-bank.md)
 · [T2.10 final-rules pilot report](baselines/pilot-final-rules.md)
+· [T3.5 equal-time comparison](baselines/search-comparison-T3.5.md)
 
 ### T3.3 expansion and selection
 
