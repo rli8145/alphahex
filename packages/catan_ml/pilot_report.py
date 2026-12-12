@@ -9,8 +9,8 @@ from statistics import variance
 from catan_engine.observation import create_observation
 from catan_engine.replay import decode_replay, reconstruct
 from catan_engine.rules import get_legal_actions
-from catan_eval.agents import PILOT_AGENTS, create_agent
-from catan_eval.arena import ARENA_REPORT_VERSION, SUITE_VERSION, _summarize
+from catan_eval.agents import PILOT_AGENTS
+from catan_eval.arena import ARENA_REPORT_VERSION, SUITE_VERSION, _summarize, create_agent
 from catan_eval.pilot import _pair_scores, sample_sizes
 from catan_ml.observation_features import FEATURE_NAMES, extract_observation_features
 from catan_ml.pilot_contract import PILOT_VERSION
