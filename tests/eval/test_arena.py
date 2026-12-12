@@ -386,13 +386,13 @@ def test_arena_rejects_invalid_deadline_before_creating_output(tmp_path, deadlin
 
 
 def test_arena_suites_are_pairwise_disjoint_and_clear_of_pilot_training_seeds():
+    assert arena.SUITES["heldout2"] == tuple(range(20_500, 25_000))
     suites = list(arena.SUITES.values())
     for index, seeds in enumerate(suites):
         for other in suites[index + 1:]:
             assert set(seeds).isdisjoint(other)
     # ML pilots train from these blocks (value 30000+, policy train 40000+ and validation 41000+).
-    pilot_starts = {30_000, 40_000, 41_000}
-    assert not pilot_starts & {seed for seeds in suites for seed in seeds}
+    assert all(seed < 30_000 for seeds in suites for seed in seeds)
 
 
 def test_dev2_cli_writes_paired_games_and_versioned_summary(tmp_path):
@@ -407,17 +407,17 @@ def test_dev2_cli_writes_paired_games_and_versioned_summary(tmp_path):
 
     for filename in ("summary.json", "config.json"):
         metadata = json.loads((output / filename).read_text(encoding="utf-8"))
-        assert (metadata["suite"], metadata["suite_version"]) == ("dev2", 3)
+        assert (metadata["suite"], metadata["suite_version"]) == ("dev2", 4)
         assert metadata["seeds"] == [25_000, 25_001]
     assert [(game["seed"], game["a_seat"]) for game in _games(output)] == [
         (25_000, 0), (25_000, 1), (25_001, 0), (25_001, 1),
     ]
     matchup, = pilot.build_summary([output])["pass1"]["matchups"]
-    assert (matchup["suite"], matchup["suite_version"]) == ("dev2", 3)
+    assert (matchup["suite"], matchup["suite_version"]) == ("dev2", 4)
 
 
 def test_unknown_suite_is_rejected_in_api_and_cli(capsys):
-    with pytest.raises(ValueError, match="unknown suite 'other'; choose one of: dev, dev2, heldout"):
+    with pytest.raises(ValueError, match="unknown suite 'other'; choose one of: dev, dev2, heldout, heldout2"):
         arena.run_arena("random", "greedy", suite="other")
     with pytest.raises(SystemExit) as error:
         arena.main(["--agent-a", "random", "--agent-b", "greedy", "--suite", "other"])

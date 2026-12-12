@@ -129,13 +129,19 @@ seed list. The Markdown report shows the inclusive range.
 | `dev` | 10000–10499 | Exhausted by exploratory runs through 2026-12-09. Use for reproduction. |
 | `dev2` | 25000–29999 | Use for new exploratory and paired development arenas. |
 | `heldout` | 20000–20499 | Reserved for held-out benchmarks. Seeds 20000–20127 and 20498–20499 are used. T4.6 starts at 20128. |
+| `heldout2` | 20500–24999 | Reserved for new held-out benchmarks. T3.5 starts at 20500. |
 
-Suite version 3 adds `dev2`. The pilot reader accepts summaries from both suite
-versions 2 and 3, and the existing `dev` and `heldout` ranges remain selectable.
-The `dev2` range fits between the held-out allocation and the value pilot's
-training seeds starting at 30000. The policy pilot starts training at 40000 and
-validation at 41000. The range is clear of the tracked seed allocations in
-source, tests and reports.
+Suite version 3 adds `dev2` and version 4 adds `heldout2`. The pilot reader accepts
+suite versions 2 through 4. Existing seed ranges remain selectable. All arena
+suites end before the value pilot's training seeds starting at 30000 and the
+policy pilot's training and validation seeds starting at 40000 and 41000.
+
+**`heldout2` seed log.** Record the inclusive range and matchup before running
+each new held-out comparison.
+
+| Task | Seeds | Use |
+| --- | --- | --- |
+| T3.5 | Starting at 20500 | Equal-deadline confirmation. Exact blocks depend on development sizing. |
 
 **`dev2` seed log.** Allocate a contiguous, non-overlapping block per task and
 record the task and inclusive range here.

@@ -20,8 +20,8 @@ PRE_DEADLINE_ARENA_REPORT_VERSION = 4
 SUPPORTED_ARENA_REPORT_VERSIONS = (
     LEGACY_ARENA_REPORT_VERSION, PRE_LATE_WIN_ARENA_REPORT_VERSION, PRE_DEADLINE_ARENA_REPORT_VERSION, ARENA_REPORT_VERSION,
 )
-# v2: dev and heldout; v3 adds dev2. Both keep dev and heldout seeds unchanged.
-SUPPORTED_SUITE_VERSIONS = (2, 3)
+# v2: dev and heldout; v3 adds dev2; v4 adds heldout2. Existing ranges are unchanged.
+SUPPORTED_SUITE_VERSIONS = (2, 3, 4)
 ALPHA = 0.05
 POWER = 0.80
 TARGET_SCORES = (0.55, 0.60, 0.65)

@@ -21,10 +21,14 @@ from .schema import TRAINING_DATA_VERSION, DatasetManifest, GameMetadata, GameSh
 
 DEFAULT_DATA_ROOT = Path("data/training")
 _SPLITS = ("train", "val", "eval")
-_HELDOUT_SEEDS = frozenset(SUITES["heldout"])
+_HELDOUT_SEEDS = frozenset(
+    seed
+    for suite, seeds in SUITES.items() if suite.startswith("heldout")
+    for seed in seeds
+)
 _ARENA_DEVELOPMENT_SUITE_BY_SEED = {
     seed: suite
-    for suite, seeds in SUITES.items() if suite != "heldout"
+    for suite, seeds in SUITES.items() if not suite.startswith("heldout")
     for seed in seeds
 }
 _TEMP_PREFIX = ".training-"
@@ -103,10 +107,10 @@ def _read_first_line(path: Path) -> bytes:
 
 
 def _split_override(game: GameMetadata, suite_splits: Mapping[str, Split]) -> Split | None:
-    if game["seeds"]["runner_seed"] in _HELDOUT_SEEDS:
-        return "eval"
     suite = game["board_suite"]
-    assignment = suite_splits.get(suite, "eval" if suite == "heldout" else None)
+    if suite.startswith("heldout") or game["seeds"]["runner_seed"] in _HELDOUT_SEEDS:
+        return "eval"
+    assignment = suite_splits.get(suite)
     if assignment is not None and assignment not in _SPLITS:
         raise ValueError(f"invalid split for board suite {suite!r}: {assignment!r}")
     return assignment
