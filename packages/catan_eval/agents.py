@@ -45,11 +45,18 @@ class AgentIdentity(TypedDict):
     model_digest: str | None
 
 
-DECISION_TELEMETRY_VERSION = 1
+DECISION_TELEMETRY_VERSION = 2
+
+
+class RootChildVisits(TypedDict):
+    """One root candidate of a search decision and how often the search visited it."""
+
+    action: dict[str, Any]  # Action.to_dict()
+    visits: int
 
 
 class DecisionTelemetry(TypedDict, total=False):
-    """Keys an agent's ``last_decision_info()`` may report (DECISION_TELEMETRY_VERSION 1).
+    """Keys an agent's ``last_decision_info()`` may report (DECISION_TELEMETRY_VERSION 2).
 
     All keys are optional and values must be JSON-serializable. Runners act on one key:
 
@@ -61,6 +68,13 @@ class DecisionTelemetry(TypedDict, total=False):
 
     Purely informational keys include policy_distribution (action label -> probability),
     phase, mode, elapsed_s, budget_s, overshoot_s and iterations.
+
+    Version 2 adds tree-search shape, reported only for decisions that ran a search:
+    root_child_visits (each root candidate's search visits, static pseudo-visits
+    excluded; distinct from the ML recorder's sparse ``root_visits`` target map),
+    root_coverage (fraction of root candidates visited at least once), max_depth and
+    mean_depth (decision plies from the root to the node each iteration's rollout or
+    evaluation started from; a chance outcome is not a ply of its own).
     """
 
     proven_win: bool
@@ -71,6 +85,10 @@ class DecisionTelemetry(TypedDict, total=False):
     budget_s: float | None
     overshoot_s: float | None
     iterations: int
+    root_child_visits: list[RootChildVisits]
+    root_coverage: float
+    max_depth: int
+    mean_depth: float
 
 
 class Agent(Protocol):
