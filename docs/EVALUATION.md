@@ -128,13 +128,20 @@ seed list. The Markdown report shows the inclusive range.
 | --- | --- | --- |
 | `dev` | 10000–10499 | Exhausted by exploratory runs through 2026-12-09. Use for reproduction. |
 | `dev2` | 25000–29999 | Use for new exploratory and paired development arenas. |
-| `heldout` | 20000–20499 | Reserved for held-out benchmarks. Seeds 20000–20127 and 20498–20499 are used. T4.6 starts at 20128. |
+| `heldout` | 20000–20499 | Seeds 20000–20373 and 20498–20499 are allocated. Next free block is 20374–20497. |
 | `heldout2` | 20500–24999 | T3.5 and its follow-up cover 20500–20868. The next free seed is 20869. |
 
 Suite version 3 adds `dev2` and version 4 adds `heldout2`. The pilot reader accepts
 suite versions 2 through 4. Existing seed ranges remain selectable. All arena
 suites end before the value pilot's training seeds starting at 30000 and the
 policy pilot's training and validation seeds starting at 40000 and 41000.
+
+**`heldout` seed log.** T4.3 and T4.4 used 20000–20127 and 20498–20499.
+
+| Task | Seeds | Use |
+| --- | --- | --- |
+| T4.6 | 20128–20250 | `blend` vs `lookahead1`, 123 pairs, `--deadline-s 1.5` |
+| T4.6 | 20251–20373 | `blend` vs `greedy`, 123 pairs, `--deadline-s 1.5` |
 
 **`heldout2` seed log.** Record the inclusive range and matchup before running
 each new held-out comparison.
