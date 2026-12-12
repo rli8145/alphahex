@@ -32,7 +32,8 @@ PILOT_AGENTS = ("policy", "value", "blend", "prior-mcts")
 _IDENTIFIER = re.compile(r"[a-z][a-z0-9_-]*")
 _HEURISTIC_OPTIONS = {"it": "iterations", "d": "rollout_depth", "b": "branch_limit"}
 _HEURISTIC_FLAGS = ("discard", "roads", "chance", "widen")
-_AGENT_NAMES = ("random", "greedy", "heuristic", "legacy", "mcts", "optimal", "nn", "lookahead1", "lookahead2", *PILOT_AGENTS)
+# Also consumed by the web catalog. Never advertise local file specs there.
+_AGENT_NAMES = ("random", "greedy", "heuristic", "legacy", "mcts", "optimal", "nn", "lookahead1", "lookahead2")
 
 
 class AgentIdentity(TypedDict):
@@ -214,6 +215,7 @@ def create_agent(
     search_options: SearchOptions | None = None,
     pin_value_network: bool = True,
     reload: bool = False,
+    allow_local_checkpoints: bool = False,
 ) -> Agent:
     """Build an agent from a spec, pinning its config and model at creation.
 
@@ -224,11 +226,14 @@ def create_agent(
     heuristic uses weights only and MCTS loads the serving checkpoint, if any.
     Trainers can borrow an in-memory network held constant for a whole match
     with pin_value_network=False. Only local serving opts into reload.
+    Only trusted local callers may opt into file-backed pilot specs. Never
+    enable allow_local_checkpoints for a spec taken from an HTTP request.
     """
     parsed = parse_spec(spec)
     name = parsed.name
-    if name not in _AGENT_NAMES:
-        raise ValueError(f"unknown agent: {name}; valid names: {', '.join(_AGENT_NAMES)}")
+    names = _AGENT_NAMES + PILOT_AGENTS if allow_local_checkpoints else _AGENT_NAMES
+    if name not in names:
+        raise ValueError(f"unknown agent: {name}; valid names: {', '.join(names)}")
     if name == "nn":
         raise NotImplementedError("nn agent specs are reserved for the T4.x neural tasks")
     if reload and (name not in {"mcts", "optimal"} or value_network is not None):

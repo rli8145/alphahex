@@ -206,6 +206,10 @@ telemetry lacks these keys and stays readable.
 Registry v7 (T4.6) reserves `policy:ckpt=PATH` and `prior-mcts:ckpt=PATH`
 for a T4.4 scorer and `value:ckpt=PATH` and `blend:ckpt=PATH` for a T4.3
 observation MLP. Each pins verified weights and effective settings at creation.
+Only the trusted local arena opts into file paths via
+`create_agent(spec, allow_local_checkpoints=True)`. The web catalog and
+default factory exclude them. The recorded pilot predates this caller
+restriction and used the same pinned agents.
 Default play stays unchanged. Registry-dependent digests change. The ML
 pilot reserves 50000–59999 outside all arena suites, using 50000–50255 to
 train, 51000–51047 to validate and 52000–52063 for offline testing.

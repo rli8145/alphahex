@@ -4,11 +4,14 @@ import pytest
 
 from catan_engine import GameConfig, get_legal_actions, initialize_game
 from catan_engine.observation import create_observation
-from catan_eval import create_agent
+from catan_eval import create_agent as default_factory
+from catan_eval.arena import create_agent
 
 
 @pytest.mark.parametrize("name", ["policy", "value", "blend", "prior-mcts"])
 def test_pilot_requires_exactly_one_checkpoint(name):
+    with pytest.raises(ValueError, match="unknown agent"):
+        default_factory(name + ":ckpt=model.json")
     for spec in (name, name + ":path=x", name + ":ckpt=x,sims=10"):
         with pytest.raises(ValueError, match="ckpt"):
             create_agent(spec)

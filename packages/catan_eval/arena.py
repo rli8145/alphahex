@@ -19,7 +19,7 @@ from catan_engine.chance import CHANCE_VERSION
 from catan_engine.observation import OBSERVATION_VERSION
 from catan_engine.replay import REPLAY_VERSION, _engine_git_info, save_replay
 from catan_engine.state import RULES_VERSION, GameConfig
-from catan_eval.agents import AgentIdentity, create_agent
+from catan_eval.agents import AgentIdentity, create_agent as _create_agent
 from catan_eval.runner import GameFailure, play_game
 
 # v5: run metadata records deadline_s (null for fixed work).
@@ -37,6 +37,9 @@ SUITES = {
 DEFAULT_OUTPUT_ROOT = Path("data/eval")
 BOOTSTRAP_REPLICATES = 2000
 MIN_BOOTSTRAP_PAIRS = 5
+
+# Arena specs come from the local experiment, never the web catalog or HTTP.
+create_agent = partial(_create_agent, allow_local_checkpoints=True)
 
 
 def _failure_record(error: GameFailure | None, a_seat: int) -> dict | None:
