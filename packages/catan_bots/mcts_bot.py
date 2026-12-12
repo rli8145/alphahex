@@ -329,7 +329,11 @@ class MCTSBot(Bot):
         root_dirichlet_epsilon: float = 0.0,
         time_budget_s: float | None = None,
         heuristic_options: HeuristicOptions = DEFAULT_HEURISTIC_OPTIONS,
+        root_policy: Callable[[dict, list[Action]], list[float]] | None = None,
     ) -> None:
+        # Optional registry-v7 adapter. Given the seat observation and ordered
+        # root candidates, return nonnegative weights in the same order.
+        self.root_policy = root_policy
         self.iterations = iterations
         self.heuristic_options = heuristic_options
         # Per-move time budget. None (default) keeps fixed-iteration mode for regression

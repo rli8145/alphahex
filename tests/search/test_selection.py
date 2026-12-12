@@ -34,6 +34,7 @@ def _bot(**kwargs) -> MCTSBot:
 
 
 def test_widening_is_off_by_default() -> None:
+    assert MCTSBot(use_value_network=False).root_policy is None
     assert DEFAULT_HEURISTIC_OPTIONS.widen is False
     assert MCTSBot(use_value_network=False).heuristic_options.widen is False
 
