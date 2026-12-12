@@ -9,7 +9,7 @@ from typing import Any
 import torch
 from torch import Tensor, nn
 
-from .checkpoint import CheckpointMetadata, load_checkpoint, save_checkpoint
+from .checkpoint import CheckpointMetadata, FeatureSchema, load_checkpoint, save_checkpoint
 from .observation_features import FEATURE_NAMES, extract_observation_features, observation_feature_schema
 from .schema import TrainingRecord
 
@@ -55,9 +55,9 @@ def value_samples(
 class ObservationValueNetwork(nn.Module):
     """One tanh hidden layer, followed by a single win logit."""
 
-    def __init__(self, hidden_size: int) -> None:
+    def __init__(self, hidden_size: int, input_size: int = len(FEATURE_NAMES)) -> None:
         super().__init__()
-        self.hidden = nn.Linear(len(FEATURE_NAMES), hidden_size)
+        self.hidden = nn.Linear(input_size, hidden_size)
         self.value = nn.Linear(hidden_size, 1)
 
     def forward(self, features: Tensor) -> Tensor:
@@ -88,7 +88,7 @@ def fit_value_network(
 
     with torch.random.fork_rng(devices=[]):
         torch.random.default_generator.manual_seed(seed)
-        model = ObservationValueNetwork(hidden_size)
+        model = ObservationValueNetwork(hidden_size, samples.features.shape[1])
         margin_head = nn.Linear(hidden_size, 1) if margin_weight else None
     parameters = list(model.parameters())
     if margin_head is not None:
@@ -116,6 +116,7 @@ def fit_value_network(
 
 def save_observation_value(
     path: str | Path, model: ObservationValueNetwork, *, training: Mapping[str, Any] | None = None,
+    schema: FeatureSchema | None = None,
 ) -> Path:
     """Save the trunk and win head using the existing format-2 value-only layout."""
     return save_checkpoint(
@@ -126,16 +127,16 @@ def save_observation_value(
             "output_weights": model.value.weight.squeeze(0),
             "output_bias": model.value.bias.squeeze(0),
         },
-        features=observation_feature_schema(), actions=None, hidden_size=model.hidden.out_features,
+        features=schema or observation_feature_schema(), actions=None, hidden_size=model.hidden.out_features,
         training={**(training or {}), "serving_ready": False},
     )
 
 
-def load_observation_value(path: str | Path) -> tuple[ObservationValueNetwork, CheckpointMetadata]:
+def load_observation_value(path: str | Path, *, schema: FeatureSchema | None = None) -> tuple[ObservationValueNetwork, CheckpointMetadata]:
     """Load the offline observation model, rejecting full-state checkpoints."""
-    metadata, weights = load_checkpoint(path, features=observation_feature_schema(), actions=None)
+    metadata, weights = load_checkpoint(path, features=schema or observation_feature_schema(), actions=None)
     with torch.random.fork_rng(devices=[]):
-        model = ObservationValueNetwork(metadata["architecture"]["hidden_size"])
+        model = ObservationValueNetwork(metadata["architecture"]["hidden_size"], len(metadata["features"]["names"]))
     model.load_state_dict({
         "hidden.weight": torch.tensor(weights["hidden_weights"], dtype=torch.float32),
         "hidden.bias": torch.tensor(weights["hidden_bias"], dtype=torch.float32),
