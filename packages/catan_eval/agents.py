@@ -32,7 +32,7 @@ PILOT_AGENTS = ("policy", "value", "blend", "prior-mcts")
 _IDENTIFIER = re.compile(r"[a-z][a-z0-9_-]*")
 _HEURISTIC_OPTIONS = {"it": "iterations", "d": "rollout_depth", "b": "branch_limit"}
 _HEURISTIC_FLAGS = ("discard", "roads", "chance", "widen")
-_AGENT_NAMES = ("random", "greedy", "heuristic", "legacy", "mcts", "optimal", "nn", "lookahead1", "lookahead2")
+_AGENT_NAMES = ("random", "greedy", "heuristic", "legacy", "mcts", "optimal", "nn", "lookahead1", "lookahead2", *PILOT_AGENTS)
 
 
 class AgentIdentity(TypedDict):
@@ -235,6 +235,20 @@ def create_agent(
         raise ValueError("reload requires mcts or optimal without a network override")
     if search_options is not None and name not in {"heuristic", "mcts", "optimal"}:
         raise ValueError(f"{name} does not accept search options")
+    if name in PILOT_AGENTS:
+        if set(parsed.options) != {"ckpt"} or weights is not None or value_network is not None:
+            raise ValueError(f"{name} requires only ckpt=PATH and no model overrides")
+        # Keep Torch optional for all existing agents.
+        from catan_ml.pilot_agents import load_pilot
+
+        player, settings = load_pilot(name, parsed.options["ckpt"])
+        bot = player if isinstance(player, MCTSBot) else None
+        if bot is not None:
+            settings.update(_search_agent(name, spec, bot).config)
+            player = partial(_choose_sampled_search, bot.choose_action)
+        digest = _digest({"registry_version": AGENT_REGISTRY_VERSION, "name": name, "config": settings})
+        return _RegisteredAgent(name, spec, str(parsed), settings, player, _model_digest=digest,
+                                _search_bot=bot, _forwards_deadline=True)
     exploration = asdict(search_options) if search_options is not None else {}
     if name in {"heuristic", "mcts", "optimal"}:
         settings = {}
@@ -331,7 +345,7 @@ class _RegisteredAgent:
 
     def describe(self) -> AgentIdentity:
         model_digest = self._model_digest
-        if self._search_bot is not None:
+        if self._search_bot is not None and model_digest is None:
             _, model_digest = self._network_identity() if self._reload else self._pinned_network_identity
         return {
             "registry_version": AGENT_REGISTRY_VERSION,
