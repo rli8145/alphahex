@@ -1,15 +1,15 @@
 # Local dev only - the live app deploys through Vercel, not this file.
 #
-# Training: usage mirrors the README's `python -m catan_bots.train_...` commands:
+# Training: heuristic-weight tuning only (`python -m catan_bots.train_mcts`):
 #
-#   docker compose build train
-#   docker compose run --rm train --profile offline --continuous --seed 0
+#   docker compose build train-heuristic
 #   docker compose run --rm train-heuristic --generations 20 --continuous
 #
-# Checkpoints/leaderboard/replay buffer land in ./data/training and
-# ./packages/catan_bots on the host (bind-mounted), same paths the README
-# describes, so training survives container restarts and the live server
-# can hot-reload mcts_value_network.json without a rebuild.
+# The old NN self-play service is retired. The T4.7 cycle
+# (`python -m catan_ml.cycle`) needs a clean git checkout, so run it on the host.
+#
+# Outputs land in ./data/training and ./packages/catan_bots on the host
+# (bind-mounted), so training survives container restarts.
 #
 # Postgres: a local database for `catan_api.db` (game history). Point the API
 # at it with `export DATABASE_URL=postgresql://catan:catan@localhost:5432/catan`
@@ -26,14 +26,6 @@ services:
       - "5432:5432"
     volumes:
       - catan-db:/var/lib/postgresql/data
-
-  train:
-    build:
-      context: .
-      dockerfile: Dockerfile.train
-    volumes:
-      - ./data:/app/data
-      - ./packages/catan_bots:/app/packages/catan_bots
 
   train-heuristic:
     build:

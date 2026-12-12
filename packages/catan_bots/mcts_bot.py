@@ -337,6 +337,8 @@ class MCTSBot(Bot):
         # root candidates, return nonnegative weights in the same order.
         self.root_policy = root_policy
         # Opt-in seat-only evaluator for both eager root values and rollout leaves.
+        # When set it replaces any value network at leaves: a weight below 1 blends
+        # it with the formula heuristic only, never with value_network.
         if not 0 <= leaf_weight <= 1:
             raise ValueError("leaf weight outside [0, 1]")
         self.leaf_value = leaf_value
