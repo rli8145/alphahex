@@ -15,6 +15,9 @@ Retention follows the preregistered fallback rule. **MCTS still needs a
 deadline fix** before it can meet the same maximum-latency requirement.
 No default, search behavior or registry identity changed.
 
+The [separate follow-up](#follow-up-results) also retained MCTS. It used
+fresh boards and a different requirement against greedy.
+
 ### Held-out results
 
 Each row uses 123 pairs on `heldout2` 20500–20622. Scores, 95% paired
@@ -296,3 +299,72 @@ of either cap against greedy too. Otherwise retain MCTS.
 Only upon promotion, run 20 fixed-work seat pairs against frozen `legacy`
 on `dev2` 25434–25453 for the behavior-change record. That comparison
 does not participate in the decision.
+
+### Follow-up results
+
+**Retain `mcts`.** The fresh interval against MCTS established superiority.
+Against greedy, the lower bound was **46.341%**, below the required 47.5%.
+The data leave non-inferiority unresolved. The original decision is
+unchanged, and neither sample was extended or pooled. No default or
+registry change was made. The conditional fixed-work comparison was
+therefore unnecessary, leaving `dev2` 25434–25453 unused.
+
+| Opponent | Pairs | `lookahead1` score | Paired 95% CI | W–D–L | Mean VP margin | Lower-bound test |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| `mcts` | 123 | 64.6% | 58.9–70.3% | 159–0–87 | +1.86 | 58.943% > 52.5%, pass |
+| `greedy` | 123 | 50.8% | 46.3–55.7% | 125–0–121 | +0.31 | 46.341% < 47.5%, inconclusive |
+
+All 492 games finished with zero turn caps, action caps, errors or
+telemetry omissions. All 492 archives reconstructed through the final
+state and matched the recorded winner and turn count. Starting-seat wins
+were 120/246 against MCTS and 122/246 against greedy. The next unused
+`heldout2` seed is **20869**.
+
+#### Follow-up latency
+
+Each cell gives p95 / maximum in milliseconds. Columns are separate
+agent samples from the two matchups. All 81,841 candidate decisions
+were within budget, with zero overruns or fallbacks. Greedy also had
+none. MCTS had 20 overruns and 20 runner fallbacks, including 15 MAIN,
+2 MOVE_ROBBER, 2 SETUP_ROAD and 1 SETUP_SETTLEMENT. This repeats the
+T2.9 deadline issue from the original panel.
+
+| Phase | `lookahead1` vs MCTS | MCTS | `lookahead1` vs greedy | Greedy |
+| --- | ---: | ---: | ---: | ---: |
+| ALL | 13.971 / 306.651 | 1400.967 / 1610.888 | 11.222 / 236.452 | 13.197 / 705.945 |
+| DISCARD | 7.372 / 20.450 | 5.152 / 18.647 | 4.154 / 9.742 | 0.187 / 5.902 |
+| MAIN | 19.705 / 306.651 | 1401.160 / 1581.078 | 15.074 / 236.452 | 14.545 / 705.945 |
+| MOVE_ROBBER | 10.669 / 135.129 | 1401.613 / 1584.500 | 8.942 / 96.230 | 11.148 / 97.258 |
+| ROLL | 0.014 / 3.279 | 0.125 / 17.184 | 0.010 / 0.918 | 0.010 / 0.256 |
+| SETUP_ROAD | 3.008 / 104.920 | 1401.152 / 1610.888 | 2.195 / 5.468 | 2.033 / 4.251 |
+| SETUP_SETTLEMENT | 11.417 / 120.609 | 1402.373 / 1507.249 | 9.285 / 81.863 | 23.011 / 87.601 |
+| STEAL | 0.014 / 0.252 | 0.149 / 4.313 | 0.010 / 0.048 | 0.011 / 0.051 |
+
+#### Follow-up provenance and reproduction
+
+Both runs used the clean [preregistration commit](https://github.com/rli8145/alphahex/commit/693c16c3e57dad18cd092735a18d9d1a053c78e3)
+on December 12, 2026, with T3.6 decision telemetry v3 and no serving
+checkpoint. Other versions, hardware and timing boundaries match the
+original panel. The [follow-up pilot JSON](search-comparison-T3.5.followup.summary.json)
+uses `pass1` for MCTS and `pass2` for greedy to keep the candidate's
+latency separate for each opponent. Regenerating the original pilot JSON
+produced an identical file. The follow-up's sample was fixed before play,
+independent of the pilot tool's retrospective sizing output.
+
+```bash
+export PYTHONPATH="$PWD/packages"
+export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1
+python -c 'import catan_eval.arena; print(catan_eval.arena.__file__)'
+root=data/eval/T3.5/followup
+while read -r opponent start; do
+  python -m catan_eval.arena --agent-a lookahead1 --agent-b "$opponent" \
+    --suite heldout2 --seed-start "$start" --pairs 123 --workers 8 \
+    --deadline-s 1.5 --target-vp 15 --max-turns 300 --max-actions 60000 \
+    --output-dir "$root/$opponent" > /dev/null || exit 1
+done <<'MATCHES'
+mcts 20623
+greedy 20746
+MATCHES
+python -m catan_eval.pilot "$root/mcts" --follow-up "$root/greedy" \
+  --output "$root/search-comparison-T3.5.followup.summary.json"
+```

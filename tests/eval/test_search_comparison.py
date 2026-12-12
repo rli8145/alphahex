@@ -12,6 +12,7 @@ from catan_eval.pilot import sample_sizes
 
 REPORT = Path(__file__).resolve().parents[2] / "docs/baselines/search-comparison-T3.5.summary.json"
 PANEL = json.loads(REPORT.read_text(encoding="utf-8"))
+FOLLOWUP = json.loads(REPORT.with_name("search-comparison-T3.5.followup.summary.json").read_text(encoding="utf-8"))
 FINALIST = "lookahead1"
 CONFIRM_PAIRS = 123
 CHALLENGERS = ("lookahead1", "lookahead2", "mcts:widen=1", "mcts:chance=1")
@@ -39,12 +40,14 @@ def test_t35_panel_and_predeclared_sizing():
     assert CONFIRM_PAIRS == max(123, sample_sizes(largest)["0.60"])
 
 
-@pytest.mark.parametrize("stage,suite,start,count", [
-    ("pass1", "dev2", 25410, 24),
-    ("pass2", "heldout2", 20500, CONFIRM_PAIRS),
+@pytest.mark.parametrize("panel,stage,suite,start,count", [
+    (PANEL, "pass1", "dev2", 25410, 24),
+    (PANEL, "pass2", "heldout2", 20500, CONFIRM_PAIRS),
+    (FOLLOWUP, "pass1", "heldout2", 20623, CONFIRM_PAIRS),
+    (FOLLOWUP, "pass2", "heldout2", 20746, CONFIRM_PAIRS),
 ])
-def test_t35_equal_deadline_evidence(stage, suite, start, count):
-    for row in PANEL[stage]["matchups"]:
+def test_t35_equal_deadline_evidence(panel, stage, suite, start, count):
+    for row in panel[stage]["matchups"]:
         assert row["suite"] == suite and row["suite_version"] == 4
         assert row["seeds"] == list(range(start, start + count))
         assert row["deadline_s"] == 1.5
@@ -64,16 +67,21 @@ def test_t35_equal_deadline_evidence(stage, suite, start, count):
                 assert agent["config"]["value_network_digest"] is None
 
 
+def _check_interval(row):
+    scores = [row["pair_scores"][str(seed)] for seed in row["seeds"]]
+    rng = random.Random(0)
+    samples = sorted(mean(rng.choices(scores, k=len(scores))) for _ in range(2000))
+    interval = tuple(_percentile(samples, q) for q in (0.025, 0.975))
+    assert row["score_ci95"] == pytest.approx(interval)
+    return interval
+
+
 def test_t35_confirmation_intervals_and_decision():
     """Resample whole boards. Rounding the narrow miss can change the decision."""
     lower = {}
     for row in PANEL["pass2"]["matchups"]:
         a, b = row["requested_specs"]
-        scores = [row["pair_scores"][str(seed)] for seed in row["seeds"]]
-        rng = random.Random(0)
-        samples = sorted(mean(rng.choices(scores, k=len(scores))) for _ in range(2000))
-        lo, hi = (_percentile(samples, q) for q in (0.025, 0.975))
-        assert row["score_ci95"] == pytest.approx([lo, hi])
+        lo, hi = _check_interval(row)
         lower[a, b], lower[b, a] = lo, 1 - hi
 
     assert lower[FINALIST, "mcts"] > 0.525
@@ -89,3 +97,22 @@ def test_t35_confirmation_intervals_and_decision():
         else:
             assert phases["ALL"]["max_s"] > 1.5
             assert stats["deadline_fallbacks"] == 24
+
+
+def test_t35_followup_uses_separate_blocks_and_both_gates():
+    used = {seed for row in PANEL["pass2"]["matchups"] for seed in row["seeds"]}
+    lower = {}
+    for stage, opponent in (("pass1", "mcts"), ("pass2", "greedy")):
+        panel = FOLLOWUP[stage]
+        row, = panel["matchups"]
+        assert row["requested_specs"] == [FINALIST, opponent]
+        assert row["versions"]["engine_git_sha"] == "693c16c3e57dad18cd092735a18d9d1a053c78e3"
+        assert used.isdisjoint(row["seeds"])
+        used.update(row["seeds"])
+        lower[opponent], _ = _check_interval(row)
+        candidate = panel["agents"][FINALIST]
+        assert candidate["deadline_fallbacks"] == 0
+        assert all(s["p95_s"] <= s["max_s"] < 1.5 for s in candidate["latency_by_phase"].values())
+
+    assert lower["mcts"] > 0.525
+    assert lower["greedy"] < 0.475
