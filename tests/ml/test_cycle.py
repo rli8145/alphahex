@@ -96,3 +96,60 @@ def test_local_inputs_and_schema_rejection(tmp_path):
     save_observation_value(tmp_path / "v2.json", ObservationValueNetwork(4))
     with pytest.raises(CheckpointError):
         load_observation_value(tmp_path / "v2.json", schema=schema())
+
+
+def test_resume_skips_complete_fit_and_checks_model_pin(tmp_path, monkeypatch):
+    pytest.importorskip("torch")
+    from catan_ml import cycle
+
+    fit = dict(version=1, dataset={}, curves={}, offline={}, models={"pin": "original"})
+    self_play.atomic(tmp_path / "fit.json", self_play.encode(fit))
+    monkeypatch.setattr(cycle, "generate", lambda *_: pytest.fail("must not generate"))
+    monkeypatch.setattr(cycle, "fit", lambda *_: pytest.fail("must not train"))
+    monkeypatch.setattr(cycle, "panel", lambda *_: pytest.fail("must not play without support"))
+    monkeypatch.setattr(cycle, "load_models", lambda *_: (None, None, fit["models"]))
+    monkeypatch.setattr(cycle, "supported", lambda _: False)
+    report = cycle.run(tmp_path, 1)
+    assert report["decision"] == "retain" and report["matches"] == []
+    monkeypatch.setattr(cycle, "load_models", lambda *_: (None, None, {"pin": "other"}))
+    with pytest.raises(ValueError, match="changed checkpoints"):
+        cycle.run(tmp_path, 1)
+
+
+def test_resume_only_plays_missing_pairs(tmp_path, monkeypatch):
+    from catan_ml import cycle_arena
+
+    directory = tmp_path / "arena" / "cycle-prior-greedy"
+    self_play.atomic(directory / "25538.json", b"[]")
+    self_play.atomic(directory / "replays" / "25539-a0.json", b"orphan")
+    calls = []
+
+    class Agent:
+        def describe(self):
+            return {"config": {}}
+
+    class InlinePool:
+        def __init__(self, workers):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            pass
+
+        def submit(self, fn, seed, *args):
+            calls.append(seed)
+            raise RuntimeError("stop before play")
+
+    monkeypatch.setattr(cycle_arena, "create_agent", lambda *_args, **_kwargs: Agent())
+    monkeypatch.setattr(cycle_arena, "_engine_git_info", lambda: ("pinned", False))
+    monkeypatch.setattr(cycle_arena, "ProcessPoolExecutor", InlinePool)
+    args = tmp_path, 1, "cycle-prior", "greedy", 25538, 2, {}
+    with pytest.raises(RuntimeError, match="stop before play"):
+        cycle_arena.match(*args)
+    assert calls == [25539]
+    monkeypatch.setattr(cycle_arena, "_engine_git_info", lambda: ("different", False))
+    with pytest.raises(ValueError, match="different experiment"):
+        cycle_arena.match(*args)
+    assert calls == [25539]
