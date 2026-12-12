@@ -39,7 +39,7 @@ BOOTSTRAP_REPLICATES = 2000
 MIN_BOOTSTRAP_PAIRS = 5
 
 # Arena specs come from the local experiment, never the web catalog or HTTP.
-create_agent = partial(_create_agent, allow_local_checkpoints=True)
+_trusted_create_agent = partial(_create_agent, allow_local_checkpoints=True)
 
 
 def _failure_record(error: GameFailure | None, a_seat: int) -> dict | None:
@@ -64,7 +64,7 @@ def _play_pair(
     directory: Path,
     expected_agents: tuple[AgentIdentity, AgentIdentity] | None = None,
 ) -> tuple[dict, dict]:
-    agents = create_agent(specs[0]), create_agent(specs[1])
+    agents = _trusted_create_agent(specs[0]), _trusted_create_agent(specs[1])
     if expected_agents is not None and tuple(agent.describe() for agent in agents) != expected_agents:
         raise RuntimeError("resolved arena agent changed during the run")
     games = []
@@ -333,7 +333,7 @@ def run_arena(
         raise ValueError("deadline_s must be finite and nonnegative")
     action_cap = max_actions if max_actions is not None else max_turns * 200
     seeds = suite_seeds[start_index:start_index + pairs]
-    agents = create_agent(agent_a), create_agent(agent_b)
+    agents = _trusted_create_agent(agent_a), _trusted_create_agent(agent_b)
     identities = agents[0].describe(), agents[1].describe()
     run_id = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
     directory = (output_dir if output_dir is not None else DEFAULT_OUTPUT_ROOT / run_id).resolve()

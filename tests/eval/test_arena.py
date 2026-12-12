@@ -96,7 +96,7 @@ def test_summary_scores_caps_as_draws_and_excludes_failed_pairs():
 
 @pytest.mark.parametrize("recorder_method", [None, "__init__", "finish"])
 def test_arena_failure_is_attributed_to_the_same_agent_in_both_seats(tmp_path, monkeypatch, recorder_method):
-    real_factory = arena.create_agent
+    real_factory = arena._trusted_create_agent
 
     class BrokenAgent:
         name = requested_spec = "broken"
@@ -124,7 +124,7 @@ def test_arena_failure_is_attributed_to_the_same_agent_in_both_seats(tmp_path, m
 
         monkeypatch.setattr(runner.ReplayRecorder, recorder_method, fail_once)
 
-    monkeypatch.setattr(arena, "create_agent", lambda spec: BrokenAgent() if spec == "broken" else real_factory(spec))
+    monkeypatch.setattr(arena, "_trusted_create_agent", lambda spec: BrokenAgent() if spec == "broken" else real_factory(spec))
     output = tmp_path / "failed"
     summary = arena.run_arena("random", "broken", pairs=1, max_turns=3, output_dir=output)
     games = _games(output)
@@ -221,7 +221,7 @@ def test_arena_scores_a_winner_after_a_recorder_error(tmp_path, monkeypatch, met
     ({"visits": {3: 1}}, "must use string keys"),
 ])
 def test_arena_omits_invalid_telemetry_and_still_scores_games(tmp_path, monkeypatch, bad_info, message):
-    real_factory = arena.create_agent
+    real_factory = arena._trusted_create_agent
 
     def create_agent(spec):
         agent = real_factory(spec)
@@ -229,7 +229,7 @@ def test_arena_omits_invalid_telemetry_and_still_scores_games(tmp_path, monkeypa
             agent.last_decision_info = lambda: bad_info
         return agent
 
-    monkeypatch.setattr(arena, "create_agent", create_agent)
+    monkeypatch.setattr(arena, "_trusted_create_agent", create_agent)
     output = tmp_path / "bad-telemetry"
     summary = arena.run_arena("random", "greedy", pairs=1, config=GameConfig(target_vp=1), output_dir=output)
     games = _games(output)

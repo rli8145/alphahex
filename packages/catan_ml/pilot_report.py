@@ -9,8 +9,8 @@ from statistics import variance
 from catan_engine.observation import create_observation
 from catan_engine.replay import decode_replay, reconstruct
 from catan_engine.rules import get_legal_actions
-from catan_eval.agents import PILOT_AGENTS
-from catan_eval.arena import ARENA_REPORT_VERSION, SUITE_VERSION, _summarize, create_agent
+from catan_eval.agents import PILOT_AGENTS, create_agent
+from catan_eval.arena import ARENA_REPORT_VERSION, SUITE_VERSION, _summarize
 from catan_eval.pilot import _pair_scores, sample_sizes
 from catan_ml.observation_features import FEATURE_NAMES, extract_observation_features
 from catan_ml.pilot_contract import PILOT_VERSION
@@ -48,7 +48,8 @@ def audit(path, a, b, suite, start, pairs, checkpoints):
             or run["deadline_s"] != (None if b == "legacy" else 1.5)
             or (run["workers"], run["max_turns"], run["max_actions"], run["config"]["target_vp"]) != (8, 300, 60000, 15)
             or [agent["name"] for agent in run["agents"]] != [a, b]
-            or [create_agent(spec).describe() for spec in run["requested_specs"]] != run["agents"]):
+            or [create_agent(spec, allow_local_checkpoints=True).describe()
+                for spec in run["requested_specs"]] != run["agents"]):
         raise ValueError(f"unexpected arena configuration at {path}")
     if a in PILOT_AGENTS:
         head = "value" if a in ("blend", "value") else "policy"
