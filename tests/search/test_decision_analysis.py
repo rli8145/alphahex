@@ -210,3 +210,20 @@ def test_bot_snapshots_are_isolated_between_bots_and_decisions():
     assert bots[0].last_decision_info() == first
     for bot in bots:
         assert not hasattr(bot, "last_policy_distribution") and not hasattr(bot, "last_policy_target")
+
+
+def test_expired_deadline_reports_a_zero_budget_and_a_failed_call_clears_old_telemetry():
+    import time
+
+    state = many_actions_state()
+    observation = create_observation(state, state.current_player)
+    legal = get_legal_actions(state)
+    bot = _bot()
+
+    bot.choose_action(observation, legal, random.Random(0), deadline=time.perf_counter() - 1.0)
+    info = bot.last_decision_info()
+    assert info["mode"] == "deadline" and info["budget_s"] == 0.0
+
+    with pytest.raises(ValueError):
+        bot.choose_action({**observation, "_state": state}, legal, random.Random(0))
+    assert bot.last_decision_info() is None

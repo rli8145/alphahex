@@ -386,6 +386,8 @@ class MCTSBot(Bot):
         decision's telemetry read it right after the call (the registered-agent adapter
         snapshots it); one bot per game keeps games from seeing each other's decisions.
         """
+        # A call that raises must not leave the previous decision's telemetry readable as its own.
+        self._decision_slot.info, self._decision_slot.error = None, None
         if "_state" in observation or "state" in observation:
             raise ValueError(
                 "MCTSBot decides from the seat observation only (create_observation); drop the "
@@ -491,7 +493,8 @@ class MCTSBot(Bot):
         end = time.perf_counter()
         overshoot = None if deadline is None else max(0.0, end - deadline)
         info["elapsed_s"] = end - start
-        info["budget_s"] = None if deadline is None else deadline - start
+        # An already-expired deadline reports a zero budget, never a negative one.
+        info["budget_s"] = None if deadline is None else max(0.0, deadline - start)
         info["overshoot_s"] = overshoot
         self.last_root_evaluations = decision.root_evaluations
         self.last_search_root = decision.search_root
