@@ -185,6 +185,10 @@ Default play is unchanged from v5: at fixed work the default makes the same deci
 the v5 search (the v5 decision goldens). Identities and digests differ because `widen` is
 always listed. Decision telemetry v2 adds `root_child_visits`, `root_coverage`,
 `max_depth` and `mean_depth` for decisions that ran a search.
+Decision telemetry v3 (T3.6) gives each `root_child_visits` entry its canonical action,
+root `prior` and `search_estimate` (the uncalibrated mean value for the acting seat, not a
+win probability), and lists `stopped_by_deadline`. The change is additive: v2 replay
+telemetry lacks these keys and stays readable.
 [T1.8 pilot report](baselines/pilot-post-bank.md)
 · [T2.10 final-rules pilot report](baselines/pilot-final-rules.md)
 
