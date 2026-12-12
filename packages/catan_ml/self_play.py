@@ -86,14 +86,18 @@ def recorder(split, seed):
 
 
 def collect(split, seed, max_turns=300):
-    rows = recorder(split, seed)
+    return _collect(recorder(split, seed), [Actor(), Actor()], max_turns)[0]
+
+
+def _collect(rows, actors, max_turns):
+    """Share the recorder path with profiling without widening the cycle seed allowlist."""
     others = []
 
     def observe(state, action, info):
         rows.on_action(state, action, info)
         others.append((create_observation(state, 1 - state.current_player), info["search"]))
 
-    result = play_game([Actor(), Actor()], seed=seed, max_turns=max_turns, on_action=observe)
+    result = play_game(actors, seed=rows.game["seeds"]["runner_seed"], max_turns=max_turns, on_action=observe)
     if result.failure:
         raise ValueError(str(result.failure))
     positions = [
@@ -102,18 +106,21 @@ def collect(split, seed, max_turns=300):
     ]
     header = dict(version=TRAINING_DATA_VERSION, game=rows.game, written_at_ns=time.time_ns(),
                   record_count=len(positions), winner=result.winner, truncated=result.truncated)
-    return SelfPlayGame(version=SELF_PLAY_VERSION, positions=positions, header=header)
+    return SelfPlayGame(version=SELF_PLAY_VERSION, positions=positions, header=header), result
 
 
 def validate(game, split, seed):
+    return _validate(game, recorder(split, seed).game, Actor().describe())
+
+
+def _validate(game, expected_game, identity):
     if (game.keys() != SelfPlayGame.__required_keys__ or type(game["version"]) is not int
             or game["version"] != SELF_PLAY_VERSION):
         raise ValueError("unsupported self-play version")
     header = validate_shard(game["header"])
-    if (header["game"] != recorder(split, seed).game or not game["positions"]
+    if (header["game"] != expected_game or not game["positions"]
             or len(game["positions"]) != header["record_count"]):
         raise ValueError("missing or mismatched game")
-    identity = Actor().describe()
     rejected = 0
     for ply, pos in enumerate(game["positions"]):
         try:
@@ -135,7 +142,7 @@ def validate(game, split, seed):
         except (ValueError, TypeError, KeyError, AttributeError, IndexError):
             rejected += 1
     if rejected:
-        raise ValueError(f"{seed}: {rejected} rejected rows, refusing shard")
+        raise ValueError(f"{expected_game['game_id']}: {rejected} rejected rows, refusing shard")
     return game
 
 
