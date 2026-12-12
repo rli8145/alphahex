@@ -371,7 +371,8 @@ def test_cross_suite_pair_connects_games_transitively(tmp_path, capped_game, sui
         assert len(dataset.read(split=split, suite_splits=suite_splits).records) == (3 if split == assignment else 0)
 
 
-def test_heldout_seed_moves_the_whole_pair_to_eval(tmp_path, capped_game, monkeypatch):
+@pytest.mark.parametrize("heldout_suite", ["heldout", "heldout2"])
+def test_heldout_seed_moves_the_whole_pair_to_eval(tmp_path, capped_game, monkeypatch, heldout_suite):
     game, records = capped_game
     dataset = TrainingDataset(tmp_path)
     times = iter((1, 2))
@@ -379,7 +380,7 @@ def test_heldout_seed_moves_the_whole_pair_to_eval(tmp_path, capped_game, monkey
     heldout, peer = games = [
         {**game, "game_id": f"game-{seed}", "pair_id": "heldout-pair",
          "seeds": {**game["seeds"], "runner_seed": seed}}
-        for seed in (SUITES["heldout"][0], 1)
+        for seed in (SUITES[heldout_suite][0], 1)
     ]
     for entry in games:
         append_capped(dataset, entry, [{**records[0], "game": entry}])
@@ -394,13 +395,21 @@ def test_heldout_seed_moves_the_whole_pair_to_eval(tmp_path, capped_game, monkey
     assert [row["game"] for row in recent.records] == [peer]
 
 
-@pytest.mark.parametrize("suite", ["dev", "heldout", "self-play"])
-def test_heldout_runner_seeds_are_always_eval(capped_game, suite):
+@pytest.mark.parametrize("suite", ["dev", "heldout", "heldout2", "self-play"])
+@pytest.mark.parametrize("heldout_suite", ["heldout", "heldout2"])
+def test_heldout_runner_seeds_are_always_eval(capped_game, suite, heldout_suite):
     game, _ = capped_game
-    for seed in (SUITES["heldout"][0], SUITES["heldout"][-1]):
+    for seed in (SUITES[heldout_suite][0], SUITES[heldout_suite][-1]):
         entry = {**game, "board_suite": suite, "seeds": {**game["seeds"], "runner_seed": seed}}
         assert split_game(entry) == "eval"
         assert split_game(entry, suite_splits={suite: "train"}) == "eval"
+
+
+@pytest.mark.parametrize("suite", ["heldout", "heldout2", "heldout-future"])
+def test_heldout_suite_label_forces_eval_even_without_a_reserved_seed(capped_game, suite):
+    game, _ = capped_game
+    entry = {**game, "board_suite": suite, "seeds": {**game["seeds"], "runner_seed": 1}}
+    assert split_game(entry, suite_splits={suite: "train"}) == "eval"
 
 
 @pytest.mark.parametrize("split", ["train", "val"])
