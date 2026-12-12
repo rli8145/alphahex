@@ -43,7 +43,6 @@ Re-determinizing the hidden part on every traversal is part of the ISMCTS follow
 from __future__ import annotations
 
 import copy
-import gc
 import hashlib
 import heapq
 import itertools
@@ -195,79 +194,6 @@ def _check_deadline() -> None:
     deadline = _SEARCH_DEADLINE.get()
     if deadline is not None and time.perf_counter() >= deadline:
         raise _DeadlineReached
-
-
-# Automatic garbage collection is paused for timed searches (T2.9b). A full (gen-2)
-# collection walks the whole process heap (~165k objects once torch is imported) and, when
-# it landed inside a search, took 50-250 ms: the deadline is only checked between Python
-# steps, so that pause was the overrun. The search leaves no cyclic garbage (weak tree
-# parents, no recursive closures in the engine), so refcounting frees what it drops.
-#
-# On resume only the young generation is collected (cheap: it never walks the older
-# ones). That resets the young count, so the next automatic collection, which may be a
-# full one by CPython's own rules, runs a full threshold of allocations later: between
-# decisions. A host that allocates almost nothing between timed decisions would starve
-# the older generations, so a timed decision first runs, before its search and inside
-# its own budget, the middle-generation collection CPython would run next if its count is
-# due, or a full one once that is overdue by _GC_FULL_OVERDUE times its threshold.
-_GC_LOCK = threading.Lock()
-_GC_PAUSES = 0  # timed decisions in progress (API workers may overlap)
-_GC_RESTORE = False  # re-enable automatic collection once no timed decision is paused
-_GC_FULL_OVERDUE = 10
-# Older-generation collections run by timed decisions before their search: {1: n, 2: n}.
-_GC_PRESEARCH: Counter = Counter()
-
-
-def _pause_gc() -> None:
-    """Pause automatic collection for a timed search (callers pair it with _resume_gc)."""
-    global _GC_PAUSES, _GC_RESTORE
-    with _GC_LOCK:
-        if _GC_PAUSES == 0 and not _GC_RESTORE:
-            _GC_RESTORE = gc.isenabled()
-        gc.disable()
-        _GC_PAUSES += 1
-        generation = _due_older_generation() if _GC_PAUSES == 1 and _GC_RESTORE else None
-    if generation is None:
-        return
-    # Outside the lock: a gc callback may itself start a timed decision.
-    try:
-        gc.collect(generation)
-        with _GC_LOCK:
-            _GC_PRESEARCH[generation] += 1
-    except BaseException:
-        _resume_gc()  # e.g. KeyboardInterrupt: undo this pause before propagating
-        raise
-
-
-def _resume_gc() -> None:
-    global _GC_PAUSES, _GC_RESTORE
-    with _GC_LOCK:
-        _GC_PAUSES -= 1
-        if _GC_PAUSES or not _GC_RESTORE:
-            return
-    # Outside the lock (see _pause_gc), and re-enabling even if the collection is
-    # interrupted.
-    try:
-        gc.collect(0)
-    finally:
-        with _GC_LOCK:
-            # Another timed decision may have started meanwhile: the last one re-enables.
-            if _GC_PAUSES == 0 and _GC_RESTORE:
-                _GC_RESTORE = False
-                gc.enable()
-
-
-def _due_older_generation() -> int | None:
-    """2 if a full collection is overdue, 1 if CPython would collect the middle generation
-    next, else None."""
-    threshold, count = gc.get_threshold(), gc.get_count()
-    if not threshold[0]:
-        return None  # automatic collection is off by threshold
-    if count[2] > _GC_FULL_OVERDUE * max(1, threshold[2]):
-        return 2
-    if count[1] > threshold[1]:
-        return 1
-    return None
 
 
 def _soft_deadline(start: float, deadline: float) -> float:
@@ -502,12 +428,7 @@ class MCTSBot(Bot):
             token = _SEARCH_DEADLINE.set(_soft_deadline(start, deadline) if deadline_mode else None)
             seat_token = _SEARCH_SEAT.set(observation.get("player_id"))
             heuristic_token = _HEURISTIC_OPTIONS.set(self.heuristic_options)
-            gc_paused = False
             try:
-                # A forced move needs no pause (nor the young collection that ends one).
-                if deadline_mode and len(legal_actions) > 1:
-                    _pause_gc()
-                    gc_paused = True
                 action = self._decide(decision, observation, legal_actions, rng, deadline_mode)
             except _DeadlineReached:
                 decision.stopped_by_deadline = True
@@ -516,8 +437,6 @@ class MCTSBot(Bot):
                 _HEURISTIC_OPTIONS.reset(heuristic_token)
                 _SEARCH_SEAT.reset(seat_token)
                 _SEARCH_DEADLINE.reset(token)
-                if gc_paused:
-                    _resume_gc()
         if decision.world_actions:
             # Search acted on the determinized world's equal copies; hand back the caller's
             # own object. Only searched (non-discard) decisions get here, and their legal
