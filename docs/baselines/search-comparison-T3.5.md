@@ -18,6 +18,14 @@ No default, search behavior or registry identity changed.
 The [separate follow-up](#follow-up-results) also retained MCTS. It used
 fresh boards and a different requirement against greedy.
 
+**The retained default is measured weaker than two other agents.** On held-out
+boards `lookahead1` beat `mcts` (60.6%, and 64.6% in the follow-up, both lower
+bounds above 52.5%) and `greedy` beat `mcts` too (57.3%, lower bound 51.6%).
+`mcts` stays only because no challenger met its promotion rule; the promotion
+criteria apply to challengers, and the incumbent's latency violations are a
+recorded follow-up (T2.9 deadline path), not a pass. Later baselines (T4.6)
+should treat `lookahead1` and `greedy` as the strongest fair agents.
+
 ### Held-out results
 
 Each row uses 123 pairs on `heldout2` 20500–20622. Scores, 95% paired
@@ -75,6 +83,10 @@ arena's percentile bootstrap over whole pairs (2,000 draws, RNG seed 0).
 Reuse boards across opponents without treating the matchups as independent.
 
 ### Selection and gates
+
+The selection rule in the first paragraph below was written down at 00:55, just
+after the development screen finished (00:54). It only chose the finalist; the
+held-out gates that decide promotion were committed before any held-out game.
 
 Run a development gauntlet on the same 24 boards per matchup, then confirm one
 finalist alongside both baselines. Rank the four non-baseline candidates by
@@ -202,7 +214,8 @@ without improving its score against the incumbent.
 - Screen commit `9c5fbe604dd03d51ed03c292bf5be0b9d1d37319`. Confirmation
   used [the original preregistration commit](https://github.com/rli8145/alphahex/commit/c3381fcacc2c1091222735715709425ffdc5dc6f),
   which changed only this report and the seed log. The publication branch
-  was subsequently rebased onto `dev`. Both panels used pre-T3.6 bot code.
+  was subsequently rebased onto `dev`; the rebased copy `e6ac6db` has the same
+  text, and tag `t3.5-prereg` keeps `c3381fc` reachable. Both panels used pre-T3.6 bot code.
 - Rules v4, chance v2, observation v3, replay v2, agent registry v6,
   decision telemetry v2, runner telemetry v1, suite v4, arena report v5,
   pilot summary v1.
@@ -286,7 +299,9 @@ Run both seats with `--deadline-s 1.5`, target 15 VP, 300 turns and
 95% percentile bootstrap over whole seed pairs, 2,000 resamples with RNG
 seed 0. Fix 492 games in advance, with no interim looks or extensions.
 These are per-test intervals. There is no combined error-rate claim
-across the original and follow-up tests.
+across the original and follow-up tests. The 47.5% non-inferiority margin
+was chosen after the original near miss, by mirroring the 2.5-point practical
+margin; it was not part of the original protocol.
 
 Promote only if both unrounded intervals clear their respective thresholds
 strictly, every game and replay is complete and error-free, and
@@ -367,4 +382,40 @@ greedy 20746
 MATCHES
 python -m catan_eval.pilot "$root/mcts" --follow-up "$root/greedy" \
   --output "$root/search-comparison-T3.5.followup.summary.json"
+```
+
+## Appendix: crash recovery script
+
+The script that rebuilt `screen/l1-m`'s `config.json`, `summary.json` and
+`report.md` from the 48 original game records, using the arena's own
+`_summarize` and `_report`. Its asserts check seat order, report version,
+config, agent identities and replay presence before writing.
+
+```python
+from pathlib import Path
+from catan_eval.arena import _summarize, _report, create_agent, ARENA_REPORT_VERSION, SUITE_VERSION
+import json
+path = Path('data/eval/T3.5/screen/l1-m')
+games = [json.loads(line) for line in (path/'games.jsonl').read_text().splitlines()]
+specs = ['lookahead1','mcts']
+agents = [create_agent(s).describe() for s in specs]
+seeds = list(range(25410,25434))
+assert [(g['seed'],g['a_seat']) for g in games] == [(s,a) for s in seeds for a in (0,1)]
+for game in games:
+    assert game['report_version'] == ARENA_REPORT_VERSION
+    assert game['config'] == dict(games[0]['config'], starting_player=game['starting_seat']) and game['versions'] == games[0]['versions']
+    assert game['agents_by_seat'] == (agents if not game['a_seat'] else agents[::-1])
+    assert game['replay_complete'] and (path/game['replay_path']).exists()
+metadata = dict(report_version=ARENA_REPORT_VERSION, suite='dev2', suite_version=SUITE_VERSION,
+                seed_start=seeds[0],seeds=seeds,requested_specs=specs,agents=agents,
+                versions=games[0]['versions'],config=games[0]['config'],max_turns=300,
+                max_actions=60000,deadline_s=1.5,workers=8)
+summary = {**metadata, **_summarize(list(zip(games[::2],games[1::2]))), 'run_dir':path.as_posix()}
+assert not summary['errors'] and summary['paired']['complete_pairs'] == len(seeds)
+for name, data in [('config.json', metadata), ('summary.json', summary)]:
+    with (path/name).open('x',encoding='utf-8') as out:
+        out.write(json.dumps(data,indent=2,allow_nan=False)+'\n')
+with (path/'report.md').open('x',encoding='utf-8') as out:
+    out.write(_report(summary))
+print(summary['paired'])
 ```
