@@ -37,3 +37,14 @@ LOCAL_NAMES = tuple(
     for seat in ("own", "opponent")
     for name in ("best_site_pips", "open_sites", "frontier_pips", "best_upgrade_pips")
 )
+
+
+MANIFEST_VERSION = 1
+
+
+class ModelManifest(TypedDict):
+    """Sibling policy.json and value.json, T4.2 checked and pinned by file SHA-256."""
+
+    version: int
+    policy_sha256: str
+    value_sha256: str
