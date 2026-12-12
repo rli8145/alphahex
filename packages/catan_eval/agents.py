@@ -45,18 +45,21 @@ class AgentIdentity(TypedDict):
     model_digest: str | None
 
 
-DECISION_TELEMETRY_VERSION = 2
+DECISION_TELEMETRY_VERSION = 3
 
 
 class RootChildVisits(TypedDict):
-    """One root candidate of a search decision and how often the search visited it."""
+    """One root candidate of a search decision: how often the search visited it, its root
+    prior and (v3) the search's value estimate of it."""
 
-    action: dict[str, Any]  # Action.to_dict()
+    action: dict[str, Any]  # canonical Action.to_dict() (v3; v2 could carry a raw Year of Plenty pair)
     visits: int
+    prior: float  # v3
+    search_estimate: float | None  # v3
 
 
 class DecisionTelemetry(TypedDict, total=False):
-    """Keys an agent's ``last_decision_info()`` may report (DECISION_TELEMETRY_VERSION 2).
+    """Keys an agent's ``last_decision_info()`` may report (DECISION_TELEMETRY_VERSION 3).
 
     All keys are optional and values must be JSON-serializable. Runners act on one key:
 
@@ -75,6 +78,17 @@ class DecisionTelemetry(TypedDict, total=False):
     root_coverage (fraction of root candidates visited at least once), max_depth and
     mean_depth (decision plies from the root to the node each iteration's rollout or
     evaluation started from; a chance outcome is not a ply of its own).
+
+    Version 3 gives each root_child_visits entry a canonical action, the search's root
+    ``prior`` (Dirichlet noise included when enabled) and ``search_estimate``: the mean
+    value of that candidate for the acting seat in [0, 1], counting a MAIN-phase static
+    preview as one pseudo-visit, or None when it was neither visited nor evaluated. It is
+    an uncalibrated search estimate, not a win probability. It also lists
+    stopped_by_deadline (the deadline cut the search short). The snapshot an agent
+    returns is its own copy of the last decision made on the calling thread: later
+    decisions, concurrent calls on other threads, other agents and other games never change
+    it. If reading a decision's telemetry fails, the decision stands and
+    ``last_decision_info()`` raises (runners record a ``telemetry_error``).
     """
 
     proven_win: bool
@@ -85,6 +99,7 @@ class DecisionTelemetry(TypedDict, total=False):
     budget_s: float | None
     overshoot_s: float | None
     iterations: int
+    stopped_by_deadline: bool
     root_child_visits: list[RootChildVisits]
     root_coverage: float
     max_depth: int
@@ -124,7 +139,8 @@ class Agent(Protocol):
         ...
 
     def last_decision_info(self) -> dict | None:
-        """Return optional JSON-serializable information about the last decision."""
+        """Return optional JSON-serializable information (DecisionTelemetry) about the last
+        decision made on the calling thread. May raise if that telemetry is unavailable."""
         return None
 
     def reset(self, seat: int) -> None:
