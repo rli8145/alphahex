@@ -25,10 +25,14 @@ from catan_engine.observation import Observation, determinize
 from catan_engine.rules import apply_action
 from catan_engine.state import GameState
 
-AGENT_REGISTRY_VERSION = 6
+AGENT_REGISTRY_VERSION = 7
+# v7 pilot specs take exactly ckpt=PATH. Identity binds the verified weight
+# digest and the effective agent configuration, independent of file location.
+PILOT_AGENTS = ("policy", "value", "blend", "prior-mcts")
 _IDENTIFIER = re.compile(r"[a-z][a-z0-9_-]*")
 _HEURISTIC_OPTIONS = {"it": "iterations", "d": "rollout_depth", "b": "branch_limit"}
 _HEURISTIC_FLAGS = ("discard", "roads", "chance", "widen")
+# Also consumed by the web catalog. Never advertise local file specs there.
 _AGENT_NAMES = ("random", "greedy", "heuristic", "legacy", "mcts", "optimal", "nn", "lookahead1", "lookahead2")
 
 
@@ -211,6 +215,7 @@ def create_agent(
     search_options: SearchOptions | None = None,
     pin_value_network: bool = True,
     reload: bool = False,
+    allow_local_checkpoints: bool = False,
 ) -> Agent:
     """Build an agent from a spec, pinning its config and model at creation.
 
@@ -221,17 +226,34 @@ def create_agent(
     heuristic uses weights only and MCTS loads the serving checkpoint, if any.
     Trainers can borrow an in-memory network held constant for a whole match
     with pin_value_network=False. Only local serving opts into reload.
+    Only trusted local callers may opt into file-backed pilot specs. Never
+    enable allow_local_checkpoints for a spec taken from an HTTP request.
     """
     parsed = parse_spec(spec)
     name = parsed.name
-    if name not in _AGENT_NAMES:
-        raise ValueError(f"unknown agent: {name}; valid names: {', '.join(_AGENT_NAMES)}")
+    names = _AGENT_NAMES + PILOT_AGENTS if allow_local_checkpoints else _AGENT_NAMES
+    if name not in names:
+        raise ValueError(f"unknown agent: {name}; valid names: {', '.join(names)}")
     if name == "nn":
         raise NotImplementedError("nn agent specs are reserved for the T4.x neural tasks")
     if reload and (name not in {"mcts", "optimal"} or value_network is not None):
         raise ValueError("reload requires mcts or optimal without a network override")
     if search_options is not None and name not in {"heuristic", "mcts", "optimal"}:
         raise ValueError(f"{name} does not accept search options")
+    if name in PILOT_AGENTS:
+        if set(parsed.options) != {"ckpt"} or weights is not None or value_network is not None:
+            raise ValueError(f"{name} requires only ckpt=PATH and no model overrides")
+        # Keep Torch optional for all existing agents.
+        from catan_ml.pilot_agents import load_pilot
+
+        player, settings = load_pilot(name, parsed.options["ckpt"])
+        bot = player if isinstance(player, MCTSBot) else None
+        if bot is not None:
+            settings.update(_search_agent(name, spec, bot).config)
+            player = partial(_choose_sampled_search, bot.choose_action)
+        digest = _digest({"registry_version": AGENT_REGISTRY_VERSION, "name": name, "config": settings})
+        return _RegisteredAgent(name, spec, str(parsed), settings, player, _model_digest=digest,
+                                _search_bot=bot, _forwards_deadline=True)
     exploration = asdict(search_options) if search_options is not None else {}
     if name in {"heuristic", "mcts", "optimal"}:
         settings = {}
@@ -328,7 +350,7 @@ class _RegisteredAgent:
 
     def describe(self) -> AgentIdentity:
         model_digest = self._model_digest
-        if self._search_bot is not None:
+        if self._search_bot is not None and model_digest is None:
             _, model_digest = self._network_identity() if self._reload else self._pinned_network_identity
         return {
             "registry_version": AGENT_REGISTRY_VERSION,

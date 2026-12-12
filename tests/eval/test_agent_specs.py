@@ -27,11 +27,18 @@ from catan_eval import AGENT_REGISTRY_VERSION, Agent, AgentSpec, create_agent, p
     ],
 )
 def test_agent_spec_round_trip(text, name, options, canonical):
-    assert AGENT_REGISTRY_VERSION == 6
+    assert AGENT_REGISTRY_VERSION == 7
     parsed = parse_spec(text)
     assert parsed == AgentSpec(name, options)
     assert str(parsed) == canonical
     assert parse_spec(str(parsed)) == parsed
+
+
+def test_v7_pilot_specs():
+    from catan_eval.agents import PILOT_AGENTS
+
+    for name in PILOT_AGENTS:
+        assert parse_spec(f"{name}:ckpt=model.json") == AgentSpec(name, {"ckpt": "model.json"})
 
 
 @pytest.mark.parametrize(
