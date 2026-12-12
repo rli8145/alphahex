@@ -7,12 +7,14 @@ from collections import OrderedDict
 from dataclasses import dataclass, field
 from secrets import randbits, token_urlsafe
 from threading import Lock
+from time import perf_counter
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 
 from catan_api.auth import current_user
 from catan_api.db import fetch_recent_games, record_finished_game
-from catan_api.schemas import BotMatchRequest, BotStepRequest, GameActionRequest, NewGameRequest
+from catan_api.schemas import BotMatchRequest, BotStepRequest, DecisionAnalysisModel, GameActionRequest, NewGameRequest
+from catan_bots.search.analysis import decision_analysis
 from catan_engine.actions import Action, IllegalActionError, Phase
 from catan_engine.chance import derive_seed
 from catan_engine.dev_cards import dev_cards_to_json
@@ -22,19 +24,33 @@ from catan_engine.scoring import total_vp
 from catan_engine.simulator import run_many_games
 from catan_engine.state import GameState, initialize_game
 from catan_eval import create_agent
+from catan_eval.agents import DECISION_TELEMETRY_VERSION, Agent, AgentIdentity
 from catan_ml.checkpoint import CheckpointError
 
 router = APIRouter()
 _LOGGER = logging.getLogger(__name__)
 
-_BOT = create_agent("mcts", reload=True)
+# The live bot's registry spec. Each game gets its own agent from it, pinned (settings and
+# model) when the game is created: no model reload mid-match, and no decision state shared
+# between games (T3.6).
+_GAME_AGENT_SPEC = "mcts"
 _HUMAN_SEAT = 0
 _MAX_LOCAL_GAMES = 128
+
+
+def _new_agent() -> Agent:
+    """A fresh agent for one game. Loads the serving checkpoint, if any, once."""
+    return create_agent(_GAME_AGENT_SPEC)
 
 
 @dataclass
 class _LocalGame:
     state: GameState
+    # One pinned agent per bot seat, and its identity read once at creation.
+    agents: dict[int, Agent]
+    identities: dict[int, AgentIdentity]
+    # Bot-vs-bot watch session: no human seat, and bot steps carry the full analysis.
+    spectator: bool = False
     lock: Lock = field(default_factory=Lock)
     # The bot's own randomness, independent of the environment seed (state.rng_seed), so
     # hidden environment randomness can't steer its choice (search review, T2.5).
@@ -55,13 +71,21 @@ _live_routes = [Depends(_require_local_play)]
 
 @router.post("/games/new", dependencies=_live_routes)
 def new_game(request: NewGameRequest) -> dict:
+    bot_seats = (0, 1) if request.spectator else (1 - _HUMAN_SEAT,)
+    try:
+        agents = {seat: _new_agent() for seat in bot_seats}
+    except CheckpointError as exc:
+        # A server fault, and the message names server paths: keep it in the log.
+        _LOGGER.error("Live game unavailable: %s", exc)
+        raise HTTPException(status_code=503, detail="bot checkpoint unavailable; see server log") from exc
     state = initialize_game(seed=randbits(63))
     game_id = token_urlsafe(24)
     with _games_lock:
-        _games[game_id] = _LocalGame(state)
+        identities = {seat: agent.describe() for seat, agent in agents.items()}
+        _games[game_id] = _LocalGame(state, agents, identities, spectator=request.spectator)
         if len(_games) > _MAX_LOCAL_GAMES:
             _games.popitem(last=False)
-    return _game_payload(game_id, state)
+    return _game_payload(game_id, state, human=not request.spectator)
 
 
 @router.post("/games/action", dependencies=_live_routes)
@@ -69,6 +93,8 @@ def game_action(request: GameActionRequest, user_id: str | None = Depends(curren
     game = _local_game(request.game_id)
     with game.lock:
         state = _state_at_ply(game, request.ply)
+        if game.spectator:
+            raise HTTPException(status_code=400, detail="spectator sessions have no human seat")
         if state.current_player != _HUMAN_SEAT:
             raise HTTPException(status_code=400, detail="it is not the human's move")
         try:
@@ -81,21 +107,32 @@ def game_action(request: GameActionRequest, user_id: str | None = Depends(curren
 
 @router.post("/games/bot-step", dependencies=_live_routes)
 def bot_step(request: BotStepRequest, user_id: str | None = Depends(current_user)) -> dict:
-    """Let the bot choose and apply a single action for its seat."""
+    """Let the seat's pinned bot choose and apply a single action. Spectator sessions also
+    get its analysis of that decision; a game with a human seat gets ``analysis: null``,
+    since the analysis reveals the bot's hidden hand."""
     game = _local_game(request.game_id)
     with game.lock:
         state = _state_at_ply(game, request.ply)
         if state.phase == Phase.GAME_OVER or state.winner is not None:
-            return {**_game_payload(request.game_id, state), "action": None}
-        if state.current_player == _HUMAN_SEAT:
+            return {**_game_payload(request.game_id, state, human=not game.spectator), "action": None, "analysis": None}
+        agent = game.agents.get(state.current_player)
+        if agent is None:
             raise HTTPException(status_code=409, detail="it is the human's move")
 
         # The bot decides from the seat observation only; the live state never leaves here.
-        observation = create_observation(state, state.current_player)
-        agent_rng = random.Random(derive_seed(game.agent_seed, f"agent/{state.current_player}", str(len(state.action_log))))
-        action = _BOT.choose_action(observation, get_legal_actions(state), agent_rng)
-        rng = random.Random(state.rng_seed + len(state.action_log))
-        return _advance_game(request.game_id, game, action, rng, user_id)
+        seat, ply = state.current_player, len(state.action_log)
+        observation = create_observation(state, seat)
+        agent_rng = random.Random(derive_seed(game.agent_seed, f"agent/{seat}", str(ply)))
+        started = perf_counter()
+        action = agent.choose_action(observation, get_legal_actions(state), agent_rng)
+        elapsed_s = perf_counter() - started
+        analysis = (
+            _analysis(game, action, seat=seat, ply=ply, phase=state.phase.name, elapsed_s=elapsed_s)
+            if game.spectator
+            else None
+        )
+        rng = random.Random(state.rng_seed + ply)
+        return {**_advance_game(request.game_id, game, action, rng, user_id), "analysis": analysis}
 
 
 @router.post("/games/bot-match")
@@ -136,6 +173,27 @@ def _local_game(game_id: str) -> _LocalGame:
         return game
 
 
+def _analysis(game: _LocalGame, action: Action, *, seat: int, ply: int, phase: str, elapsed_s: float) -> dict | None:
+    """The seat's pinned agent's analysis of the decision it just made (DecisionAnalysis),
+    read on this thread right after the decision. None, logged, if it can't be built: the
+    analysis never fails a move."""
+    try:
+        try:
+            read_info = getattr(game.agents[seat], "last_decision_info", None)
+            info = read_info() if read_info is not None else None
+        except Exception as exc:
+            _LOGGER.warning("Bot decision telemetry unavailable: %s", exc)
+            info = None  # reported as search_detail "unavailable"
+        analysis = decision_analysis(
+            game.identities[seat], action, info, telemetry_version=DECISION_TELEMETRY_VERSION,
+            ply=ply, seat=seat, phase=phase, elapsed_s=elapsed_s,
+        )
+        return DecisionAnalysisModel.model_validate(analysis).model_dump(mode="json")
+    except Exception:
+        _LOGGER.exception("Could not build the bot's decision analysis")
+        return None
+
+
 def _state_at_ply(game: _LocalGame, ply: int) -> GameState:
     if ply != len(game.state.action_log):
         raise HTTPException(status_code=409, detail="game has advanced past this position")
@@ -151,11 +209,12 @@ def _advance_game(
     except IllegalActionError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     game.state = new_state
-    _record_if_finished(state, new_state, user_id)
+    if not game.spectator:  # a bot-vs-bot watch session isn't a played game
+        _record_if_finished(state, new_state, user_id)
     # The log entry's _private field can include a newly bought card's identity.
     entry = new_state.action_log[-1]
     public_action = {key: entry[key] for key in ("action_type", "player_id", "payload", "chance") if key in entry}
-    return {**_game_payload(game_id, new_state), "action": public_action}
+    return {**_game_payload(game_id, new_state, human=not game.spectator), "action": public_action}
 
 
 def _record_if_finished(state: GameState, new_state: GameState, user_id: str | None) -> None:
@@ -170,13 +229,17 @@ def _record_if_finished(state: GameState, new_state: GameState, user_id: str | N
         )
 
 
-def _game_payload(game_id: str, state: GameState) -> dict:
+def _game_payload(game_id: str, state: GameState, *, human: bool = True) -> dict:
+    """The live view: seat 0's observation, and its legal actions when a human holds seat 0
+    and is to move. (Spectator sessions see seat 0's view too until T3.7's watch view.)"""
     payload = {
         "game_id": game_id,
         "ply": len(state.action_log),
         "observation": create_observation(state, _HUMAN_SEAT),
         "legal_actions": (
-            [action.to_dict() for action in get_legal_actions(state)] if state.current_player == _HUMAN_SEAT else []
+            [action.to_dict() for action in get_legal_actions(state)]
+            if human and state.current_player == _HUMAN_SEAT
+            else []
         ),
         "winner": state.winner,
     }

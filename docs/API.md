@@ -11,9 +11,9 @@ store keyed by `game_id` with a compare-and-swap on `ply` for each move.
 | Method & path | Body / query | Returns | Notes |
 | --- | --- | --- | --- |
 | `GET /health` | - | `{status}` | |
-| `POST /games/new` | `{}` | `{game_id, ply, observation, legal_actions, winner}` | The server chooses a private seed and generates the board |
+| `POST /games/new` | `{spectator?}` | `{game_id, ply, observation, legal_actions, winner}` | The server chooses a private seed, generates the board and pins each bot seat's agent (spec and model). `spectator: true` makes both seats bots (watch mode). Returns HTTP 503 if the serving checkpoint is unusable |
 | `POST /games/action` | `{game_id, ply, action}` | Same live fields plus `action` | Applies a human action. Records the game in Postgres when it ends |
-| `POST /games/bot-step` | `{game_id, ply}` | Same live fields plus `action` | Advances the bot's seat. Returns HTTP 409 on a human move and `action: null` for a completed game |
+| `POST /games/bot-step` | `{game_id, ply}` | Same live fields plus `action` and `analysis` | Advances the current bot seat with its pinned agent. `analysis` is filled only in spectator sessions. Returns HTTP 409 on a human move, and `action: null, analysis: null` for a completed game |
 | `POST /games/bot-match` | `{bot_a, bot_b, games, seed}` | simulator summary + per-game results | **No upper bound on `games`**. Writes replay files (fails on read-only FS) |
 | `GET /games/history` | `limit` (1-100) | `{games[]}` | All users' recent games, **including `user_id`** |
 | `GET /games/history/me` | bearer token | `{games[]}` | Signed-in user's games |
@@ -32,6 +32,90 @@ cards and total VP. A missing session returns HTTP 404. A mismatched ply returns
 HTTP 409. Live endpoints return HTTP 503 on Vercel and reject unknown body
 fields with HTTP 422 in local play. Cross-origin requests to `/games/*` are
 allowed from `http://localhost:5173` and `http://127.0.0.1:5173`.
+
+## Bot decision analysis
+
+Each live game pins one agent per bot seat when `/games/new` creates it: the
+registry spec (`mcts`), weights and serving model at that moment. The game keeps
+those agents to the end. A model published mid-match is never loaded into them;
+games created after the publish pin the new model. Games never share an agent or
+its decision state.
+
+**Spectator sessions only.** `POST /games/new` with `{"spectator": true}`
+creates a bot-vs-bot watch session. Both seats are bots, `/games/action` returns
+HTTP 400 and finished sessions aren't recorded in the game history. Its
+`/games/bot-step` responses carry the move's `analysis`. A game with a human seat
+always gets `analysis: null`, because the analysis shows what the bot considered,
+including development cards in its hidden hand that it didn't play. Spectator
+sessions show seat 0's live view for now; the full watch view is T3.7.
+
+`analysis` is `DecisionAnalysis` (`analysis_version` 1,
+`packages/catan_bots/search/analysis.py`). Every key is always present, and a
+value the agent didn't report is `null`. This is a recorded response, from the
+first move of a spectator session with heuristic-only search
+(`tests/web/bot_step_analysis_example.json`):
+
+<!-- bot-step-analysis-example -->
+```json
+{
+  "analysis_version": 1,
+  "telemetry_version": 3,
+  "agent": {"spec": "mcts:chance=0,discard=1,roads=1,widen=0", "registry_version": 6, "model_digest": "e9f5148784c57ddfee020fde8876b853b3e7acd8b3065d050600b89031ca5a97"},
+  "ply": 0,
+  "seat": 1,
+  "phase": "SETUP_SETTLEMENT",
+  "action": {"action_type": "PLACE_SETTLEMENT", "player_id": 1, "payload": {"node_id": 21}},
+  "search_detail": "searched",
+  "searched": true,
+  "candidates": [
+    {"action": {"action_type": "PLACE_SETTLEMENT", "player_id": 1, "payload": {"node_id": 21}}, "visits": 4, "prior": 0.17160793088445517, "search_estimate": 0.6737121751171499},
+    {"action": {"action_type": "PLACE_SETTLEMENT", "player_id": 1, "payload": {"node_id": 22}}, "visits": 2, "prior": 0.140655105973025, "search_estimate": 0.4760880495166322},
+    {"action": {"action_type": "PLACE_SETTLEMENT", "player_id": 1, "payload": {"node_id": 32}}, "visits": 1, "prior": 0.13189135434147553, "search_estimate": 0.4755195893532669},
+    {"action": {"action_type": "PLACE_SETTLEMENT", "player_id": 1, "payload": {"node_id": 38}}, "visits": 1, "prior": 0.13189135434147553, "search_estimate": 0.4755195893532669},
+    {"action": {"action_type": "PLACE_SETTLEMENT", "player_id": 1, "payload": {"node_id": 27}}, "visits": 1, "prior": 0.09316924606874259, "search_estimate": 0.46804361920235926},
+    {"action": {"action_type": "PLACE_SETTLEMENT", "player_id": 1, "payload": {"node_id": 33}}, "visits": 1, "prior": 0.077319908011685, "search_estimate": 0.4506610850117809},
+    {"action": {"action_type": "PLACE_SETTLEMENT", "player_id": 1, "payload": {"node_id": 40}}, "visits": 1, "prior": 0.059481633414133955, "search_estimate": 0.4700359482354282},
+    {"action": {"action_type": "PLACE_SETTLEMENT", "player_id": 1, "payload": {"node_id": 39}}, "visits": 1, "prior": 0.0546957548635714, "search_estimate": 0.4630673897267242},
+    {"action": {"action_type": "PLACE_SETTLEMENT", "player_id": 1, "payload": {"node_id": 28}}, "visits": 1, "prior": 0.0468643172353782, "search_estimate": 0.4905011430016175},
+    {"action": {"action_type": "PLACE_SETTLEMENT", "player_id": 1, "payload": {"node_id": 45}}, "visits": 1, "prior": 0.046740008701597474, "search_estimate": 0.4541293434458062},
+    {"action": {"action_type": "PLACE_SETTLEMENT", "player_id": 1, "payload": {"node_id": 20}}, "visits": 1, "prior": 0.04444030082665174, "search_estimate": 0.44324564710705944},
+    {"action": {"action_type": "PLACE_SETTLEMENT", "player_id": 1, "payload": {"node_id": 44}}, "visits": 1, "prior": 0.0012430853378084398, "search_estimate": 0.44077927799765193}
+  ],
+  "root_coverage": 1.0,
+  "max_depth": 2,
+  "mean_depth": 1.25,
+  "iterations": 16,
+  "mode": "fixed",
+  "budget_s": null,
+  "stopped_by_deadline": false,
+  "elapsed_s": 0.206
+}
+```
+
+- `agent` is the identity pinned at game creation, not looked up per move.
+- `action` and each candidate's `action` are canonical `Action` JSON.
+- `candidates` lists the root candidates in the search's order (best static merit
+  first). Each has its search `visits` (static pseudo-visits excluded; they sum to
+  `iterations` here) and its root `prior`.
+- `search_estimate` is the search's mean value of a candidate for the acting seat,
+  in [0, 1]. It is an uncalibrated **search estimate, not a win probability**, so
+  label it that way in a UI. It is `null` for a candidate the search never
+  expanded.
+- `search_detail` says why the search fields are or aren't filled:
+  - `searched`: a tree search ran.
+  - `shortcut`: a search agent decided without one (a single legal action,
+    rolls, steals, discards, proven wins).
+  - `unavailable`: a search agent didn't report detail. This covers the frozen
+    `legacy` agent, a failed telemetry read and a deadline fallback.
+  - `not_search`: `random`, `greedy` and `lookahead1`/`2`. These agents also
+    report `iterations`, `mode`, `budget_s` and `stopped_by_deadline` as `null`.
+- `searched` is `search_detail == "searched"`. Otherwise `candidates`,
+  `root_coverage`, `max_depth` and `mean_depth` are `null`.
+- All numbers are finite. Counts are non-negative, and `prior`, `search_estimate`
+  and `root_coverage` are in [0, 1].
+- `elapsed_s` is measured by the server around the decision, end-to-end.
+- A telemetry failure never costs the move. The step still applies the move. If
+  the analysis itself can't be built, it is `null` and the error is logged.
 
 The process keeps up to 128 sessions. Adding one beyond the cap evicts the
 least recently used session. Restarting the API, including a dev auto-reload,

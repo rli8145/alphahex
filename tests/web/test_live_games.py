@@ -11,12 +11,14 @@ from catan_engine.rules import DEV_CARD_COST
 from catan_engine.state import GameConfig, initialize_game
 
 
-def _live_view(response, *, after_action=False, finished=False):
+def _live_view(response, *, after_action=False, finished=False, bot_step=False):
     assert response.status_code == 200, response.text
     body = response.json()
     keys = {"game_id", "ply", "observation", "legal_actions", "winner"}
     if after_action:
         keys.add("action")
+    if bot_step:
+        keys.add("analysis")
     if finished:
         keys.add("final_reveal")
     assert body.keys() == keys
@@ -31,6 +33,18 @@ def _live_view(response, *, after_action=False, finished=False):
 
 def _position(body):
     return {"game_id": body["game_id"], "ply": body["ply"]}
+
+
+def _pin_bot_choice(monkeypatch, choose):
+    """New games pin the real agent, with its choice replaced by ``choose``."""
+    new_agent = routes_games._new_agent
+
+    def pinned():
+        agent = new_agent()
+        agent.choose_action = choose
+        return agent
+
+    monkeypatch.setattr(routes_games, "_new_agent", pinned)
 
 
 @pytest.fixture
@@ -83,12 +97,12 @@ def test_bot_step_reports_public_dev_history_and_counts_without_revealing_draw(c
         return next(action for action in actions if action.type == ActionType.BUY_DEV_CARD)
 
     monkeypatch.setattr(routes_games, "initialize_game", lambda *, seed: state)
-    monkeypatch.setattr(routes_games._BOT, "choose_action", choose_purchase)
+    _pin_bot_choice(monkeypatch, choose_purchase)
     created, view = _live_view(client.post("/games/new", json={}))
     assert view["opponent_new_dev_card_count"] == 0
     assert created["legal_actions"] == []
 
-    step, view = _live_view(client.post("/games/bot-step", json=_position(created)), after_action=True)
+    step, view = _live_view(client.post("/games/bot-step", json=_position(created)), after_action=True, bot_step=True)
     assert step["action"] == Action(ActionType.BUY_DEV_CARD, 1).to_dict()
     assert view["chooser"] == 1 and step["legal_actions"] == []
     assert view["opponent_resources"] == {**dict.fromkeys(Resource.__members__, 0), "LUMBER": 4}
@@ -192,11 +206,11 @@ def test_final_reveal_shows_hands_and_true_scores_after_a_hidden_vp_win(client, 
     state.players[0].add_dev_card(DevCard.KNIGHT, new=False)
     monkeypatch.setattr(routes_games, "initialize_game", lambda *, seed: state)
     buy_card = Action(ActionType.BUY_DEV_CARD, 1)
-    monkeypatch.setattr(routes_games._BOT, "choose_action", lambda *_: buy_card)
+    _pin_bot_choice(monkeypatch, lambda *_: buy_card)
 
     created, _ = _live_view(client.post("/games/new", json={}))
     response = client.post("/games/bot-step", json=_position(created))
-    ended, view = _live_view(response, after_action=True, finished=True)
+    ended, view = _live_view(response, after_action=True, finished=True, bot_step=True)
     assert ended["winner"] == 1 and view["phase"] == "GAME_OVER"
     assert view["opponent_visible_vp"] == 0
     assert ended["action"] == buy_card.to_dict()
@@ -207,5 +221,6 @@ def test_final_reveal_shows_hands_and_true_scores_after_a_hidden_vp_win(client, 
     ]
 
     response = client.post("/games/bot-step", json=_position(ended))
-    completed, _ = _live_view(response, after_action=True, finished=True)
-    assert completed == {**ended, "action": None}
+    completed, _ = _live_view(response, after_action=True, finished=True, bot_step=True)
+    assert ended["analysis"] is None  # a human game never gets the bot's analysis
+    assert completed == {**ended, "action": None, "analysis": None}

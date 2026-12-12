@@ -6,9 +6,10 @@ import hashlib
 import json
 import random
 import re
+import threading
 from collections.abc import Callable, Mapping
 from copy import deepcopy
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass, field, replace
 from functools import cached_property, partial
 from inspect import signature
 from time import perf_counter
@@ -300,7 +301,11 @@ class _RegisteredAgent:
     _forwards_deadline: bool = False
     _handles_expired_deadline: bool = False
     _reload: bool = False
-    _have_decision: bool = False
+    # This agent's own copy of each thread's last decision telemetry (or the error reading
+    # it), taken when the decision returns (T3.6).
+    _slot: threading.local = field(default_factory=threading.local, repr=False, compare=False)
+    # Serializes decide-and-snapshot for bots without per-thread telemetry (frozen legacy).
+    _serial: threading.Lock = field(default_factory=threading.Lock, repr=False, compare=False)
 
     def _network_identity(self) -> tuple[str | None, str | None]:
         network = self._search_bot.value_network
@@ -341,38 +346,70 @@ class _RegisteredAgent:
         *,
         deadline: float | None = None,
     ) -> Action:
-        self._have_decision = False
+        self._store(None, None)
         if deadline is not None and not self._handles_expired_deadline and perf_counter() >= deadline:
-            self._clear_policy()
             return legal_actions[0]
-        if deadline is not None and self._forwards_deadline:
-            action = self._choose(observation, legal_actions, rng, deadline=deadline)
+        if self._search_bot is not None and not isinstance(self._search_bot, MCTSBot):
+            # The frozen legacy bot keeps its policy in instance attributes: decide and read
+            # them under one lock so a concurrent call can't swap them.
+            with self._serial:
+                action = self._call(observation, legal_actions, rng, deadline)
+                self._capture()
         else:
-            action = self._choose(observation, legal_actions, rng)
-        self._have_decision = True
+            action = self._call(observation, legal_actions, rng, deadline)
+            self._capture()
         return action
 
     def last_decision_info(self) -> dict | None:
-        if self._search_bot is None or not self._have_decision:
+        """This thread's last decision telemetry, as a fresh copy (callers may mutate it).
+
+        Raises RuntimeError if reading it failed when the decision returned; the decision
+        itself still stands (runners record a telemetry_error)."""
+        error = getattr(self._slot, "error", None)
+        if error is not None:
+            raise RuntimeError(f"decision telemetry unavailable: {type(error).__name__}: {error}") from error
+        info = getattr(self._slot, "info", None)
+        return deepcopy(info) if info is not None else None
+
+    def reset(self, seat: int) -> None:
+        self._store(None, None)
+
+    def _call(self, observation: dict, legal_actions: list[Action], rng: random.Random, deadline: float | None) -> Action:
+        if deadline is not None and self._forwards_deadline:
+            return self._choose(observation, legal_actions, rng, deadline=deadline)
+        return self._choose(observation, legal_actions, rng)
+
+    def _capture(self) -> None:
+        """Snapshot the decision's telemetry; a failure is kept for last_decision_info()
+        and never costs the chosen action."""
+        try:
+            info, error = self._snapshot_info(), None
+        except Exception as exc:
+            info, error = None, exc
+        self._store(info, error)
+
+    def _store(self, info: dict | None, error: Exception | None) -> None:
+        self._slot.info, self._slot.error = info, error
+
+    def _snapshot_info(self) -> dict | None:
+        """Copy the bot's telemetry for the decision that just returned (T3.6).
+
+        Read once, right after the call, so nothing the bot does later (another game's
+        decision, a reset) can change what this decision reports. The current bot
+        publishes one copied snapshot; only the frozen legacy bot still keeps its policy in
+        a mutable attribute, which is copied here and never cleared on the bot.
+        """
+        if self._search_bot is None:
             return None
         read_info = getattr(self._search_bot, "last_decision_info", None)
-        info = dict(read_info() or {}) if read_info is not None else {}
+        info = deepcopy(read_info() or {}) if read_info is not None else {}
         if "policy_distribution" in info:
             # One snapshot from the bot: timing and policy of the same decision.
             if info["policy_distribution"] is None:
                 del info["policy_distribution"]
-        elif self._search_bot.last_policy_distribution is not None:
-            info["policy_distribution"] = dict(self._search_bot.last_policy_distribution)
+        elif (legacy_policy := getattr(self._search_bot, "last_policy_distribution", None)) is not None:
+            info["policy_distribution"] = dict(legacy_policy)
         return info or None
-
-    def reset(self, seat: int) -> None:
-        self._clear_policy()
-
-    def _clear_policy(self) -> None:
-        self._have_decision = False
-        if self._search_bot is not None:
-            self._search_bot.last_policy_target = None
-            self._search_bot.last_policy_distribution = None
 
 def _choose_random(observation: dict, legal_actions: list[Action], rng: random.Random) -> Action:
     return rng.choice(legal_actions)

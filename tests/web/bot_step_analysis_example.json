@@ -1,0 +1,33 @@
+{
+  "analysis_version": 1,
+  "telemetry_version": 3,
+  "agent": {"spec": "mcts:chance=0,discard=1,roads=1,widen=0", "registry_version": 6, "model_digest": "e9f5148784c57ddfee020fde8876b853b3e7acd8b3065d050600b89031ca5a97"},
+  "ply": 0,
+  "seat": 1,
+  "phase": "SETUP_SETTLEMENT",
+  "action": {"action_type": "PLACE_SETTLEMENT", "player_id": 1, "payload": {"node_id": 21}},
+  "search_detail": "searched",
+  "searched": true,
+  "candidates": [
+    {"action": {"action_type": "PLACE_SETTLEMENT", "player_id": 1, "payload": {"node_id": 21}}, "visits": 4, "prior": 0.17160793088445517, "search_estimate": 0.6737121751171499},
+    {"action": {"action_type": "PLACE_SETTLEMENT", "player_id": 1, "payload": {"node_id": 22}}, "visits": 2, "prior": 0.140655105973025, "search_estimate": 0.4760880495166322},
+    {"action": {"action_type": "PLACE_SETTLEMENT", "player_id": 1, "payload": {"node_id": 32}}, "visits": 1, "prior": 0.13189135434147553, "search_estimate": 0.4755195893532669},
+    {"action": {"action_type": "PLACE_SETTLEMENT", "player_id": 1, "payload": {"node_id": 38}}, "visits": 1, "prior": 0.13189135434147553, "search_estimate": 0.4755195893532669},
+    {"action": {"action_type": "PLACE_SETTLEMENT", "player_id": 1, "payload": {"node_id": 27}}, "visits": 1, "prior": 0.09316924606874259, "search_estimate": 0.46804361920235926},
+    {"action": {"action_type": "PLACE_SETTLEMENT", "player_id": 1, "payload": {"node_id": 33}}, "visits": 1, "prior": 0.077319908011685, "search_estimate": 0.4506610850117809},
+    {"action": {"action_type": "PLACE_SETTLEMENT", "player_id": 1, "payload": {"node_id": 40}}, "visits": 1, "prior": 0.059481633414133955, "search_estimate": 0.4700359482354282},
+    {"action": {"action_type": "PLACE_SETTLEMENT", "player_id": 1, "payload": {"node_id": 39}}, "visits": 1, "prior": 0.0546957548635714, "search_estimate": 0.4630673897267242},
+    {"action": {"action_type": "PLACE_SETTLEMENT", "player_id": 1, "payload": {"node_id": 28}}, "visits": 1, "prior": 0.0468643172353782, "search_estimate": 0.4905011430016175},
+    {"action": {"action_type": "PLACE_SETTLEMENT", "player_id": 1, "payload": {"node_id": 45}}, "visits": 1, "prior": 0.046740008701597474, "search_estimate": 0.4541293434458062},
+    {"action": {"action_type": "PLACE_SETTLEMENT", "player_id": 1, "payload": {"node_id": 20}}, "visits": 1, "prior": 0.04444030082665174, "search_estimate": 0.44324564710705944},
+    {"action": {"action_type": "PLACE_SETTLEMENT", "player_id": 1, "payload": {"node_id": 44}}, "visits": 1, "prior": 0.0012430853378084398, "search_estimate": 0.44077927799765193}
+  ],
+  "root_coverage": 1.0,
+  "max_depth": 2,
+  "mean_depth": 1.25,
+  "iterations": 16,
+  "mode": "fixed",
+  "budget_s": null,
+  "stopped_by_deadline": false,
+  "elapsed_s": 0.206
+}

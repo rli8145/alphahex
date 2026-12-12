@@ -8,6 +8,9 @@ from pydantic import BaseModel, ConfigDict, Field
 class NewGameRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
+    # A bot-vs-bot watch session: both seats are bots and bot steps return the full analysis.
+    spectator: bool = False
+
 
 class BotStepRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")

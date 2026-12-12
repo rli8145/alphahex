@@ -66,10 +66,14 @@ Key properties:
   world with the RNG supplied by its caller. The eval runner supplies separate
   RNG streams for each agent and the game. It gives a private state snapshot
   only to the frozen `legacy` adapter for historical comparisons.
-- **The bot is a module-level singleton** (`_BOT = create_agent("mcts", reload=True)`) using
-  `MCTSBot()` defaults: 4 iterations, rollout depth 6, branch limit 6. It loads
-  the NN only if `packages/catan_bots/mcts_value_network.json` exists *and* is
-  marked `training.serving_ready`. That file is gitignored and listed in
+- **Each live game pins its own agent** (`create_agent("mcts")`, one per bot seat)
+  when `/games/new` creates it (T3.6). It uses `MCTSBot()` defaults: 4
+  iterations, rollout depth 6 and branch limit 6. It loads the NN once, at
+  creation, and only if `packages/catan_bots/mcts_value_network.json` exists
+  *and* is marked `training.serving_ready`. It never reloads mid-match, and games
+  share no agent or decision state. An unusable checkpoint makes `/games/new`
+  return 503. Bot-step analysis goes only to spectator (bot-vs-bot) sessions; see
+  [API.md](API.md#bot-decision-analysis). That file is gitignored and listed in
   `.vercelignore`, so production always runs the heuristic-only search. The
   heuristic weights file `mcts_weights.json` is also excluded, so production uses
   the hard-coded `EvaluationWeights()` defaults.
@@ -137,7 +141,8 @@ choose_action(seat_observation, legal_actions, agent_rng, *, deadline=None)
  |       rollout: each step picks the chooser's best-scored action
  |       reward = 0.7 * NN value + 0.3 * sigmoid(heuristic delta / 25)   (heuristic only if no NN)
  |-- MAIN: child with the best Q (visits break ties); otherwise most visited
- |-- telemetry: root_child_visits, root_coverage, max_depth, mean_depth (decision telemetry v2)
+ |-- telemetry: root_child_visits (canonical action, visits, prior, search_estimate), root_coverage,
+ |     max_depth, mean_depth (decision telemetry v3), one copied snapshot per decision (T3.6)
 ```
 
 Simulated opponents score their own candidates from their own information: dev-card
