@@ -38,6 +38,11 @@ def _policy(model, observation, legal, rng, *, deadline=None):
 def _one_ply(model, scale, observation, legal, rng, *, deadline=None):
     """Score sampled successors from the original seat, even after END_TURN.
 
+    Historical T4.6 behavior only. The value fit saw chooser-to-move rows
+    and no ROLL or STEAL. END_TURN reaches the other seat's ROLL and a
+    robber placement can enter STEAL. Both scores extrapolate outside
+    training support and affect the value-only and blend rankings.
+
     Use common random numbers across actions as in greedy. The same seat
     always sees only its own cards. A terminal outcome overrides predictions.
     Batch in chunks so large discard hands cannot exhaust memory.
