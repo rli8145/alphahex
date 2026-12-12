@@ -258,3 +258,41 @@ PANEL
 python -m catan_eval.pilot "${screen[@]}" "${confirm[@]}" \
   --output "$root/panel.json" --tables "$root/tables.md"
 ```
+
+## Follow-up confirmation (preregistered 2026-12-12T02:50:43-05:00)
+
+Should `lookahead1` replace the incumbent `mcts` as the local default?
+This is a second test, proposed after seeing the original results. The
+original decision to retain MCTS stands under its two-superiority rule.
+Its 52.439% lower bound against greedy missed 52.5%. Both faster agents
+scored above parity against MCTS, which also missed the deadline 24 times
+(maximum 1,645.537 ms). The T2.9 deadline path needs work regardless of
+the outcome here.
+
+Use only fresh, disjoint `heldout2` blocks on the code at `5ebf978`, plus
+this preregistration. No earlier games or results enter the calculations.
+
+| Candidate | Opponent | Seeds inclusive | Pairs | Required lower 95% bound |
+| --- | --- | --- | ---: | ---: |
+| `lookahead1` | `mcts` | 20623–20745 | 123 | > 52.5% (superiority) |
+| `lookahead1` | `greedy` | 20746–20868 | 123 | > 47.5% (non-inferiority) |
+
+Run both seats with `--deadline-s 1.5`, target 15 VP, 300 turns and
+60,000 actions. Swap seats on each board and average the two scores
+(win 1, cap 0.5, loss 0). For each matchup separately use the arena's
+95% percentile bootstrap over whole seed pairs, 2,000 resamples with RNG
+seed 0. Fix 492 games in advance, with no interim looks or extensions.
+These are per-test intervals. There is no combined error-rate claim
+across the original and follow-up tests.
+
+Promote only if both unrounded intervals clear their respective thresholds
+strictly, every game and replay is complete and error-free, and
+`lookahead1` meets all operational requirements. Require p95 and maximum
+below 1,500 ms in every phase in each matchup and zero candidate overruns
+or runner fallbacks. Require zero turn or action caps against MCTS and no
+increase against greedy. With no third matchup in this test, require zero
+of either cap against greedy too. Otherwise retain MCTS.
+
+Only upon promotion, run 20 fixed-work seat pairs against frozen `legacy`
+on `dev2` 25434–25453 for the behavior-change record. That comparison
+does not participate in the decision.
