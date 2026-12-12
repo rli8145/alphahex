@@ -43,10 +43,8 @@ Sign in via [Supabase Auth](https://supabase.com/docs/guides/auth) (GitHub + Goo
 ```bash
 python -m pip install -e ".[training]"   # adds PyTorch on top of the base install
 
-# Neural value/policy network (self-play, parallel workers, gated acceptance)
-python -m catan_bots.train_mcts_nn --profile offline --seed 0            # one cycle
-python -m catan_bots.train_mcts_nn --profile offline --continuous --seed 0
-python -m catan_bots.train_mcts_nn --profile quick --smoke --seed 0      # regression smoke
+# Reproduce cycle one from a clean checkout with local git metadata
+PYTHONPATH="$PWD/packages" python -m catan_ml.cycle --workers 6
 
 # Heuristic MCTS evaluation weights (evolutionary self-play)
 python -m catan_bots.train_mcts --seed 0
@@ -54,16 +52,9 @@ python -m catan_bots.train_mcts --seed 0
 # --rollout-depth, --branch-limit, --fresh, --continuous
 ```
 
-Or in Docker, which pins the training environment and skips the local venv/PyTorch
-setup (training only - the live app deploys separately, see below):
-
-```bash
-docker compose build train
-docker compose run --rm train --profile offline --continuous --seed 0
-docker compose run --rm train-heuristic --generations 20 --continuous
-```
-
-Live checkpoints: `packages/catan_bots/mcts_value_network.json` (NN, pinned by each new local game when it starts) and `mcts_weights.json` (heuristic). Both are gitignored and listed in `.vercelignore`, so production uses the built-in heuristic defaults. See [docs/TRAINING.md](docs/TRAINING.md) for profiles, artifacts and known issues. Training artifacts - replay buffer, checkpoint history, leaderboard, JSON logs, per-cycle `train_metrics.csv` - live under `data/training/` (gitignored; bind-mounted in Docker so they persist the same way). Useful flags: `--workers` (parallel self-play/eval, default cpu−1), `--lr-decay`, `--dataset-max-games`, `--eval-report`, `--fresh`.
+The [training guide](docs/TRAINING.md) describes the local, resumable cycle.
+The experiment stores models and private games under ignored
+`data/training/t47-cycle1`. It leaves live files untouched.
 
 Previously trained weights are preserved in the [checkpoint archive](checkpoints/README.md), with a SHA-256 manifest. The archived neural networks use the older 87-feature encoder and are incompatible with the current 95-feature engine; none is marked serving-ready. They are excluded from deployment bundles. The heuristic weights remain loadable with the current engine. A current NN must be trained and pass the acceptance gates before the app will use it.
 
@@ -91,43 +82,21 @@ state --> get_legal_actions --> MCTS / PUCT --> apply_action
   |
   +-------- next GameState clone for search / rollout
 
-MODEL EVALUATION  (mixed heuristic + neural guidance)
------------------------------------------------------
-GameState --> 95-feature encoder --> PyTorch value-policy network
-                                      |
-                                      +-- value head: win probability
-                                      +-- policy head: 522 exact-action labels
-
-heuristic evaluator --> production, VP, roads, ports, tactics
-         |
-         +-- leaf score + move ordering fallback
-
-MCTS leaf score = 70% NN value + 30% heuristic
-PUCT selection = Q + c * policy_prior * sqrt(N) / (1 + n)
-
-TRAINING LOOP  (parallel self-play, checkpoint gated)
------------------------------------------------------
-self-play games --> JSONL replay buffer --> SGD training
-       |                    |                    |
-       |                    |                    +-- value loss: MSE(win target)
-       |                    |                    +-- policy loss: exact-action CE
-       |                    |
-       v                    v
- candidate checkpoint --> eval vs incumbent --> eval vs heuristic baseline
-                                      |                    |
-                                      +--------+-----------+
-                                               v
-                                 serving_ready JSON checkpoint
-                                               |
-                                               v
-                         new website games pin it at creation
+OFFLINE NEURAL CYCLE
+--------------------
+both seats at each ply -> outcome BCE on completed games
+full search visits     -> legal-masked policy cross-entropy
+                       -> compatible JSON heads
+                       -> successor and leaf checks
+                       -> paired screen, then fresh paired gate
+                       -> retain or recommend promotion
 ```
 
-The NN is lightweight with only 95 state features (production per resource, expansion potential, longest-road threat, robber exposure, tactical targets like "best available settlement spot", resource counts, phase one-hots, ...) feeding one tanh activation layer with two heads - a sigmoid **value head** trained with MSE to predict win probability, and a softmax **policy head** over 522 exact-action labels (e.g. `BUILD_ROAD:edge:17`) trained with cross-entropy loss at 0.15 weight. 
-
-Training uses PyTorch/AdamW in batches, with CUDA when available; checkpoints are JSON for easy serving and review.
-
-Training (`train_mcts_nn.py`) is a self-play loop: play games in parallel, label every recorded position with the final outcome (unfinished games get VP-margin pseudo-labels), train a candidate on the new games plus samples from a replay buffer, then gate acceptance - the candidate must beat the current checkpoint and also beat the heuristic-only MCTS baseline over up to 20 evaluation games (early-stopped once decided) before it is marked serving-ready. Accepted checkpoints join a history pool that self-play occasionally samples opponents from, which guards against overfitting to self. The web server hot-reloads only serving-ready live checkpoints; otherwise it falls back to heuristic MCTS.
+The optional search agents use a shared legal-action scorer for root priors.
+They evaluate leaves from the root seat's observation with the learned
+value, a 50/50 blend, or the heuristic alone. The first model has the
+same burden of proof as a later challenger. See the
+[cycle one protocol](docs/ml/T4.7-cycle1.md).
 
 ## Background & further reading
 

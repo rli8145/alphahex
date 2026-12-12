@@ -4,48 +4,44 @@ How to train the NN-guided MCTS agent and the heuristic weights, which files
 are produced, and what to watch. The audit of this pipeline, with known defects
 and the proposed redesign, is in [../PLAN.md](../PLAN.md#4-training-pipeline-audit).
 
-> **Status (2026-12-05):** no checkpoint compatible with the current 95-feature
-> encoder exists. The last current-version run (`exact_policy_tactical_v2`)
-> stopped during the first cycle's evaluation, after 12 self-play games. All
-> archived checkpoints in `checkpoints/` use the legacy 87-feature encoder and
-> can't load. Until a checkpoint passes the gates, every MCTSBot (web, simulator,
-> baseline) runs heuristic-only.
+## Reproduce the T4.7 self-play cycle
 
-## Setup
+Use a clean local Git checkout, Python 3.12 and the training extra. From
+the repository root in PowerShell, run
 
-```bash
-python -m pip install -e ".[training]"     # base deps + PyTorch (CUDA used if available)
+```powershell
+python -m pip install -e ".[training]"
+$env:PYTHONPATH=(Resolve-Path packages).Path
+$env:OMP_NUM_THREADS='1'
+$env:OPENBLAS_NUM_THREADS='1'
+python -u -m catan_ml.cycle --workers 6
 ```
 
-or use Docker (`docker compose build train`), which bind-mounts `data/` and
-`packages/catan_bots/` so checkpoints persist on the host.
+The command runs the [frozen first cycle](ml/T4.7-cycle1.md). Its boards
+are allocated. New promotion decisions require a new protocol and fresh
+seed ranges. The model-free MCTS incumbent must have no serving model.
+The cycle produces a decision and leaves the web default untouched.
 
-## Commands
+* Each gzip JSON self-play v1 game contains a T4.1 header and ordered
+  positions. The chooser gets the full legal mask and canonical search
+  visits on full searches. Cheap moves and shortcuts are value-only.
+  Both seats get independent observations. A cap masks both outcomes.
+  Validation counts rejected positions and refuses a damaged shard.
+* The policy scorer uses soft cross-entropy and the value MLP uses
+  binary cross-entropy on real outcomes. Leaf schema v3 appends production
+  and road-frontier features to T4.3. A v1 manifest binds the two local
+  format-2 JSON files by SHA-256. Neither file is a serving checkpoint.
+* Under `data/training/t47-cycle1`, keep `games/`, both heads,
+  `manifest.json`, `fit.json`, `arena/` and `summary.json` together.
+  Game files, models, fit, paired game journals and summary publish by
+  atomic replacement. Repeat the command after interruption. A complete
+  fit is reused, and arena plans pin the revision, identity, settings and
+  seeds. Unfinished pairs run again. For an independent reproduction use
+  an empty `--root`. Never pool reruns with the original decision.
 
-```bash
-# one self-play -> train -> gate cycle with the offline profile
-python -m catan_bots.train_mcts_nn --profile offline --seed 0
-
-# keep cycling until Ctrl-C (learning rate decays 0.995x per cycle)
-python -m catan_bots.train_mcts_nn --profile offline --continuous --seed 0
-
-# smoke test: random-init net, 1 tiny game
-python -m catan_bots.train_mcts_nn --profile quick --smoke --seed 0
-
-# evaluate a checkpoint file against the live one
-python -m catan_bots.train_mcts_nn --evaluate-candidate path/to/ckpt.json --eval-games 40
-```
-
-`--eval-report` evaluates `--output` against `--opponent-checkpoint` when
-provided. Otherwise it selects the newest verified history checkpoint with
-matching board rules, then the newest other verified history checkpoint, then
-the heuristic baseline. Unreadable or incompatible history files are logged
-and skipped.
-
-Useful flags: `--workers N` (default cpu-1), `--games`, `--iterations`,
-`--rollout-depth`, `--branch-limit`, `--eval-games`, `--buffer-samples`,
-`--dataset-max-games` (default 4000), `--fresh`, `--lr-decay`, `--no-dataset`,
-`--output` (default `packages/catan_bots/mcts_value_network.json`).
+The legacy full-state trainer, JSONL writer and early promotion rule are
+retired. Only historical evaluation and read-only compatibility helpers
+remain in `train_mcts_nn`. Its `--eval-report` is descriptive.
 
 ## Observation-only value experiment
 
@@ -103,33 +99,6 @@ Pass a scorer checkpoint to `policy` or `prior-mcts`, or an observation
 value checkpoint to `value` or `blend`. These agents never hot-reload.
 The comparison left the web default unchanged.
 
-## Profiles
-
-| Setting | `quick` | `offline` |
-| --- | --- | --- |
-| self-play games / cycle | 1 | 12 |
-| hidden units | 32 | 128 |
-| epochs / lr / l2 | 1 / 0.02 / 1e-4 | 4 / 0.015 / 1e-4 |
-| MCTS iterations / rollout depth / branch limit | 1 / 1 / 3 | 12 / 5 / 8 |
-| max half-turns | 120 | 260 |
-| gate games (each gate) | 0 | 20 (mirrored, early stop) |
-| replay samples | 0 | 3,000 |
-| historical opponent rate / pool | 0 / 0 | 25% / 6 |
-
-The **web bot uses different settings** (`MCTSBot()` defaults: 4 / 6 / 6).
-Checkpoints are gated at 12 / 5 / 8 and served at 4 / 6 / 6.
-
-## Artifacts
-
-| Path | What |
-| --- | --- |
-| `packages/catan_bots/mcts_value_network.json` | live checkpoint (gitignored, **excluded from the Vercel bundle**) |
-| `data/training/selfplay.jsonl` | one JSON line per game: features, value target, argmax policy label, full visit distribution (stored but unused by training) |
-| `data/training/checkpoints/` | accepted checkpoints (last 12) used as the historical-opponent pool |
-| `data/training/leaderboard.json` | last 20 cycle results |
-| `data/training/logs/train.out.log` | JSON-lines progress log (continuous mode) |
-| `data/training/logs/train_metrics.csv` | one row per cycle |
-
 ## Versioned dataset splits
 
 Use `TrainingDataset.read(split=...)` for training and evaluation splits. It
@@ -145,20 +114,7 @@ previously published games into eval. An unreadable header can hide a link or
 held-out seed until the shard is restored. Use the same completed dataset for
 all partitions in a training and evaluation run.
 
-## Checkpoint lifecycle
-
-```text
-bootstrap (random init)
-   |  cycle: self-play with incumbent -> train candidate
-   v
-candidate --gate 1: beats incumbent (wins > losses over <= 20 mirrored games)
-          --gate 2: beats heuristic-only MCTS (same rule)
-   |                                   |
- accepted                            rejected
-   |                                   |
- save candidate, serving_ready=true    re-save incumbent (keeps its serving_ready)
- add to history pool
-```
+## Legacy serving checkpoints
 
 The web server checks the live file's modification time and size on every bot
 move. A verified checkpoint is served when `training.serving_ready` is true.
@@ -178,9 +134,7 @@ code in any of these, or has non-finite weights, is rejected with a
 `CheckpointError` naming the mismatch. Files without this metadata (all earlier
 checkpoints) have no converter.
 
-- Trainer and agent registry (`mcts` without reload): raise. If the live file is
-  rejected, `train_mcts_nn` stops without overwriting it; pass `--fresh` to
-  replace it.
+- The legacy evaluator and pinned registry reject incompatible files.
 - Live games (`/games/new`): each game pins its agent and model at creation
   (`mcts` without reload). A rejected file makes `/games/new` log the error and
   return 503 without the details. A model published mid-match reaches only games
@@ -208,7 +162,7 @@ The golden test also pins observation vectors from both seats. If the offline
 feature order or meaning changes, bump that encoder's `FEATURE_SCHEMA_VERSION`
 and run `python tests/ml/encoding_golden.py`.
 
-## Measured throughput (this machine, 12 logical CPUs, 11 workers)
+## Historical trainer throughput (this machine, 12 logical CPUs, 11 workers)
 
 - First `offline` cycle of the last run: **12 self-play games in 1,236 s**
   (about 20 min, about 35 games/hour), 4,950 training positions.
