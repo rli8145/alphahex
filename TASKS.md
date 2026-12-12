@@ -68,7 +68,7 @@ Conventions for every task:
 | ✅ T3.3 | **Expansion and selection.** Revisits compete with expansion, first-play urgency, widening by merit. Telemetry for visits, root coverage and depth | M | T3.1, T3.2 | S5/S7 | Telemetry shows depth > 1 at the local budget. Arena result recorded. Evidence: depth > 1 is with `widen=1`, opt-in and off by default pending T3.5 (no gain measured); see docs/EVALUATION.md, T3.3 |
 | ✅ T3.4 | **Greedy and shallow chance-aware lookahead agents** | S–M | T3.2 | 3.3 | Both registered and arena-tested |
 | T3.5 | **Equal-time search comparison.** Greedy vs shallow vs corrected MCTS vs improved heuristic on held-out paired seeds. Promote the winner as default | S + compute | T3.3, T3.4, T2.9 | 10 Phase 3 | Default chosen from the report. Latency and cap criteria met |
-| T3.6 | **Per-decision telemetry API.** Canonical actions, visits, priors, Q (labelled "search estimate"), depth. No shared mutable `last_policy_distribution`, and no model reload mid-match | S | T3.3 | 7 | `/games/bot-step` returns analysis for the pinned agent |
+| ✅ T3.6 | **Per-decision telemetry API.** Canonical actions, visits, priors, Q (labelled "search estimate"), depth. No shared mutable `last_policy_distribution`, and no model reload mid-match | S | T3.3 | 7 | `/games/bot-step` returns analysis for the pinned agent |
 | T3.7 | **Live watch mode (local web).** Per-seat agent picker, both hands, play/pause/step/speed, analysis side panel | M | T3.6, T1.1 | 7 | Watch any two registered agents play a full game with analysis |
 
 ## Phase 4: Neural pilot and training
