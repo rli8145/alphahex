@@ -25,7 +25,10 @@ from catan_engine.observation import Observation, determinize
 from catan_engine.rules import apply_action
 from catan_engine.state import GameState
 
-AGENT_REGISTRY_VERSION = 6
+AGENT_REGISTRY_VERSION = 7
+# v7 pilot specs take exactly ckpt=PATH. Identity binds the verified weight
+# digest and the effective agent configuration, independent of file location.
+PILOT_AGENTS = ("policy", "value", "blend", "prior-mcts")
 _IDENTIFIER = re.compile(r"[a-z][a-z0-9_-]*")
 _HEURISTIC_OPTIONS = {"it": "iterations", "d": "rollout_depth", "b": "branch_limit"}
 _HEURISTIC_FLAGS = ("discard", "roads", "chance", "widen")

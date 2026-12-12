@@ -393,6 +393,8 @@ def test_arena_suites_are_pairwise_disjoint_and_clear_of_pilot_training_seeds():
             assert set(seeds).isdisjoint(other)
     # ML pilots train from these blocks (value 30000+, policy train 40000+ and validation 41000+).
     assert all(seed < 30_000 for seeds in suites for seed in seeds)
+    # Reserve the entire T4.6 train, validation and offline test block.
+    assert all(set(seeds).isdisjoint(range(50_000, 60_000)) for seeds in suites)
 
 
 def test_dev2_cli_writes_paired_games_and_versioned_summary(tmp_path):
