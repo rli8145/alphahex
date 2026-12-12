@@ -185,8 +185,10 @@ record the task and inclusive range here.
 | T4.7 | 25550–25555 | Finalist vs legacy, 6 pairs, fixed work |
 | T2.10 | 26000–26009 | T1.8 round robin, fixed work and `--deadline-s 1.5` |
 | T2.10 | 26010–26019 | `mcts`, `lookahead1` and `lookahead2` vs `greedy`, fixed work and `--deadline-s 1.5` |
+| T2.9b | 27000–27099 | `mcts` vs `greedy`, 100 pairs, `--deadline-s 0.1`, before and after (review confirmation panel) |
+| T2.9b | 27100–27129 | `mcts` vs frozen `legacy`, 30 pairs, `--deadline-s 1.5`, before and after (rule 7) |
 
-T4.7 holds 25538–25999. T2.10 holds
+T4.7 holds 25538–25999. T2.9b holds 27000–27199; its next free seed is 27130. T2.10 holds
 26000–26999; its next free seed is 26020.
 
 The T1.8 pilot's `greedy` and `heuristic`
