@@ -27,7 +27,7 @@ from catan_eval import AGENT_REGISTRY_VERSION, Agent, AgentSpec, create_agent, p
     ],
 )
 def test_agent_spec_round_trip(text, name, options, canonical):
-    assert AGENT_REGISTRY_VERSION == 7
+    assert AGENT_REGISTRY_VERSION == 8
     parsed = parse_spec(text)
     assert parsed == AgentSpec(name, options)
     assert str(parsed) == canonical

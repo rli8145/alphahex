@@ -12,7 +12,7 @@ from typing import Literal
 
 from catan_engine.actions import Action, IllegalActionError, Phase
 from catan_engine.chance import SeededChance, derive_seed
-from catan_engine.observation import OBSERVATION_VERSION, create_observation
+from catan_engine.observation import OBSERVATION_VERSION, Observation, create_observation, determinize
 from catan_engine.replay import FailureKind, Replay, ReplayFailure, ReplayRecorder, StopReason, _normalized_json
 from catan_engine.rules import apply_action, get_legal_actions, pending_chance
 from catan_engine.scoring import total_vp
@@ -119,6 +119,7 @@ def play_game(
     deadline_s: float | None = None,
     on_action: ActionObserver | None = None,
     describe_agents: bool = True,
+    from_observation: Observation | None = None,
 ) -> GameResult:
     """Play a match. deadline_s is a per-decision budget in seconds.
 
@@ -139,6 +140,8 @@ def play_game(
     losslessly rather than round-tripping it through Number. SeededChance takes
     the root seed and derives independent streams by event kind and ordinal.
     Trainers may omit identity generation when they do not record a replay.
+    Offline leaf probes may start in a sampled world from a seat observation.
+    These continuations cannot be recorded as fresh-board replays.
     """
     if len(seats) != 2:
         raise ValueError("exactly two seats are required")
@@ -147,14 +150,19 @@ def play_game(
     if deadline_s is not None and (not math.isfinite(deadline_s) or deadline_s < 0):
         raise ValueError("deadline_s must be finite and nonnegative")
     action_cap = max_actions if max_actions is not None else max_turns * 200
-    board_seed = derive_seed(seed, "board")
-    state = initialize_game(seed=board_seed)
-    if starting_player is None:
-        starting_player = state.config.starting_player
-    if starting_player not in (0, 1):
-        raise ValueError("starting_player must be 0 or 1")
-    state.config = replace(config or state.config, starting_player=starting_player)
-    state.current_player = starting_player
+    if from_observation is not None:
+        if record_replay or config is not None or starting_player is not None:
+            raise ValueError("observation continuations cannot override setup or produce replays")
+        state = determinize(from_observation, random.Random(derive_seed(seed, "continuation")))
+    else:
+        board_seed = derive_seed(seed, "board")
+        state = initialize_game(seed=board_seed)
+        if starting_player is None:
+            starting_player = state.config.starting_player
+        if starting_player not in (0, 1):
+            raise ValueError("starting_player must be 0 or 1")
+        state.config = replace(config or state.config, starting_player=starting_player)
+        state.current_player = starting_player
     bots = tuple(create_agent(seat) if isinstance(seat, str) else seat for seat in seats)
     observation_only = tuple(bot.name != "legacy" if isinstance(bot, _RegisteredAgent) else None for bot in bots)
     chance = SeededChance(seed)

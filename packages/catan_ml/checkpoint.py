@@ -35,7 +35,7 @@ CHECKPOINT_FORMAT_VERSION = 2
 CHECKPOINT_KIND = "mcts_value_network"
 MODEL_TYPE = "mlp_value_policy"
 DTYPE = "float32"
-RETRAIN_HINT = "Retrain with `python -m catan_bots.train_mcts_nn --fresh`."
+RETRAIN_HINT = "Legacy --fresh training is retired. Run `python -m catan_ml.cycle` for a new offline model."
 # Windows can refuse to replace a file while a reader holds it.
 _REPLACE_DELAYS_S = (0.01, 0.02, 0.04, 0.08, 0.16, 0.32, 0.64)
 _MAX_SHOWN = 200
