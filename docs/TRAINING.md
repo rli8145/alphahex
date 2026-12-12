@@ -86,11 +86,22 @@ observation, since no search agent records fair visit counts yet. See the
 
 Policy checkpoints are format 2 with `kind: "offline_policy_network"` and
 observation features. Load them with `catan_ml.policy_model.load_policy_model`.
-The live MCTS loader rejects them, and no bot uses them. Bump
+The live MCTS loader rejects them. The opt-in T4.6 `policy` and
+`prior-mcts` arena agents load scorer checkpoints explicitly. Bump
 `ACTION_FEATURE_VERSION`, `ACTION_ENCODING_VERSION` or `FLAT_FEATURE_VERSION` in
 `catan_ml/policy_checkpoint.py` when an input or the way an action splits into
 components changes meaning. `tests/ml/test_action_features.py` fails until you
 do; re-record with `python tests/ml/policy_encoding_golden.py`.
+
+## Fair imitation pilot
+
+The [T4.6 report](ml/T4.6-pilot.md) gives the exact replay and training
+commands, data splits and frozen decision rule. Use `catan_ml.pilot_games`
+to generate the shards and `catan_ml.pilot_fit` for learning curves and
+offline checkpoints. All four pilot agents require the training extra.
+Pass a scorer checkpoint to `policy` or `prior-mcts`, or an observation
+value checkpoint to `value` or `blend`. These agents never hot-reload.
+The comparison left the web default unchanged.
 
 ## Profiles
 

@@ -4,7 +4,7 @@ Only the aggregate report is new. Games, weights and arena runs use the existing
 T4.1, T4.2 and arena contracts. Split membership is fixed before generation.
 """
 
-from typing import TypedDict
+from typing import NotRequired, TypedDict
 
 PILOT_VERSION = 1
 PILOT_SEEDS = {
@@ -22,4 +22,5 @@ class PilotSummary(TypedDict):
     checkpoints: dict
     screen: list[dict]
     confirmation: list[dict]
+    historical: NotRequired[dict]
     decision: str
