@@ -453,7 +453,8 @@ def test_registered_agent_forwards_deadline_and_timing(monkeypatch):
     assert deadlines == [deadline]
     info = agent.last_decision_info()
     assert {key: info[key] for key in timing} == timing
-    assert info["policy_distribution"]
+    # The bot's own snapshot is the only source; no mutable policy attribute is read (T3.6).
+    assert "policy_distribution" not in info
 
 
 def test_registered_search_honors_short_deadline():

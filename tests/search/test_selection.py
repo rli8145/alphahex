@@ -213,12 +213,17 @@ def test_search_shape_telemetry_keys_and_values() -> None:
     assert _SHAPE_KEYS <= info.keys()
     assert json.loads(json.dumps(info)) == info
     visits = info["root_child_visits"]
-    assert visits and all(set(item) == {"action", "visits"} for item in visits)
+    # Telemetry v3 (T3.6): canonical action, visits, prior and search estimate per candidate.
+    assert visits and all(set(item) == {"action", "visits", "prior", "search_estimate"} for item in visits)
     # Every iteration passes through exactly one root child (MAIN root, no chance nodes).
     assert sum(item["visits"] for item in visits) == info["iterations"] == 12
-    by_action = {json.dumps(child.action.to_dict(), sort_keys=True): child.visits for child in bot.last_search_root.children}
+    by_action = {json.dumps(child.action.to_dict(), sort_keys=True): child for child in bot.last_search_root.children}
     for item in visits:
-        assert by_action.get(json.dumps(item["action"], sort_keys=True), 0) == item["visits"]
+        child = by_action[json.dumps(item["action"], sort_keys=True)]  # MAIN roots evaluate every candidate
+        assert child.visits == item["visits"]
+        assert item["prior"] == pytest.approx(child.prior)
+        assert item["search_estimate"] == pytest.approx(child.q())
+        assert 0.0 <= item["search_estimate"] <= 1.0
     visited = sum(1 for item in visits if item["visits"] > 0)
     assert info["root_coverage"] == pytest.approx(visited / len(visits))
     assert info["max_depth"] == max(_depth(node) for node in _walk(bot.last_search_root))

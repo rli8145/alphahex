@@ -1,10 +1,12 @@
 """Cross-lane (search T3.6): an agent's decision telemetry is its own snapshot."""
 
 import random
+import threading
 
 import pytest
 
 from catan_bots import mcts_bot
+from catan_engine.actions import ActionType, Phase
 from catan_engine.observation import create_observation
 from catan_engine.rules import get_legal_actions
 from catan_engine.state import initialize_game
@@ -45,6 +47,12 @@ def test_two_agents_keep_separate_snapshots():
     assert agents[0].last_decision_info() == before
 
 
+def _roll_position():
+    state = initialize_game(seed=0)
+    state.phase = Phase.ROLL
+    return create_observation(state, state.current_player), get_legal_actions(state)
+
+
 def _setup_position():
     state = initialize_game(seed=0)
     return create_observation(state, state.current_player), get_legal_actions(state)
@@ -76,3 +84,39 @@ def test_runner_records_a_telemetry_error_instead_of_an_agent_crash(monkeypatch)
     assert result.failure is None and len(result.decisions) == 6
     errors = [decision.telemetry_error for decision in result.decisions if decision.seat == result.decisions[0].seat]
     assert errors and all("telemetry exploded" in error for error in errors)
+
+
+def test_concurrent_calls_on_one_agent_keep_their_own_telemetry():
+    """A paused call (decided, telemetry not yet read) and a call that runs meanwhile on
+    another thread each get the telemetry of their own decision."""
+    agent = create_agent("heuristic:it=4,d=1,b=3")
+    original, main = agent._choose, threading.current_thread()
+    decided, release = threading.Event(), threading.Event()
+
+    def pausing(*args, **kwargs):
+        action = original(*args, **kwargs)
+        if threading.current_thread() is not main:
+            decided.set()
+            assert release.wait(30)
+        return action
+
+    agent._choose = pausing
+    results = {}
+
+    def setup_decision():
+        observation, legal = _setup_position()
+        action = agent.choose_action(observation, legal, random.Random(0))
+        results["setup"] = (action, agent.last_decision_info())
+
+    worker = threading.Thread(target=setup_decision)
+    worker.start()
+    assert decided.wait(30)
+    observation, legal = _roll_position()
+    assert agent.choose_action(observation, legal, random.Random(0)).type == ActionType.ROLL_DICE
+    assert agent.last_decision_info()["phase"] == "ROLL"
+    release.set()
+    worker.join(30)
+    action, info = results["setup"]
+    assert action.type == ActionType.PLACE_SETTLEMENT and info["phase"] == "SETUP_SETTLEMENT"
+    assert info["root_child_visits"]
+    assert agent.last_decision_info()["phase"] == "ROLL"  # this thread's decision is untouched

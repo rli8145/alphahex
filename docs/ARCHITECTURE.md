@@ -137,7 +137,8 @@ choose_action(seat_observation, legal_actions, agent_rng, *, deadline=None)
  |       rollout: each step picks the chooser's best-scored action
  |       reward = 0.7 * NN value + 0.3 * sigmoid(heuristic delta / 25)   (heuristic only if no NN)
  |-- MAIN: child with the best Q (visits break ties); otherwise most visited
- |-- telemetry: root_child_visits, root_coverage, max_depth, mean_depth (decision telemetry v2)
+ |-- telemetry: root_child_visits (canonical action, visits, prior, search_estimate), root_coverage,
+ |     max_depth, mean_depth (decision telemetry v3), one copied snapshot per decision (T3.6)
 ```
 
 Simulated opponents score their own candidates from their own information: dev-card

@@ -51,7 +51,11 @@ Bump DECISION_ANALYSIS_VERSION on any change to these keys or their meaning.
 
 from __future__ import annotations
 
+import math
+from collections.abc import Mapping
 from typing import Any, Literal, TypedDict
+
+from catan_engine.actions import Action, canonicalize_action
 
 DECISION_ANALYSIS_VERSION = 1
 
@@ -100,3 +104,98 @@ class DecisionAnalysis(TypedDict):
 
 # Keys that are None whenever ``searched`` is False.
 SEARCH_KEYS = ("candidates", "root_coverage", "max_depth", "mean_depth")
+_CANDIDATE_KEYS = ("action", "visits", "prior", "search_estimate")
+
+
+def decision_analysis(
+    identity: Mapping[str, Any],
+    action: Action,
+    info: Mapping[str, Any] | None,
+    *,
+    telemetry_version: int,
+    ply: int,
+    seat: int,
+    phase: str | None,
+    elapsed_s: float,
+) -> DecisionAnalysis:
+    """Build one decision's analysis from the agent's identity (``Agent.describe()``) and its
+    telemetry snapshot (``Agent.last_decision_info()`` read right after the decision).
+
+    ``telemetry_version`` is the DecisionTelemetry version the caller's agents follow.
+    Telemetry the agent did not report, or reported in another shape, becomes null. Pass
+    ``info=None`` when reading the telemetry failed. Search agents are the registered ones
+    whose identity config lists ``iterations`` (heuristic, mcts, legacy).
+    """
+    info = info if isinstance(info, Mapping) else {}
+    candidates = _candidates(info.get("root_child_visits"))
+    searched = candidates is not None
+    if searched:
+        detail: SearchDetail = "searched"
+    elif not _is_search_agent(identity):
+        detail = "not_search"
+    elif "root_child_visits" not in info and _typed(info.get("iterations"), int) == 0:
+        detail = "shortcut"
+    else:
+        detail = "unavailable"
+    return {
+        "analysis_version": DECISION_ANALYSIS_VERSION,
+        "telemetry_version": int(telemetry_version),
+        "agent": {
+            "spec": str(identity["spec"]),
+            "registry_version": int(identity["registry_version"]),
+            "model_digest": identity.get("model_digest"),
+        },
+        "ply": int(ply),
+        "seat": int(seat),
+        "phase": phase,
+        "action": canonicalize_action(action).to_dict(),
+        "search_detail": detail,
+        "searched": searched,
+        "candidates": candidates,
+        "root_coverage": _typed(info.get("root_coverage"), float) if searched else None,
+        "max_depth": _typed(info.get("max_depth"), int) if searched else None,
+        "mean_depth": _typed(info.get("mean_depth"), float) if searched else None,
+        "iterations": _typed(info.get("iterations"), int),
+        "mode": info.get("mode") if isinstance(info.get("mode"), str) else None,
+        "budget_s": _typed(info.get("budget_s"), float),
+        "stopped_by_deadline": info.get("stopped_by_deadline") if type(info.get("stopped_by_deadline")) is bool else None,
+        "elapsed_s": float(elapsed_s),
+    }
+
+
+def _is_search_agent(identity: Mapping[str, Any]) -> bool:
+    config = identity.get("config")
+    return isinstance(config, Mapping) and "iterations" in config
+
+
+def _candidates(entries: Any) -> list[AnalysisCandidate] | None:
+    if not isinstance(entries, list) or not entries:
+        return None
+    candidates: list[AnalysisCandidate] = []
+    for entry in entries:
+        if not isinstance(entry, Mapping) or any(key not in entry for key in _CANDIDATE_KEYS):
+            return None  # not telemetry v3 root candidates
+        estimate = entry["search_estimate"]
+        visits, prior = _typed(entry["visits"], int), _typed(entry["prior"], float)
+        estimate = None if estimate is None else _typed(estimate, float)
+        if (
+            visits is None or visits < 0
+            or prior is None or not 0.0 <= prior <= 1.0
+            or (entry["search_estimate"] is not None and (estimate is None or not 0.0 <= estimate <= 1.0))
+        ):
+            return None  # out of contract: report the detail as unavailable
+        try:
+            action = canonicalize_action(Action.from_dict(entry["action"])).to_dict()
+        except (KeyError, TypeError, ValueError, AttributeError):
+            return None
+        candidates.append({"action": action, "visits": visits, "prior": prior, "search_estimate": estimate})
+    return candidates
+
+
+def _typed(value: Any, kind: type) -> Any:
+    """``value`` as ``kind`` when it is a finite real number (bools excluded), else None."""
+    if type(value) is bool or not isinstance(value, (int, float)) or not math.isfinite(value):
+        return None
+    if kind is int and not float(value).is_integer():
+        return None
+    return kind(value)

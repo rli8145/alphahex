@@ -19,8 +19,9 @@ reduction), so the tree deepens on good lines instead of giving every candidate 
 first. The MAIN root is still expanded eagerly (every candidate gets a child with a static
 evaluation), and chance outcomes still follow their sampling law. By default (``widen=0``)
 the search is the earlier expand-all-first search with uniform MAIN priors: identical
-decisions at fixed work (the v5 decision goldens). Every searched decision reports root
-visits, root coverage and tree depth (decision telemetry v2).
+decisions at fixed work (the v5 decision goldens). Every searched decision reports each
+root candidate's visits, prior and search estimate (Q), root coverage and tree depth
+(decision telemetry v3) in its own ``last_decision_info()`` snapshot (T3.6).
 
 Known limitation (opponent omniscience / strategy fusion): the search is perfect-
 information MCTS on one determinized world. Simulated opponents choose by 1 - Q, and Q is
@@ -74,7 +75,7 @@ from catan_bots.value_network import (
     extract_state_features,
     load_value_network,
 )
-from catan_engine.actions import Action, ActionType, Phase, action_key
+from catan_engine.actions import Action, ActionType, Phase, action_key, canonicalize_action
 from catan_engine.chance import (
     ChanceKind,
     DrawOutcome,
@@ -269,16 +270,24 @@ class _Decision:
     depth_max: int = 0
 
     def search_shape(self) -> dict[str, Any]:
-        """root_child_visits, root_coverage, max_depth and mean_depth (telemetry v2); empty when
-        no tree search ran."""
+        """root_child_visits (canonical action, visits, prior, search_estimate), root_coverage,
+        max_depth and mean_depth (decision telemetry v3); empty when no tree search ran."""
         root = self.root
         if root is None or not self.root_candidates:
             return {}
-        visits = {action_key(child.action): child.visits for child in root.children if child.action is not None}
-        root_visits = [
-            {"action": action.to_dict(), "visits": int(visits.get(action_key(action), 0))}
-            for action, _prior in self.root_candidates
-        ]
+        children = {action_key(child.action): child for child in root.children if child.action is not None}
+        root_visits = []
+        for action, prior in self.root_candidates:
+            child = children.get(action_key(action))
+            evaluated = child is not None and (child.visits > 0 or child.initial_value is not None)
+            root_visits.append({
+                "action": canonicalize_action(action).to_dict(),
+                "visits": int(child.visits) if child is not None else 0,
+                "prior": float(prior),
+                # The search's mean value for the acting seat: a search estimate, not a
+                # calibrated win probability.
+                "search_estimate": float(child.q()) if evaluated else None,
+            })
         visited = sum(1 for item in root_visits if item["visits"] > 0)
         return {
             "root_child_visits": root_visits,
@@ -326,7 +335,9 @@ class MCTSBot(Bot):
         # Per-move time budget. None (default) keeps fixed-iteration mode for regression
         # runs; a caller's ``deadline`` always takes precedence.
         self.time_budget_s = None if time_budget_s is None else max(0.0, float(time_budget_s))
-        self._last_decision_info: dict[str, Any] | None = None
+        # Per-thread slot for the last decision's snapshot (T3.6): a decision's telemetry is
+        # read by the thread that made it, so concurrent calls on one bot can't swap them.
+        self._decision_slot = threading.local()
         self.deadline_stats: dict[str, dict[str, float]] = {}
         self._stats_lock = threading.Lock()
         self.rollout_depth = rollout_depth
@@ -336,8 +347,9 @@ class MCTSBot(Bot):
         self.temperature_turns = temperature_turns
         self.root_dirichlet_alpha = max(0.0, root_dirichlet_alpha)
         self.root_dirichlet_epsilon = max(0.0, min(1.0, root_dirichlet_epsilon))
-        self.last_policy_target: str | None = None
-        self.last_policy_distribution: dict[str, float] | None = None
+        # Per-decision outputs (policy, timing, search shape) live only in the snapshot that
+        # last_decision_info() copies out; there is no mutable last_policy_* attribute (T3.6).
+        # last_root_evaluations and last_search_root are test/debug views of the latest call.
         self.last_root_evaluations: dict[str, dict[str, Any]] | None = None
         # Times the search could not determinize the seat's observation and played its
         # legal fallback instead (should stay 0; see _determinized_world).
@@ -370,7 +382,9 @@ class MCTSBot(Bot):
 
         All per-decision progress lives in a local ``_Decision``; the ``last_*`` outputs
         and ``last_decision_info()`` are published together when the call returns, so
-        concurrent calls on one bot can't hand each other their actions.
+        concurrent calls on one bot can't hand each other their actions. Callers that need a
+        decision's telemetry read it right after the call (the registered-agent adapter
+        snapshots it); one bot per game keeps games from seeing each other's decisions.
         """
         if "_state" in observation or "state" in observation:
             raise ValueError(
@@ -410,23 +424,33 @@ class MCTSBot(Bot):
             # lists are small; shortcuts and fallbacks already return the caller's object.
             key = action_key(action)
             action = next((item for item in legal_actions if action_key(item) == key), action)
-        # Publish last, so the reported time is the real time to return.
-        self._publish(decision, observation, legal_actions, start, deadline)
+        # Publish last, so the reported time is the real time to return. A telemetry failure
+        # never costs the move: last_decision_info() raises it instead.
+        try:
+            self._publish(decision, observation, legal_actions, start, deadline)
+        except Exception as exc:
+            self._decision_slot.info, self._decision_slot.error = None, exc
         return action
 
     def last_decision_info(self) -> dict[str, Any] | None:
         """JSON-serializable timing/search info for the most recent decision (T1.1 protocol).
 
-        One snapshot published when the decision returns. Keys: phase, mode ("fixed" or
+        One snapshot published when the decision returns, per thread: it describes the last
+        decision this thread made with this bot, whatever other threads do meanwhile. Raises
+        RuntimeError if publishing that decision's telemetry failed. Keys: phase, mode ("fixed" or
         "deadline"), legal_actions, elapsed_s, budget_s, overshoot_s (None in fixed mode),
         iterations, stopped_by_deadline, proven_win (the action wins on the spot, so a
         runner may accept it even past the deadline), determinize_fallback (the search
         could not determinize the seat's observation; should never be true),
         policy_target and policy_distribution. Decisions that ran a tree search also report
-        root_child_visits, root_coverage, max_depth and mean_depth (decision telemetry v2).
+        root_child_visits (canonical action, visits, prior and search_estimate per root
+        candidate), root_coverage, max_depth and mean_depth (decision telemetry v3).
         Times are ``time.perf_counter()`` seconds.
         """
-        snapshot = self._last_decision_info
+        error = getattr(self._decision_slot, "error", None)
+        if error is not None:
+            raise RuntimeError(f"decision telemetry unavailable: {type(error).__name__}: {error}") from error
+        snapshot = getattr(self._decision_slot, "info", None)
         if snapshot is None:
             return None
         # A deep copy: callers may mutate what they get (nested root_child_visits included)
@@ -469,10 +493,10 @@ class MCTSBot(Bot):
         info["elapsed_s"] = end - start
         info["budget_s"] = None if deadline is None else deadline - start
         info["overshoot_s"] = overshoot
-        self._record_policy(decision.policy)
         self.last_root_evaluations = decision.root_evaluations
         self.last_search_root = decision.search_root
-        self._last_decision_info = info  # single assignment: timing and policy together
+        # Single assignment: timing and policy together, in this thread's slot.
+        self._decision_slot.info, self._decision_slot.error = info, None
         self.last_determinize_fallback = decision.determinize_fallback
         if decision.determinize_fallback:
             with self._stats_lock:
@@ -844,14 +868,6 @@ class MCTSBot(Bot):
         if self.temperature_turns is not None and state.turn_number > self.temperature_turns:
             return 0.0
         return self.root_dirichlet_epsilon
-
-    def _record_policy(self, distribution: dict[str, float] | None) -> None:
-        if not distribution:
-            self.last_policy_distribution = None
-            self.last_policy_target = None
-            return
-        self.last_policy_distribution = distribution
-        self.last_policy_target = max(distribution.items(), key=lambda item: item[1])[0]
 
 
 @dataclass
