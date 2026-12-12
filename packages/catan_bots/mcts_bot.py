@@ -9,15 +9,18 @@ expectations over small branches. By default tree expansion stores one resolved 
 per chance action and only dev-card buys are previewed by expectation. Simulated opponents score their own candidates from their own information (buyer
 pools, VP-masked evaluation and NN features).
 
-Expansion and selection (T3.3, ``HeuristicOptions.widen``, on by default): a node's
-candidates are expanded best merit first (prior; MAIN heuristic priors are a softmax of the
-candidate scores) and only while progressive widening allows (``ceil(k * sqrt(n + 1))``
-children after n visits). The next candidate competes in PUCT selection with revisits of the
-existing children, valued at a first-play urgency (the parent's mean for its chooser, minus
-a small reduction), so the tree deepens on good lines instead of giving every candidate one
-rollout first. The eagerly evaluated MAIN root is unchanged: its children all carry a static
-evaluation. ``widen=0`` reproduces the earlier expand-all-first search with uniform MAIN
-priors. Decisions report root visits, root coverage and tree depth (telemetry v2).
+Expansion and selection (T3.3, ``HeuristicOptions.widen``, opt-in with spec flag ``widen=1``
+until T3.5 shows a gain at equal time): a node's lazily expanded decision children are
+added best merit first (prior; MAIN heuristic priors become a softmax of the candidate
+scores) and only while progressive widening allows (``ceil(k * sqrt(n + 1))`` children
+after n visits). The next candidate competes in PUCT selection with revisits of the existing
+children, valued at a first-play urgency (the parent's mean for its chooser, minus a small
+reduction), so the tree deepens on good lines instead of giving every candidate one rollout
+first. The MAIN root is still expanded eagerly (every candidate gets a child with a static
+evaluation), and chance outcomes still follow their sampling law. By default (``widen=0``)
+the search is the earlier expand-all-first search with uniform MAIN priors: identical
+decisions at fixed work (the v5 decision goldens). Every searched decision reports root
+visits, root coverage and tree depth (decision telemetry v2).
 
 Known limitation (opponent omniscience / strategy fusion): the search is perfect-
 information MCTS on one determinized world. Simulated opponents choose by 1 - Q, and Q is
@@ -38,6 +41,7 @@ Re-determinizing the hidden part on every traversal is part of the ISMCTS follow
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import heapq
 import itertools
@@ -425,10 +429,9 @@ class MCTSBot(Bot):
         snapshot = self._last_decision_info
         if snapshot is None:
             return None
-        info = dict(snapshot)
-        if info.get("policy_distribution") is not None:
-            info["policy_distribution"] = dict(info["policy_distribution"])
-        return info
+        # A deep copy: callers may mutate what they get (nested root_child_visits included)
+        # without changing the published snapshot.
+        return copy.deepcopy(snapshot)
 
     def reset_deadline_stats(self) -> None:
         with self._stats_lock:
@@ -442,20 +445,15 @@ class MCTSBot(Bot):
         start: float,
         deadline: float | None,
     ) -> None:
-        end = time.perf_counter()
         phase = decision.phase or observation.get("phase")
         if phase is None:
             seat_observation = _seat_observation(observation)
             phase = seat_observation["phase"] if seat_observation is not None else "UNKNOWN"
         phase = str(phase)
-        overshoot = None if deadline is None else max(0.0, end - deadline)
         info: dict[str, Any] = {
             "phase": phase,
             "mode": "fixed" if deadline is None else "deadline",
             "legal_actions": len(legal_actions),
-            "elapsed_s": end - start,
-            "budget_s": None if deadline is None else deadline - start,
-            "overshoot_s": overshoot,
             "iterations": decision.iterations,
             "stopped_by_deadline": decision.stopped_by_deadline,
             "proven_win": decision.proven_win,
@@ -464,6 +462,13 @@ class MCTSBot(Bot):
             "policy_distribution": dict(decision.policy) if decision.policy else None,
             **decision.search_shape(),
         }
+        # Read the clock only once the payload (including search_shape) is built, so the
+        # reported elapsed time and overshoot cover all of the decision's work.
+        end = time.perf_counter()
+        overshoot = None if deadline is None else max(0.0, end - deadline)
+        info["elapsed_s"] = end - start
+        info["budget_s"] = None if deadline is None else deadline - start
+        info["overshoot_s"] = overshoot
         self._record_policy(decision.policy)
         self.last_root_evaluations = decision.root_evaluations
         self.last_search_root = decision.search_root
@@ -587,6 +592,9 @@ class MCTSBot(Bot):
             depth = 0  # decision plies below the root; a chance outcome is not a ply
 
             while True:
+                # Every descent step may select, sample or expand: stop at the soft deadline
+                # here too, not only between iterations.
+                _check_deadline()
                 if node.chance_law is not None:
                     # Chance node: draw this visit's outcome (no frozen outcomes).
                     node, created = self._chance_step(node, player_id, rng)
@@ -747,6 +755,7 @@ class MCTSBot(Bot):
         winner). Visit frequencies then follow the joint draw x re-deal law. Hidden cards
         have no other public effect until a win reveals them.
         """
+        _check_deadline()
         outcome = _sample_outcome(chance_node.chance_law, rng)
         child_state = _apply_outcome(chance_node.state, chance_node.action, outcome, rng)
         key = (outcome, child_state.winner)

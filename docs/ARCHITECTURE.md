@@ -126,10 +126,14 @@ choose_action(seat_observation, legal_actions, agent_rng, *, deadline=None)
  |-- for i in iterations (or until the deadline):
  |       select by PUCT with Q for the root seat's nodes and 1 - Q for the opponent's
  |       candidates/priors ranked for the actual chooser (snake setup, out-of-turn discards)
- |       widen=1 (default, T3.3): MAIN priors = softmax of candidate scores; a node with n
- |         visits holds at most ceil(k * sqrt(n + 1)) children (k = 2 at the root, 1 below);
+ |       widen=0 (default): expand every candidate of a node, then revisit
+ |       opt-in widen=1 (T3.3; off until T3.5 shows a gain): MAIN priors = softmax of
+ |         candidate scores; the cap ceil(k * sqrt(n + 1)) after n visits (k = 2 at a lazy
+ |         setup/robber root, 1 below) applies only to lazily expanded decision children;
  |         the next candidate by merit competes with revisits at a first-play urgency
- |         (parent mean - 0.1 * sqrt(visited prior mass)). widen=0: expand all, then revisit
+ |         (parent mean - 0.1 * sqrt(visited prior mass)). The MAIN root is still expanded
+ |         eagerly (all candidates after one visit), and chance outcomes follow their
+ |         sampling law, not the cap
  |       rollout: each step picks the chooser's best-scored action
  |       reward = 0.7 * NN value + 0.3 * sigmoid(heuristic delta / 25)   (heuristic only if no NN)
  |-- MAIN: child with the best Q (visits break ties); otherwise most visited

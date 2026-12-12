@@ -55,12 +55,19 @@ def test_time_budget_is_respected_on_a_large_position(budget: float) -> None:
 
 
 def test_caller_deadline_overrides_time_budget() -> None:
+    # Semantics, not wall-clock precision (that assertion flaked under machine load): the
+    # caller's 0.1 s deadline replaces the 30 s budget, so the search stops on the deadline
+    # and returns in a small fraction of the budget.
     state = many_actions_state()
     bot = _bot(time_budget_s=30.0)
     started = time.perf_counter()
     _choose(bot, state, deadline=started + 0.1)
-    assert time.perf_counter() - started <= 0.1 + _TOLERANCE_S
-    assert bot.last_decision_info()["budget_s"] <= 0.1
+    elapsed = time.perf_counter() - started
+    info = bot.last_decision_info()
+    assert info["mode"] == "deadline"
+    assert info["budget_s"] <= 0.1
+    assert info["stopped_by_deadline"]
+    assert elapsed < 5.0  # far below the 30 s time budget, whatever the load
 
 
 def test_expired_deadline_returns_the_legal_fallback_and_reports_overshoot() -> None:

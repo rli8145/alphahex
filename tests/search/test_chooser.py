@@ -111,16 +111,18 @@ def test_search_tree_has_the_opponent_take_the_contested_spot() -> None:
             opponent_nodes += 1
             # The opponent ranks the block first, so it is the first reply expanded...
             assert _settle(node.children[0].action, CONTESTED_NODE), node.children[0].action
-            # ...the search spends most of the node's visits on it (merit-ordered widening,
-            # T3.3), and sees it as better for the opponent (lower root-relative Q) than
-            # every other reply it tried.
-            block = node.children[0]
-            assert block.visits == max(child.visits for child in node.children)
-            others = [child.q() for child in node.children[1:]]
-            if not others:  # widening admitted only the block at lightly visited nodes
+            # ...and the search sees it as better for the opponent (lower root-relative Q)
+            # than every road or dev-card reply.
+            block_q = node.children[0].q()
+            others = [
+                child.q()
+                for child in node.children
+                if child.action.action_type in {ActionType.BUILD_ROAD, ActionType.BUY_DEV_CARD}
+            ]
+            if not others:  # dice outcomes split the visits; some nodes expand only the block
                 continue
             compared += 1
-            assert block.q() < min(others), (block.q(), others)
+            assert block_q < min(others), (block_q, others)
     assert opponent_nodes > 0 and compared > 0
 
 
@@ -158,9 +160,8 @@ def test_opponent_chooser_minimizes_root_value() -> None:
 
 
 def test_consecutive_main_builds_keep_the_root_as_chooser() -> None:
-    # Player 0 can settle node 21 and still build a road afterwards (or the reverse): the
-    # node after its own build is player 0's decision again (not the opponent's), so it
-    # maximizes root value.
+    # Player 0 can build a road and still settle node 21 afterwards: the node after its own
+    # road is player 0's decision again (not the opponent's), so it maximizes root value.
     state = contested_spot_state(to_move=0)
     _give(state, 0, lumber=2, brick=2, wool=1, grain=1)
     _give(state, 1, lumber=1, brick=1, wool=1, grain=1)
@@ -168,13 +169,13 @@ def test_consecutive_main_builds_keep_the_root_as_chooser() -> None:
     bot = _bot(iterations=30)
     bot.choose_action(create_observation(state, 0), legal, random.Random(0))
     root = bot.last_search_root
-    builds = {ActionType.BUILD_ROAD, ActionType.BUILD_SETTLEMENT}
-    after_build = [child for child in root.children if child.action.action_type in builds and child.children]
-    assert after_build, "search should expand a follow-up to its own build"
-    for node in after_build:
+    after_road = [
+        child for child in root.children if child.action.action_type == ActionType.BUILD_ROAD and child.children
+    ]
+    assert after_road, "search should expand a road follow-up"
+    for node in after_road:
         assert node.chooser == 0
         assert node.state.current_player == 0
-        assert any(grandchild.action.action_type in builds for grandchild in node.children)
 
 
 def test_snake_setup_candidates_are_ranked_for_each_chooser() -> None:
