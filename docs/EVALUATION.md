@@ -150,7 +150,7 @@ record the task and inclusive range here.
 | T2.10 | 26000–26009 | T1.8 round robin, fixed work and `--deadline-s 1.5` |
 | T2.10 | 26010–26019 | `mcts`, `lookahead1` and `lookahead2` vs `greedy`, fixed work and `--deadline-s 1.5` |
 
-Seeds 25100–25999 are reserved for search-lane work.
+T2.10 holds 26000–26999; its next free seed is 26020. The next free block starts at 25100.
 
 The T1.8 pilot's `greedy` and `heuristic`
 results came from agent registry v1 and do not reproduce at registry v2 (T2.5b), which

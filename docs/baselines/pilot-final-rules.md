@@ -5,7 +5,8 @@ This run used rules v4 (19-card resource bank), observation v3, registry v5,
 chance v2, replay v2, arena report v5, suite v3, and pilot summary v1. The
 [pilot summary JSON](pilot-final-rules.summary.json) retains the pinned agent specs,
 model digests, seeds, per-pair scores, and per-phase latency. It records fixed work as
-`pass1` and the equal-time panel as `pass2`.
+`pass1` and the 1.5 s deadline panel as `pass2`. In this report "equal-time" and "timed"
+mean an equal per-move *deadline*, not equal compute: see [Agents and time control](#agents-and-time-control).
 
 ## Headline results
 
@@ -63,7 +64,11 @@ checks the deadline while evaluating its candidates. The frozen `legacy` and
 `greedy` adapters have no in-search deadline. The referee waits for the call to
 return and substitutes the first legal action after an overrun unless it verifies a
 proven immediate win. A shared deadline sets the same return threshold for both
-seats. Actual decision cost varies by agent.
+seats. Actual decision cost varies by agent: the MCTS profiles spend about 1.4 s
+because they search until their soft deadline, which is the budget they choose to
+spend rather than a measured need (their fixed-work p95 is 239–422 ms). `greedy` and
+the lookahead agents finish in milliseconds and never reach the deadline, so the
+lookahead rows are identical in both modes.
 
 ### Decision latency
 
@@ -99,17 +104,22 @@ assignments, with 1 for a win, 0.5 for a cap and 0 for a loss. These are normal
 approximations for 80% power and a two-sided 5% test against 50%. The estimate is
 `ceil(((z_0.975 + z_0.8) × pair_SD / (target − 0.5))²)`.
 
-The pooled rows weight each non-random core matchup's variance by its
-degrees of freedom. The same boards recur across matchups, so pooling describes
-within-matchup variance. The largest core estimate and independent-fair-games
-reference provide additional planning estimates when the target matchup's
-variance is unknown. The JSON also retains matchup-specific sizing and pooled
-sizing across the full fixed-work panel.
+"Core" means the six non-random matchups among the T1.8 profiles on seeds
+26000–26009; it leaves out the three newer agents' matchups on 26010–26019, which
+used a different seed block. The core rows are derived by hand from the per-matchup
+variances in the JSON. The pilot tool's own `sizing` block pools all nine
+non-random fixed-work matchups, and its largest variance is `mcts` vs `greedy`;
+both are shown below. Pooled rows weight each matchup's variance by its degrees of
+freedom. The same boards recur across matchups, so pooling describes within-matchup
+variance. Each variance comes from only 10 pairs (9 degrees of freedom), so these
+estimates are very noisy; treat the spread across rows as the uncertainty.
 
 | Variance source | Pair variance | 55% | 60% | 65% |
 | --- | ---: | ---: | ---: | ---: |
 | Fixed work, pooled core | 0.1190 | 374 | 94 | 42 |
 | Fixed work, largest core (heuristic@12 vs greedy) | 0.1667 | 524 | 131 | 59 |
+| Fixed work, pooled full panel (pilot tool, 9 matchups) | 0.1117 | 351 | 88 | 39 |
+| Fixed work, largest full panel (mcts vs greedy) | 0.2111 | 663 | 166 | 74 |
 | 1.5 s deadline, pooled core | 0.1093 | 344 | 86 | 39 |
 | 1.5 s deadline, largest core (heuristic@12 vs greedy) | 0.1556 | 489 | 123 | 55 |
 | Independent fair games | 0.1250 | 393 | 99 | 44 |
@@ -117,24 +127,32 @@ sizing across the full fixed-work panel.
 ## Interpretation
 
 - **The fair matchups remain exploratory.** Every interval for an
-  observation-based agent against `greedy` contains 50%. `heuristic@4` scored 40%
+  observation-based agent against `greedy` contains 50% (for `lookahead1` only at
+  the boundary: its interval is 35%–50%). The 12 non-random intervals per mode are
+  not corrected for multiple comparisons, and the implied ordering is not
+  transitive. `heuristic@4` scored 40%
   at fixed work and 60% under the deadline. `heuristic@12` scored 40% against
   `heuristic@4` in both modes, with a 20%–60% interval each time. The fixed-work
   profiles vary iterations, rollout depth and branch limit together.
 - **Lookahead is a lower-cost candidate for follow-up.** `lookahead1` scored 45%
-  against `greedy` in both modes and `lookahead2` scored 50%. In the timed panel
-  their p95 decision latencies were 10.6 ms and 34.1 ms, respectively, versus
-  roughly 1.4 s for the three timed MCTS profiles. Use a new seed block and a
+  against `greedy` in both modes and `lookahead2` scored 50%. Their p95 decision
+  latencies were 10.6 ms and 34.1 ms, against 239–422 ms for the MCTS profiles at
+  fixed work (the timed MCTS profiles spend about 1.4 s by design). `mcts` vs
+  `greedy` is effectively a replicate of `heuristic@4` vs `greedy` on other seeds,
+  because both use the same settings and weights; don't count it as independent
+  evidence about a different agent. Use a new seed block and a
   larger equal-time comparison to test whether that cost difference comes with
   a strength difference. The largest timed core variance suggests 123 pairs
   for a 60% target score or 55 for a 65% target score.
 - **The `legacy` comparison includes private information and deadline fallbacks.**
-  `heuristic@12` scored 50% at fixed work and 80% timed against `legacy`. The
-  timed interval excludes 50%, but this is one comparison in a small exploratory
-  panel. Across its timed matches, `legacy` accounted for 140 of the 177 runner
-  fallbacks and its slowest decision took 13.0 s.
+  `heuristic@12` scored 50% at fixed work and 80% timed against `legacy`, while
+  `heuristic@4` went from 65% to 50%. `legacy` has no in-search deadline, so each
+  overrun replaced its move with the first legal action: 140 of the 177 runner
+  fallbacks, about 1% of its timed moves, and its slowest decision took 13.0 s. The
+  timed `legacy` rows measure "`legacy` with about 1% of its moves replaced by the
+  first legal action", not a strength ordering.
 - **Random remains the floor.** It lost all 160 games against the four core
-  profiles. Those sweeps contribute no variance estimate for close matchups.
+  profiles (80 per mode). Those sweeps contribute no variance estimate for close matchups.
 - **Historical comparison.** Both pilots used rules v4. The
   [post-bank pilot](pilot-post-bank.md) used the pre-search-fix registry, private
   state for its non-random agents, fixed work, and different seeds. Its larger
