@@ -226,7 +226,7 @@ def test_summary_rejects_duplicate_seating(tmp_path):
         build_summary([run])
 
 
-@pytest.mark.parametrize("suite_version", [1, 4, None])
+@pytest.mark.parametrize("suite_version", [1, 5, None])
 def test_runs_with_unsupported_suite_versions_are_rejected(tmp_path, suite_version):
     from catan_eval.pilot import _load_run
 
