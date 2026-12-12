@@ -147,8 +147,10 @@ record the task and inclusive range here.
 | T3.4 | 25040–25059 | `lookahead1` vs `mcts`, fixed work |
 | T3.4 | 25060–25079 | `lookahead2` vs `mcts`, fixed work |
 | T3.4 | 25080–25099 | `lookahead2` vs `mcts`, `--deadline-s 0.1` |
+| T2.10 | 26000–26009 | T1.8 round robin, fixed work and `--deadline-s 1.5` |
+| T2.10 | 26010–26019 | `mcts`, `lookahead1` and `lookahead2` vs `greedy`, fixed work and `--deadline-s 1.5` |
 
-The next free block starts at 25100.
+T2.10 holds 26000–26999; its next free seed is 26020. The next free block starts at 25100.
 
 The T1.8 pilot's `greedy` and `heuristic`
 results came from agent registry v1 and do not reproduce at registry v2 (T2.5b), which
@@ -160,6 +162,7 @@ Registry v5 (T3.4) adds `lookahead1` and `lookahead2` (`b=` branch limit, defaul
 one- and two-ply chance-aware lookahead from the seat observation. The arena's
 `--deadline-s` gives both seats the same per-move deadline and is recorded in the run.
 [T1.8 pilot report](baselines/pilot-post-bank.md)
+· [T2.10 final-rules pilot report](baselines/pilot-final-rules.md)
 
 ### T2.5b observation-based agents
 
