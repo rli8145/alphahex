@@ -103,13 +103,13 @@ def run(root: Path) -> PilotSummary:
     seen = set()
     train, card["train"] = read_split(dataset, "train", teacher, seen)
     val, card["val"] = read_split(dataset, "val", teacher, seen)
-    train_policy, val_policy, val_value = policy_samples(train), policy_samples(val), value_samples(val)
+    val_policy, val_value = policy_samples(val), value_samples(val)
     fits = []
     for count in (64, 128, 256):
         subset = [r for r in train if r["game"]["seeds"]["runner_seed"] < PILOT_SEEDS["train"].start + count]
         train_value = value_samples(subset)
         value, v_curve = fit_value(train_value, val_value)
-        policy, p_curve = fit_policy("scorer", train_policy[:len(subset)], val_policy, epochs=EPOCHS, patience=PATIENCE)
+        policy, p_curve = fit_policy("scorer", policy_samples(subset), val_policy, epochs=EPOCHS, patience=PATIENCE)
         fit = {"games": count, "rows": len(subset), "value_rows": len(train_value.outcomes)}
         for name, curve in (("policy", p_curve), ("value", v_curve)):
             fit[name] = {"curve": curve, "best": min(curve, key=lambda e: e["validation_loss"])}
