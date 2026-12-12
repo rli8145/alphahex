@@ -28,3 +28,12 @@ class SelfPlayGame(TypedDict):
     version: int
     header: GameShard
     positions: list[Position]
+
+
+# Append to T4.3 in seat order. Pips exclude blocked production.
+LEAF_FEATURE_VERSION = 3
+LOCAL_NAMES = tuple(
+    f"{seat}_{name}"
+    for seat in ("own", "opponent")
+    for name in ("best_site_pips", "open_sites", "frontier_pips", "best_upgrade_pips")
+)

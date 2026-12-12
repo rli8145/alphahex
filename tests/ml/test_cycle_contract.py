@@ -11,3 +11,9 @@ def test_cycle_suites():
     assert len(seeds) == len(set(seeds)) and set(seeds) <= reserved
     assert all(reserved.isdisjoint(suite) for suite in SUITES.values())
     assert contract.Position.__required_keys__ == {"chooser", "other", "search"}
+
+
+def test_leaf_features():
+    assert contract.LEAF_FEATURE_VERSION == 3
+    assert len(set(contract.LOCAL_NAMES)) == 8
+    assert contract.LOCAL_NAMES[4] == "opponent_best_site_pips"
