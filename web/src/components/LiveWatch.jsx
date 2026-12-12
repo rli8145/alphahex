@@ -7,6 +7,8 @@ import DecisionPanel from "./DecisionPanel.jsx";
 import { PlaybackControls, PLY_MS, seatNames, SpectatorHands } from "./Spectator.jsx";
 import "./LiveWatch.css";
 
+// Matches the server's watch limits (routes_games._MAX_WATCH_CONFIG).
+const OPTION_MAX = { it: 2000, d: 50, b: 64 };
 const OPTIONS = {
   it: "Iterations", d: "Rollout depth", b: "Branch limit", discard: "Discard strategy",
   roads: "Road scoring", chance: "Chance nodes", widen: "Progressive widening",
@@ -38,7 +40,7 @@ function AgentPicker({ agents, seat, value, onChange }) {
                 <option value="1">On</option>
                 <option value="0">Off</option>
               </select>
-            ) : <input type="number" min="1" step="1" placeholder="Default" {...input} />}
+            ) : <input type="number" min="1" max={OPTION_MAX[key]} step="1" placeholder="Default" {...input} />}
           </label>
         );
       })}
@@ -199,7 +201,7 @@ export default function LiveWatch({ onBack }) {
                 </label>
                 {timed ? (
                   <label>
-                    <input required type="number" min="0" step="any" value={seconds}
+                    <input required type="number" min="0" max="60" step="any" value={seconds}
                       onChange={(event) => setSeconds(event.target.value)} />
                     seconds
                   </label>

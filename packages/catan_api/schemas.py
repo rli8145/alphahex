@@ -14,7 +14,9 @@ class NewGameRequest(BaseModel):
     spectator: bool = False
     # Seat order. Omit to pin the usual live agent in both seats.
     agents: tuple[str, str] | None = None
-    deadline_s: float | None = Field(default=None, strict=True, ge=0, allow_inf_nan=False)
+    # Range and finiteness are checked in the route: a validation error that echoes an
+    # infinite input can't be serialized, so it would surface as a 500 instead of a 422.
+    deadline_s: float | None = Field(default=None, strict=True)
 
 
 class BotStepRequest(BaseModel):

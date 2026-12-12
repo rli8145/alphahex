@@ -49,6 +49,8 @@ Example `POST /games/new` body (omit `deadline_s` for fixed work):
 {"spectator": true, "agents": ["heuristic:it=2,d=1,b=3", "greedy"], "deadline_s": 1.5}
 ```
 
+Watch sessions are bounded so one bot step can't tie up the local server: `deadline_s` must be finite and between 0 and 60, and a spec whose `iterations`, `rollout_depth` or `branch_limit` exceeds 2000, 50 or 64 is rejected with HTTP 422.
+
 - `agents` takes two registry specs in seat order. Omit it to use the live
   default for both seats. `GET /games/agents` returns entries like
   `{"name":"lookahead2","options":{"b":"positive_integer"}}`. A `flag` accepts

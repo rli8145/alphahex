@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import math
 import os
 import random
 from collections import OrderedDict
@@ -94,10 +95,28 @@ def watch_agents() -> dict:
     }
 
 
+# Watch sessions run on the local server: bound what one request can ask a bot to do, so a
+# single bot step can't hold the session lock and a worker thread for hours.
+MAX_WATCH_DEADLINE_S = 60.0
+_MAX_WATCH_CONFIG = {"iterations": 2000, "rollout_depth": 50, "branch_limit": 64}
+
+
+def _check_watch_budget(agent: Agent, spec: str) -> None:
+    config = agent.describe().get("config") or {}
+    for key, limit in _MAX_WATCH_CONFIG.items():
+        value = config.get(key)
+        if isinstance(value, int) and value > limit:
+            raise HTTPException(status_code=422, detail=f"{spec}: {key} {value} exceeds the watch limit {limit}")
+
+
 @router.post("/games/new", dependencies=_live_routes)
 def new_game(request: NewGameRequest) -> dict:
     if not request.spectator and (request.agents is not None or request.deadline_s is not None):
         raise HTTPException(status_code=400, detail="agents and deadline_s require a spectator session")
+    if request.deadline_s is not None and not (
+        math.isfinite(request.deadline_s) and 0 <= request.deadline_s <= MAX_WATCH_DEADLINE_S
+    ):
+        raise HTTPException(status_code=422, detail=f"deadline_s must be between 0 and {MAX_WATCH_DEADLINE_S:g} seconds")
     bot_seats = (0, 1) if request.spectator else (1 - _HUMAN_SEAT,)
     try:
         agents = {
@@ -110,6 +129,9 @@ def new_game(request: NewGameRequest) -> dict:
         raise HTTPException(status_code=503, detail="bot checkpoint unavailable; see server log") from exc
     except (ValueError, NotImplementedError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if request.agents is not None:
+        for seat, agent in agents.items():
+            _check_watch_budget(agent, request.agents[seat])
     state = initialize_game(seed=randbits(63))
     game_id = token_urlsafe(24)
     identities = {seat: agent.describe() for seat, agent in agents.items()}
