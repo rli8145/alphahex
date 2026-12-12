@@ -1,6 +1,6 @@
 """Train and load a value-only network for the seat observation encoder."""
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from math import isfinite
 from pathlib import Path
@@ -74,7 +74,9 @@ def fit_value_network(
     learning_rate: float = 0.01,
     weight_decay: float = 1e-4,
     margin_weight: float = 0.0,
+    on_epoch: Callable[[ObservationValueNetwork, float], bool] | None = None,
 ) -> ObservationValueNetwork:
+    """Fit BCE. An optional observer receives mean training BCE and can stop the fit."""
     if min(hidden_size, epochs, batch_size) < 1 or not isfinite(learning_rate) or learning_rate <= 0:
         raise ValueError("network size, epochs, batch size and learning rate must be positive")
     if not isfinite(weight_decay) or weight_decay < 0 or not isfinite(margin_weight) or margin_weight < 0:
@@ -96,14 +98,19 @@ def fit_value_network(
     margin_loss = nn.MSELoss()
     shuffle = torch.Generator().manual_seed(seed)
     for _ in range(epochs):
+        total = 0.0
         for batch in torch.randperm(len(samples.outcomes), generator=shuffle).split(batch_size):
             optimizer.zero_grad()
             hidden = model.hidden(samples.features[batch]).tanh()
             loss = win_loss(model.value(hidden).squeeze(-1), samples.outcomes[batch])
+            if on_epoch is not None:
+                total += loss.item() * len(batch)
             if margin_head is not None and samples.margins is not None:
                 loss = loss + margin_weight * margin_loss(margin_head(hidden).squeeze(-1), samples.margins[batch])
             loss.backward()
             optimizer.step()
+        if on_epoch is not None and on_epoch(model, total / len(samples.outcomes)):
+            break
     return model.eval()
 
 
