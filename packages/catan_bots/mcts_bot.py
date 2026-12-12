@@ -43,6 +43,7 @@ Re-determinizing the hidden part on every traversal is part of the ISMCTS follow
 from __future__ import annotations
 
 import copy
+import gc
 import hashlib
 import heapq
 import itertools
@@ -53,8 +54,9 @@ import random
 import threading
 import time
 import warnings
+import weakref
 from contextvars import ContextVar
-from dataclasses import asdict, dataclass, field
+from dataclasses import InitVar, asdict, dataclass, field
 from pathlib import Path
 from time import monotonic
 from collections import Counter
@@ -193,6 +195,39 @@ def _check_deadline() -> None:
     deadline = _SEARCH_DEADLINE.get()
     if deadline is not None and time.perf_counter() >= deadline:
         raise _DeadlineReached
+
+
+# Automatic garbage collection is paused for timed searches (T2.9b). A full (gen-2)
+# collection walks the whole process heap (~165k objects once torch is imported) and, when
+# it landed inside a search, took 50-250 ms: the deadline is only checked between Python
+# steps, so that pause was the overrun. The search leaves no cyclic garbage (weak tree
+# parents, no recursive closures in the engine), so refcounting frees what it drops; on
+# resume one young-generation collection (it never escalates to a full one) takes what the
+# search kept, and the next automatic full collection runs outside the timed decision.
+_GC_LOCK = threading.Lock()
+_GC_PAUSES = 0  # timed decisions in progress (API workers may overlap)
+_GC_REENABLE = False  # automatic collection was on before the first pause
+
+
+def _pause_gc() -> None:
+    global _GC_PAUSES, _GC_REENABLE
+    with _GC_LOCK:
+        if _GC_PAUSES == 0:
+            _GC_REENABLE = gc.isenabled()
+            gc.disable()
+        _GC_PAUSES += 1
+
+
+def _resume_gc() -> None:
+    global _GC_PAUSES
+    with _GC_LOCK:
+        _GC_PAUSES -= 1
+        if _GC_PAUSES or not _GC_REENABLE:
+            return
+        # Always: it resets the young count, so the next automatic collection (which may
+        # escalate to a full one) is a full threshold of allocations away, past this call.
+        gc.collect(0)
+        gc.enable()
 
 
 def _soft_deadline(start: float, deadline: float) -> float:
@@ -407,6 +442,9 @@ class MCTSBot(Bot):
                 "'_state'/'state' keys. Only the frozen legacy bot takes a private state snapshot."
             )
         timed = deadline is not None or self.time_budget_s is not None
+        # Drop the previous decision's tree now, inside this decision's budget but before the
+        # search, rather than when the new one replaces it after the clock is read.
+        self.last_search_root = self.last_root_evaluations = None
         if not timed:
             # Fixed-iteration mode may hot-reload the serving model before deciding. Timed
             # calls keep the model pinned, so a reload can never eat into a deadline.
@@ -424,6 +462,10 @@ class MCTSBot(Bot):
             token = _SEARCH_DEADLINE.set(_soft_deadline(start, deadline) if deadline_mode else None)
             seat_token = _SEARCH_SEAT.set(observation.get("player_id"))
             heuristic_token = _HEURISTIC_OPTIONS.set(self.heuristic_options)
+            # A forced move needs no pause (nor the young collection that ends one).
+            gc_paused = deadline_mode and len(legal_actions) > 1
+            if gc_paused:
+                _pause_gc()
             try:
                 action = self._decide(decision, observation, legal_actions, rng, deadline_mode)
             except _DeadlineReached:
@@ -433,6 +475,8 @@ class MCTSBot(Bot):
                 _HEURISTIC_OPTIONS.reset(heuristic_token)
                 _SEARCH_SEAT.reset(seat_token)
                 _SEARCH_DEADLINE.reset(token)
+                if gc_paused:
+                    _resume_gc()
         if decision.world_actions:
             # Search acted on the determinized world's equal copies; hand back the caller's
             # own object. Only searched (non-discard) decisions get here, and their legal
@@ -905,7 +949,11 @@ class _Node:
     player_id: int
     action: Action | None = None
     prior: float = 1.0
-    parent: _Node | None = None
+    # Only a weak back-reference is kept (``parent`` reads it): a strong one would make every
+    # tree a reference cycle that only the cyclic garbage collector can free, and those
+    # collections are long pauses inside timed decisions (T2.9b). The root, held by the
+    # caller, keeps the whole tree alive.
+    parent: InitVar[_Node | None] = None
     untried_actions: list[tuple[Action, float]] = field(default_factory=list)
     children: list[_Node] = field(default_factory=list)
     visits: int = 0
@@ -921,6 +969,11 @@ class _Node:
     # an outcome from ``chance_law`` and descends into that outcome's child.
     chance_law: list[tuple[float, Any]] | None = None
     outcome_children: dict[Any, _Node] = field(default_factory=dict)
+    _parent_ref: weakref.ReferenceType[_Node] | None = field(default=None, init=False, repr=False, compare=False)
+
+    def __post_init__(self, parent: _Node | None) -> None:
+        if parent is not None:
+            self._parent_ref = weakref.ref(parent)
 
     def q(self) -> float:
         if self.initial_value is not None:
@@ -1026,6 +1079,13 @@ class _Node:
             mean = 1.0 - mean
         visited_prior = sum(child.prior for child in self.children if child.visits > 0)
         return mean - _FPU_REDUCTION * math.sqrt(max(0.0, visited_prior))
+
+
+# Set after the dataclass is built, so the ``parent`` init argument keeps its None default.
+_Node.parent = property(  # type: ignore[assignment]
+    lambda self: None if self._parent_ref is None else self._parent_ref(),
+    doc="The parent node, or None at the root (weakly referenced).",
+)
 
 
 def _widening_limit(visits: int, widening: float) -> int:
