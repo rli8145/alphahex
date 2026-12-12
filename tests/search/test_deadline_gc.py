@@ -5,7 +5,9 @@ collections landing inside a search: the deadline is only checked between Python
 and a collection walks the whole process heap. A timed decision now pauses automatic
 collection, the search leaves no cyclic garbage for it to find (weak tree parents, no
 self-recursive engine closures), and on return one young-generation collection resets the
-counts so the next automatic one lands past the decision. Fixed-work mode is untouched.
+counts so the next automatic one lands past the decision. If the host never lets that
+happen, the older generations are collected before a later search, inside its budget, so
+they cannot starve. Fixed-work mode is untouched.
 
 The clock test replaces the bot's ``perf_counter`` with a fake that charges every
 collection of an older generation 0.2 s, so it shows where a long collection *would* land
@@ -167,20 +169,21 @@ def test_fixed_mode_leaves_the_collector_alone() -> None:
     assert any(inside for _generation, inside in seen)
 
 
-def test_a_full_collection_cannot_land_inside_a_timed_decision(monkeypatch) -> None:
+def test_a_long_collection_cannot_land_after_the_soft_deadline(monkeypatch) -> None:
     # With CPython's default young threshold (700) but every collection escalating, an
     # older-generation collection is due every 700 allocations, many times per search. On
-    # the fake clock each costs 0.2 s, far past the 0.1 s budget: if any ran between the
-    # bot's start and its final clock read, the decision would overshoot.
+    # the fake clock each costs 0.2 s, twice the 0.1 s margin of a 1 s budget: one landing
+    # late in the search or after it would overshoot. One run before the search (the
+    # starvation guard) only shortens the search.
     state = trade_heavy_state()
     bot = _bot()
     with _eager_collector(young=700), _fake_clock(monkeypatch) as clock:
         start = clock.now
-        _choose(bot, state, deadline=start + 0.1)
+        _choose(bot, state, deadline=start + 1.0)
         info = bot.last_decision_info()
     assert info["mode"] == "deadline" and info["stopped_by_deadline"]
     assert info["overshoot_s"] == 0.0
-    assert info["elapsed_s"] < 0.1
+    assert info["elapsed_s"] < 1.0
 
 
 def test_the_young_count_is_reset_when_a_timed_decision_returns() -> None:
@@ -299,3 +302,151 @@ def test_the_previous_tree_is_released_before_the_next_search() -> None:
         if enabled:
             gc.enable()
     assert seen_during_search == [True]
+
+
+# --- Older generations cannot starve; restoration is reentrant and interrupt-safe -----------
+
+
+class _Request:
+    """A weakly referenceable object in a reference cycle, like a host's request state."""
+
+    def __init__(self) -> None:
+        self.me = self
+
+
+def _fast_decisions(count: int):
+    """``count`` timed decisions on one position, with nothing allocated in between."""
+    state = _robber_state()
+    observation = create_observation(state, state.current_player)
+    legal = get_legal_actions(state)
+    bot = _bot()
+    rng = random.Random(0)
+    for _ in range(count):
+        yield lambda: bot.choose_action(observation, list(legal), rng, deadline=mcts_bot.time.perf_counter() + 0.005)
+
+
+def test_old_generation_cycles_are_reclaimed_over_many_timed_decisions() -> None:
+    # Cycles that reached the old generation before going unreachable are only reclaimed by
+    # a full collection. Between these decisions the host allocates nothing, so no
+    # automatic collection ever runs: the timed decisions must schedule one themselves.
+    threshold, enabled = gc.get_threshold(), gc.isenabled()
+    old = [_Request() for _ in range(1000)]
+    gc.collect()  # promotes them (still reachable) to the oldest generation
+    alive = [weakref.ref(item) for item in old]
+    del old
+    forced = mcts_bot._GC_PRESEARCH[2]
+    gc.enable()
+    gc.set_threshold(700, 2, 2)  # a full collection is overdue after 2 * 10 gen-1 collections
+    try:
+        for decide in _fast_decisions(150):
+            decide()
+            if not any(ref() is not None for ref in alive):
+                break
+    finally:
+        gc.set_threshold(*threshold)
+        if not enabled:
+            gc.disable()
+    assert not any(ref() is not None for ref in alive)
+    assert mcts_bot._GC_PRESEARCH[2] > forced
+    assert gc.isenabled() == enabled
+
+
+def test_request_cycles_that_outlive_a_decision_are_reclaimed() -> None:
+    # The reviewer's case: each decision keeps one request cycle alive, so it survives the
+    # young collection on resume, and is dropped afterwards.
+    threshold, enabled = gc.get_threshold(), gc.isenabled()
+    refs = []
+    gc.enable()
+    gc.set_threshold(700, 2, 2)
+    try:
+        for decide in _fast_decisions(120):
+            request = _Request()
+            refs.append(weakref.ref(request))
+            decide()
+            del request
+    finally:
+        gc.set_threshold(*threshold)
+        if not enabled:
+            gc.disable()
+    survivors = sum(ref() is not None for ref in refs)
+    # Only the most recent few can still wait for their generation's next collection.
+    assert survivors <= 30, survivors
+
+
+def test_a_gc_callback_may_start_a_timed_decision_while_collection_resumes() -> None:
+    # The resume collection runs outside the pause lock, so a callback that decides (an
+    # observer, a host hook) can neither deadlock nor leave collection disabled.
+    nested: list[bool] = []
+    state = trade_heavy_state()
+
+    def callback(phase: str, info: dict) -> None:
+        if phase == "start" and not nested and mcts_bot._GC_PAUSES == 0 and not gc.isenabled():
+            nested.append(True)
+            _choose(_bot(), state, deadline=mcts_bot.time.perf_counter() + 0.02)
+
+    gc.callbacks.append(callback)
+    errors: list[BaseException] = []
+
+    def run() -> None:
+        try:
+            _choose(_bot(), state, deadline=mcts_bot.time.perf_counter() + 0.05)
+        except BaseException as exc:  # pragma: no cover - reported below
+            errors.append(exc)
+
+    try:
+        worker = threading.Thread(target=run, daemon=True)
+        worker.start()
+        worker.join(60)
+        assert not worker.is_alive(), "deadlocked"
+    finally:
+        gc.callbacks.remove(callback)
+    assert not errors
+    assert nested == [True]
+    assert gc.isenabled() and mcts_bot._GC_PAUSES == 0 and not mcts_bot._GC_RESTORE
+
+
+class _InterruptingGC:
+    """The gc module, except that one kind of collection raises KeyboardInterrupt."""
+
+    def __init__(self, generation: int) -> None:
+        self.generation = generation
+
+    def __getattr__(self, name: str):
+        return getattr(gc, name)
+
+    def collect(self, generation: int = 2) -> int:
+        if generation == self.generation:
+            raise KeyboardInterrupt
+        return gc.collect(generation)
+
+
+def test_an_interrupted_resume_collection_still_reenables_collection(monkeypatch) -> None:
+    monkeypatch.setattr(mcts_bot, "gc", _InterruptingGC(0))
+    with pytest.raises(KeyboardInterrupt):
+        _choose(_bot(), trade_heavy_state(), deadline=mcts_bot.time.perf_counter() + 0.05)
+    assert gc.isenabled() and mcts_bot._GC_PAUSES == 0 and not mcts_bot._GC_RESTORE
+
+
+def test_an_interrupted_presearch_collection_still_reenables_collection(monkeypatch) -> None:
+    monkeypatch.setattr(mcts_bot, "_due_older_generation", lambda: 2)
+    monkeypatch.setattr(mcts_bot, "gc", _InterruptingGC(2))
+    with pytest.raises(KeyboardInterrupt):
+        _choose(_bot(), trade_heavy_state(), deadline=mcts_bot.time.perf_counter() + 0.05)
+    assert gc.isenabled() and mcts_bot._GC_PAUSES == 0 and not mcts_bot._GC_RESTORE
+
+
+def test_releasing_the_previous_tree_counts_against_the_budget(monkeypatch) -> None:
+    # The release happens after the decision's clock starts: it is timed and budgeted.
+    class SlowToFree:
+        def __del__(self) -> None:
+            clock.now += 0.3
+
+    with _fake_clock(monkeypatch) as clock:
+        bot = _bot()
+        bot.last_search_root = SlowToFree()
+        start = clock.now
+        _choose(bot, trade_heavy_state(), deadline=start + 1.0)
+        info = bot.last_decision_info()
+    assert info["elapsed_s"] >= 0.3
+    assert info["budget_s"] == pytest.approx(1.0, abs=0.01)
+    assert info["overshoot_s"] == 0.0
