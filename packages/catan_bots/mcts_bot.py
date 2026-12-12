@@ -85,7 +85,7 @@ from catan_engine.chance import (
     steal_distribution,
 )
 from catan_engine.dev_cards import DevCard, normalize_dev_cards
-from catan_engine.observation import _sample_bounded_vp, determinize
+from catan_engine.observation import _sample_bounded_vp, create_observation, determinize
 from catan_engine.resources import Resource
 from catan_engine.rules import (
     CITY_COST,
@@ -330,10 +330,17 @@ class MCTSBot(Bot):
         time_budget_s: float | None = None,
         heuristic_options: HeuristicOptions = DEFAULT_HEURISTIC_OPTIONS,
         root_policy: Callable[[dict, list[Action]], list[float]] | None = None,
+        leaf_value: Callable[[dict], float] | None = None,
+        leaf_weight: float = 1.0,
     ) -> None:
         # Optional registry-v7 adapter. Given the seat observation and ordered
         # root candidates, return nonnegative weights in the same order.
         self.root_policy = root_policy
+        # Opt-in seat-only evaluator for both eager root values and rollout leaves.
+        if not 0 <= leaf_weight <= 1:
+            raise ValueError("leaf weight outside [0, 1]")
+        self.leaf_value = leaf_value
+        self.leaf_weight = leaf_weight
         self.iterations = iterations
         self.heuristic_options = heuristic_options
         # Per-move time budget. None (default) keeps fixed-iteration mode for regression
@@ -687,6 +694,7 @@ class MCTSBot(Bot):
                 self.weights,
                 self.value_network,
                 rng,
+                self.leaf_value, self.leaf_weight,
             )
             while node is not None:
                 node.visits += 1
@@ -746,7 +754,9 @@ class MCTSBot(Bot):
                 # its outcomes (exact when the branch is small).
                 outcomes = _chance_successors(state, action, rng)
                 initial_value = sum(
-                    weight * _reward(outcome, player_id, self.weights, self.value_network) for weight, outcome in outcomes
+                    weight * _reward(outcome, player_id, self.weights, self.value_network,
+                                     self.leaf_value, self.leaf_weight)
+                    for weight, outcome in outcomes
                 )
                 root.children.append(
                     _Node(
@@ -766,10 +776,13 @@ class MCTSBot(Bot):
             outcomes = _dev_card_outcomes(state, action)
             if outcomes:
                 initial_value = sum(
-                    weight * _reward(outcome, player_id, self.weights, self.value_network) for weight, outcome in outcomes
+                    weight * _reward(outcome, player_id, self.weights, self.value_network,
+                                     self.leaf_value, self.leaf_weight)
+                    for weight, outcome in outcomes
                 )
             else:
-                initial_value = _reward(child_state, player_id, self.weights, self.value_network)
+                initial_value = _reward(child_state, player_id, self.weights, self.value_network,
+                                        self.leaf_value, self.leaf_weight)
             root.children.append(
                 _Node(
                     state=child_state,
@@ -1750,6 +1763,8 @@ def _rollout(
     weights: EvaluationWeights,
     value_network: ValueNetwork | None,
     rng: random.Random,
+    leaf_value: Callable[[dict], float] | None = None,
+    leaf_weight: float = 1.0,
 ) -> float:
     current = state
     for _ in range(depth):
@@ -1783,7 +1798,7 @@ def _rollout(
                 action_scores = _action_values(current, mover, candidates, weights, value_network, rng, policy_probs)
                 action = max(zip(candidates, action_scores, strict=True), key=lambda item: item[1])[0]
         current = _rollout_step(current, action, rng)
-    return _reward(current, player_id, weights, value_network)
+    return _reward(current, player_id, weights, value_network, leaf_value, leaf_weight)
 
 
 def _rollout_step(state: GameState, action: Action, rng: random.Random) -> GameState:
@@ -1802,12 +1817,21 @@ def _reward(
     player_id: int,
     weights: EvaluationWeights,
     value_network: ValueNetwork | None,
+    leaf_value: Callable[[dict], float] | None = None,
+    leaf_weight: float = 1.0,
 ) -> float:
     opponent_id = state.opponent_id(player_id)
     if state.winner == player_id:
         return 1.0
     if state.winner == opponent_id:
         return 0.0
+    if leaf_value is not None:
+        score = leaf_value(create_observation(state, player_id))
+        if not 0 <= score <= 1:
+            raise ValueError("invalid leaf value")
+        if leaf_weight == 1:
+            return score
+        return leaf_weight * score + (1 - leaf_weight) * _reward(state, player_id, weights, None)
     delta = _evaluate_state(state, player_id, weights) - _evaluate_state(state, opponent_id, weights)
     heuristic_reward = 1.0 / (1.0 + math.exp(-delta / 25.0))
     if value_network is None:
