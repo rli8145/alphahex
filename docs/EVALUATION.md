@@ -166,10 +166,12 @@ record the task and inclusive range here.
 | T3.3 | 25360–25379 | `mcts:widen=1,chance=1` vs `mcts:widen=0`, `--deadline-s 0.5` |
 | T3.3 | 25380–25409 | `mcts:widen=1` vs `mcts:widen=0`, fixed work (extends 25200–25219) |
 | T3.5 | 25410–25433 | `lookahead1`, `lookahead2`, `mcts:widen=1` and `mcts:chance=1` each vs both `greedy` and `mcts`, plus `mcts` vs `greedy`, `--deadline-s 1.5` |
+| T4.6 | 25434–25457 | `policy`, `value`, `blend`, `prior-mcts`, `lookahead1` and `mcts` vs `greedy`, 24 pairs each, `--deadline-s 1.5` |
+| T4.6 | 25458–25477 | Pilot finalist vs frozen `legacy`, 20 pairs fixed work |
 | T2.10 | 26000–26009 | T1.8 round robin, fixed work and `--deadline-s 1.5` |
 | T2.10 | 26010–26019 | `mcts`, `lookahead1` and `lookahead2` vs `greedy`, fixed work and `--deadline-s 1.5` |
 
-The next free block starts at 25434 (25434–25999 is free). T2.10 holds
+The next free block starts at 25478 (25478–25999 is free). T2.10 holds
 26000–26999; its next free seed is 26020.
 
 The T1.8 pilot's `greedy` and `heuristic`
