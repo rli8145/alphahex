@@ -594,6 +594,13 @@ class MCTSBot(Bot):
             self.value_network,
             rng,
         )
+        if self.root_policy is not None and len(root_candidates) > 1:
+            actions = [action for action, _ in root_candidates]
+            weights = self.root_policy(seat_observation, actions)
+            total = sum(weights)
+            if not math.isfinite(total) or total <= 0 or any(w < 0 for w in weights):
+                raise ValueError("invalid root policy weights")
+            root_candidates = [(a, w / total) for a, w in zip(actions, weights, strict=True)]
         root_candidates = _with_dirichlet_noise(
             root_candidates,
             self._active_root_dirichlet_epsilon(state),

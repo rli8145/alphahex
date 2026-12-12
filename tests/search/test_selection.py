@@ -39,6 +39,22 @@ def test_widening_is_off_by_default() -> None:
     assert MCTSBot(use_value_network=False).heuristic_options.widen is False
 
 
+def test_root_policy_reweights_only_the_root():
+    calls = []
+
+    def policy(observation, actions):
+        assert "_state" not in observation and "state" not in observation
+        calls.append(len(actions))
+        return [2.0] + [1.0] * (len(actions) - 1)
+
+    bot = _bot(root_policy=policy)
+    _choose(bot, initialize_game(GameConfig(starting_player=0), seed=0))
+    children = bot.last_decision_info()["root_child_visits"]
+    assert calls == [len(children)]
+    assert children[0]["prior"] == pytest.approx(2 / (len(children) + 1))
+    assert sum(c["prior"] for c in children) == pytest.approx(1)
+
+
 def _choose(bot: MCTSBot, state, seed: int = 0) -> Action:
     return bot.choose_action(create_observation(state, state.current_player), get_legal_actions(state), random.Random(seed))
 
