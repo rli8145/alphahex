@@ -4,12 +4,17 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+WATCH_VERSION = 1
+
 
 class NewGameRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     # A bot-vs-bot watch session: both seats are bots and bot steps return the full analysis.
     spectator: bool = False
+    # Seat order. Omit to pin the usual live agent in both seats.
+    agents: tuple[str, str] | None = None
+    deadline_s: float | None = Field(default=None, strict=True, ge=0, allow_inf_nan=False)
 
 
 class BotStepRequest(BaseModel):

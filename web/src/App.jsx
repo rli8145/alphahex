@@ -5,6 +5,7 @@ import ActionsPanel from "./components/ActionsPanel.jsx";
 import ActionLog from "./components/ActionLog.jsx";
 import PlayerPanel from "./components/PlayerPanel.jsx";
 import ReplayViewer from "./components/ReplayViewer.jsx";
+import LiveWatch from "./components/LiveWatch.jsx";
 import BankPanel from "./components/BankPanel.jsx";
 import SummaryPanel from "./components/SummaryPanel.jsx";
 import LegendModal from "./components/LegendModal.jsx";
@@ -43,7 +44,7 @@ function liveGame({ observation, final_reveal, ...response }) {
 
 export default function App() {
   const [game, setGame] = useState(null);
-  const [watching, setWatching] = useState(false);
+  const [watching, setWatching] = useState(null);
   const [log, setLog] = useState([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
@@ -331,13 +332,15 @@ export default function App() {
   }, [pending]);
 
   const watchButton = import.meta.env.DEV && (
-    <button className="btn-secondary" onClick={() => setWatching(true)}>
-      Watch replays
-    </button>
+    <>
+      <button className="btn-secondary" onClick={() => setWatching("live")}>Watch live</button>
+      <button className="btn-secondary" onClick={() => setWatching("replays")}>Watch replays</button>
+    </>
   );
 
   if (watching) {
-    return <ReplayViewer onBack={() => setWatching(false)} />;
+    const Viewer = watching === "live" ? LiveWatch : ReplayViewer;
+    return <Viewer onBack={() => setWatching(null)} />;
   }
 
   if (!game) {

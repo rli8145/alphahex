@@ -4,6 +4,7 @@ import logging
 import os
 import random
 from collections import OrderedDict
+from copy import deepcopy
 from dataclasses import dataclass, field
 from secrets import randbits, token_urlsafe
 from threading import Lock
@@ -13,7 +14,9 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 
 from catan_api.auth import current_user
 from catan_api.db import fetch_recent_games, record_finished_game
-from catan_api.schemas import BotMatchRequest, BotStepRequest, DecisionAnalysisModel, GameActionRequest, NewGameRequest
+from catan_api.schemas import (
+    WATCH_VERSION, BotMatchRequest, BotStepRequest, DecisionAnalysisModel, GameActionRequest, NewGameRequest,
+)
 from catan_bots.search.analysis import decision_analysis
 from catan_engine.actions import Action, IllegalActionError, Phase
 from catan_engine.chance import derive_seed
@@ -23,8 +26,9 @@ from catan_engine.rules import apply_action, get_legal_actions
 from catan_engine.scoring import total_vp
 from catan_engine.simulator import run_many_games
 from catan_engine.state import GameState, initialize_game
-from catan_eval import create_agent
+from catan_eval import AGENT_REGISTRY_VERSION, agents as registry, create_agent
 from catan_eval.agents import DECISION_TELEMETRY_VERSION, Agent, AgentIdentity
+from catan_eval.runner import _is_verified_proven_win
 from catan_ml.checkpoint import CheckpointError
 
 router = APIRouter()
@@ -51,6 +55,7 @@ class _LocalGame:
     identities: dict[int, AgentIdentity]
     # Bot-vs-bot watch session: no human seat, and bot steps carry the full analysis.
     spectator: bool = False
+    deadline_s: float | None = None
     lock: Lock = field(default_factory=Lock)
     # The bot's own randomness, independent of the environment seed (state.rng_seed), so
     # hidden environment randomness can't steer its choice (search review, T2.5).
@@ -69,23 +74,59 @@ def _require_local_play() -> None:
 _live_routes = [Depends(_require_local_play)]
 
 
+@router.get("/games/agents", dependencies=_live_routes)
+def watch_agents() -> dict:
+    """List playable specs without loading a serving checkpoint. nn is reserved."""
+    flags = dict.fromkeys(registry._HEURISTIC_FLAGS, "flag")
+    options = {
+        "heuristic": {**dict.fromkeys(registry._HEURISTIC_OPTIONS, "positive_integer"), **flags},
+        "mcts": flags,
+        "optimal": flags,
+        "lookahead2": {"b": "positive_integer"},
+    }
+    return {
+        "watch_version": WATCH_VERSION,
+        "registry_version": AGENT_REGISTRY_VERSION,
+        "agents": [
+            {"name": name, "options": options.get(name, {})}
+            for name in registry._AGENT_NAMES if name != "nn"
+        ],
+    }
+
+
 @router.post("/games/new", dependencies=_live_routes)
 def new_game(request: NewGameRequest) -> dict:
+    if not request.spectator and (request.agents is not None or request.deadline_s is not None):
+        raise HTTPException(status_code=400, detail="agents and deadline_s require a spectator session")
     bot_seats = (0, 1) if request.spectator else (1 - _HUMAN_SEAT,)
     try:
-        agents = {seat: _new_agent() for seat in bot_seats}
+        agents = {
+            seat: create_agent(request.agents[seat]) if request.agents is not None else _new_agent()
+            for seat in bot_seats
+        }
     except CheckpointError as exc:
         # A server fault, and the message names server paths: keep it in the log.
         _LOGGER.error("Live game unavailable: %s", exc)
         raise HTTPException(status_code=503, detail="bot checkpoint unavailable; see server log") from exc
+    except (ValueError, NotImplementedError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     state = initialize_game(seed=randbits(63))
     game_id = token_urlsafe(24)
+    identities = {seat: agent.describe() for seat, agent in agents.items()}
     with _games_lock:
-        identities = {seat: agent.describe() for seat, agent in agents.items()}
-        _games[game_id] = _LocalGame(state, agents, identities, spectator=request.spectator)
+        _games[game_id] = _LocalGame(
+            state, agents, identities, spectator=request.spectator, deadline_s=request.deadline_s,
+        )
         if len(_games) > _MAX_LOCAL_GAMES:
             _games.popitem(last=False)
-    return _game_payload(game_id, state, human=not request.spectator)
+    payload = _game_payload(game_id, state, human=not request.spectator)
+    if request.spectator:
+        payload["agents"] = [
+            {key: identities[seat][key] for key in ("spec", "registry_version", "model_digest")}
+            for seat in bot_seats
+        ]
+        payload["deadline_s"] = request.deadline_s
+    return payload
 
 
 @router.post("/games/action", dependencies=_live_routes)
@@ -119,20 +160,37 @@ def bot_step(request: BotStepRequest, user_id: str | None = Depends(current_user
         if agent is None:
             raise HTTPException(status_code=409, detail="it is the human's move")
 
-        # The bot decides from the seat observation only; the live state never leaves here.
         seat, ply = state.current_player, len(state.action_log)
         observation = create_observation(state, seat)
+        # As in play_game, only frozen legacy needs a detached private snapshot.
+        if game.spectator and game.identities[seat]["name"] == "legacy":
+            observation["_state"] = deepcopy(state)
         agent_rng = random.Random(derive_seed(game.agent_seed, f"agent/{seat}", str(ply)))
+        legal = get_legal_actions(state)
         started = perf_counter()
-        action = agent.choose_action(observation, get_legal_actions(state), agent_rng)
-        elapsed_s = perf_counter() - started
-        analysis = (
-            _analysis(game, action, seat=seat, ply=ply, phase=state.phase.name, elapsed_s=elapsed_s)
-            if game.spectator
-            else None
-        )
+        deadline = started + game.deadline_s if game.deadline_s is not None else None
+        asked = deadline is None or perf_counter() < deadline
+        if deadline is None:
+            action = agent.choose_action(observation, legal, agent_rng)
+        elif not asked:
+            action = legal[0]
+        else:
+            action = agent.choose_action(observation, legal.copy(), agent_rng, deadline=deadline)
+        ended = perf_counter()
+        fallback = deadline is not None and ended >= deadline
+        if fallback and asked and _is_verified_proven_win(agent, state, action, seat):
+            fallback = False
+        if fallback:
+            action = legal[0]
+        result = {"analysis": None}
+        if game.spectator:
+            result["deadline_fallback"] = fallback
+            result["analysis"] = _analysis(
+                game, action, seat=seat, ply=ply, phase=state.phase.name, elapsed_s=ended - started,
+                fallback=fallback,
+            )
         rng = random.Random(state.rng_seed + ply)
-        return {**_advance_game(request.game_id, game, action, rng, user_id), "analysis": analysis}
+        return {**_advance_game(request.game_id, game, action, rng, user_id), **result}
 
 
 @router.post("/games/bot-match")
@@ -173,14 +231,17 @@ def _local_game(game_id: str) -> _LocalGame:
         return game
 
 
-def _analysis(game: _LocalGame, action: Action, *, seat: int, ply: int, phase: str, elapsed_s: float) -> dict | None:
+def _analysis(
+    game: _LocalGame, action: Action, *, seat: int, ply: int, phase: str, elapsed_s: float, fallback: bool,
+) -> dict | None:
     """The seat's pinned agent's analysis of the decision it just made (DecisionAnalysis),
     read on this thread right after the decision. None, logged, if it can't be built: the
     analysis never fails a move."""
     try:
         try:
             read_info = getattr(game.agents[seat], "last_decision_info", None)
-            info = read_info() if read_info is not None else None
+            # A missed deadline can leave telemetry for a different action or an earlier ply.
+            info = read_info() if not fallback and read_info is not None else None
         except Exception as exc:
             _LOGGER.warning("Bot decision telemetry unavailable: %s", exc)
             info = None  # reported as search_detail "unavailable"
@@ -230,8 +291,7 @@ def _record_if_finished(state: GameState, new_state: GameState, user_id: str | N
 
 
 def _game_payload(game_id: str, state: GameState, *, human: bool = True) -> dict:
-    """The live view: seat 0's observation, and its legal actions when a human holds seat 0
-    and is to move. (Spectator sessions see seat 0's view too until T3.7's watch view.)"""
+    """Keep the seat observation unchanged. Only spectators see both hands mid-game."""
     payload = {
         "game_id": game_id,
         "ply": len(state.action_log),
@@ -243,8 +303,8 @@ def _game_payload(game_id: str, state: GameState, *, human: bool = True) -> dict
         ),
         "winner": state.winner,
     }
-    if state.phase == Phase.GAME_OVER:
-        payload["final_reveal"] = [
+    if not human or state.phase == Phase.GAME_OVER:
+        hands = [
             {
                 "player_id": seat,
                 "dev_cards": dev_cards_to_json(player.dev_cards),
@@ -253,4 +313,8 @@ def _game_payload(game_id: str, state: GameState, *, human: bool = True) -> dict
             }
             for seat, player in enumerate(state.players)
         ]
+        if not human:
+            payload.update(watch_version=WATCH_VERSION, hands=hands)
+        if state.phase == Phase.GAME_OVER:
+            payload["final_reveal"] = hands
     return payload

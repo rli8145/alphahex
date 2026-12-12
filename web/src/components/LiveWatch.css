@@ -1,0 +1,147 @@
+.live-watch .watch-setup {
+  max-width: 780px;
+  margin: 4vh auto;
+  padding: clamp(16px, 3vw, 30px);
+  background: var(--panel);
+}
+.watch-seats {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 24px;
+}
+.watch-seats fieldset {
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+  border: none;
+}
+.watch-seats legend {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  font-weight: 700;
+  margin-bottom: 10px;
+}
+.watch-setup select,
+.watch-setup input[type="number"] {
+  background: #fffaf0;
+  color: var(--ink);
+  border: 1px solid var(--rule);
+  border-radius: 5px;
+  padding: 8px;
+  width: 7rem;
+  font-size: 14px;
+}
+.watch-seats fieldset > select {
+  width: 100%;
+  margin-bottom: 6px;
+  font-size: 17px;
+  font-weight: 600;
+}
+.watch-setup label,
+.watch-budget {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 14px;
+}
+.watch-seats label {
+  justify-content: space-between;
+  margin-top: 8px;
+}
+.watch-budget {
+  border-top: 1px solid var(--rule);
+  padding-top: 18px;
+  margin-top: 20px;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+.watch-budget input { accent-color: var(--brass-deep); }
+.watch-budget span { color: var(--ink-soft); }
+.watch-budget button { margin-left: auto; padding: 11px 20px; }
+.live-watch [role="alert"] { color: #932f1f; overflow-wrap: anywhere; }
+.live-watch .watch-layout {
+  grid-template-columns: minmax(255px, 1fr) minmax(320px, 2.25fr) minmax(330px, 1.32fr);
+}
+.watch-layout .replay-position {
+  margin-bottom: 10px;
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+}
+.watch-preview { filter: drop-shadow(0 1px 2px #281708); }
+.watch-identities {
+  margin: 14px 4px 0;
+  color: var(--panel);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.watch-identities summary { cursor: pointer; }
+.watch-identities small { display: block; margin-top: 4px; color: var(--paper); }
+.watch-notes {
+  grid-area: log;
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+.watch-layout .watch-notes .log-panel {
+  grid-area: auto;
+  height: clamp(160px, 26vh, 360px);
+}
+.watch-analysis {
+  min-width: 0;
+  font-size: 14px;
+  line-height: 1.4;
+  font-variant-numeric: tabular-nums;
+}
+.watch-analysis p { margin: 8px 0 0; }
+.watch-analysis dl {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 5px 14px;
+  margin: 12px 0;
+  font-size: 12px;
+}
+.watch-analysis dl div { display: flex; justify-content: space-between; }
+.watch-analysis dd { margin: 0; font-weight: 700; }
+.watch-candidates {
+  max-height: 35vh;
+  overflow: auto;
+}
+.watch-candidates table {
+  border-spacing: 0;
+  width: 100%;
+  font-size: 12px;
+  text-align: right;
+}
+.watch-candidates th {
+  position: sticky;
+  top: 0;
+  background: var(--panel-2);
+  z-index: 1;
+}
+.watch-candidates td,
+.watch-candidates th {
+  padding: 6px 4px;
+  border-bottom: 1px solid var(--rule);
+  text-align: inherit;
+}
+.watch-candidates tr > :first-child { text-align: left; }
+.watch-candidates tr > :last-child { width: 90px; }
+.watch-candidates .chosen { font-weight: 700; background: #f8e1a9; }
+.watch-candidates tbody tr:is(:hover, :focus-visible) { background: #fff9d6; outline-offset: -2px; }
+@media (max-width: 1030px) {
+  .live-watch .watch-layout {
+    grid-template-columns: minmax(0, 1fr) minmax(320px, 40%);
+    grid-template-areas: "stage log" "hands hands";
+  }
+  .watch-layout .replay-players { grid-template-columns: repeat(auto-fit, minmax(235px, 1fr)); }
+}
+@media (max-width: 720px) {
+  .live-watch .watch-layout {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas: "stage" "log" "hands";
+  }
+  .watch-seats { grid-template-columns: minmax(0, 1fr); }
+  .watch-budget button { flex-basis: 100%; }
+  .watch-layout .replay-stage .board { max-height: 48vh; }
+}
