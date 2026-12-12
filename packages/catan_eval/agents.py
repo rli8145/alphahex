@@ -25,10 +25,11 @@ from catan_engine.observation import Observation, determinize
 from catan_engine.rules import apply_action
 from catan_engine.state import GameState
 
-AGENT_REGISTRY_VERSION = 7
+AGENT_REGISTRY_VERSION = 8
 # v7 pilot specs take exactly ckpt=PATH. Identity binds the verified weight
 # digest and the effective agent configuration, independent of file location.
-PILOT_AGENTS = ("policy", "value", "blend", "prior-mcts")
+CYCLE_AGENTS = ("cycle-pure", "cycle-blend", "cycle-prior")
+PILOT_AGENTS = ("policy", "value", "blend", "prior-mcts") + CYCLE_AGENTS
 _IDENTIFIER = re.compile(r"[a-z][a-z0-9_-]*")
 _HEURISTIC_OPTIONS = {"it": "iterations", "d": "rollout_depth", "b": "branch_limit"}
 _HEURISTIC_FLAGS = ("discard", "roads", "chance", "widen")
@@ -244,9 +245,12 @@ def create_agent(
         if set(parsed.options) != {"ckpt"} or weights is not None or value_network is not None:
             raise ValueError(f"{name} requires only ckpt=PATH and no model overrides")
         # Keep Torch optional for all existing agents.
-        from catan_ml.pilot_agents import load_pilot
+        if name in CYCLE_AGENTS:
+            from catan_ml.leaf import load_search as load
+        else:
+            from catan_ml.pilot_agents import load_pilot as load
 
-        player, settings = load_pilot(name, parsed.options["ckpt"])
+        player, settings = load(name, parsed.options["ckpt"])
         bot = player if isinstance(player, MCTSBot) else None
         if bot is not None:
             settings.update(_search_agent(name, spec, bot).config)
