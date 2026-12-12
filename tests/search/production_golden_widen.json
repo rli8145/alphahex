@@ -1,0 +1,296 @@
+{
+ "schema_version": 1,
+ "generated_at": {
+  "commit": "980c71779c657eb0604a59825aee8cbf5f50ea42",
+  "dirty": false,
+  "rules_version": 4
+ },
+ "bot": "MCTSBot(iterations=2, rollout_depth=2, branch_limit=4), heuristic only, widen=1",
+ "positions": {
+  "0": {
+   "trade_heavy": [
+    25,
+    [
+     "BUILD_CITY",
+     0,
+     [
+      [
+       "node_id",
+       0
+      ]
+     ]
+    ]
+   ],
+   "many_actions": [
+    69,
+    [
+     "BUILD_CITY",
+     0,
+     [
+      [
+       "node_id",
+       0
+      ]
+     ]
+    ]
+   ],
+   "logged_dev_plays": [
+    2,
+    [
+     "END_TURN",
+     0,
+     []
+    ]
+   ],
+   "year_of_plenty_heavy": [
+    20,
+    [
+     "BUILD_ROAD",
+     0,
+     [
+      [
+       "edge_id",
+       16
+      ]
+     ]
+    ]
+   ],
+   "end_turn_best": [
+    5,
+    [
+     "END_TURN",
+     0,
+     []
+    ]
+   ],
+   "discard": [
+    155,
+    [
+     "DISCARD",
+     0,
+     [
+      [
+       "resources",
+       [
+        [
+         "BRICK",
+         1
+        ],
+        [
+         "GRAIN",
+         2
+        ],
+        [
+         "LUMBER",
+         1
+        ],
+        [
+         "ORE",
+         1
+        ],
+        [
+         "WOOL",
+         2
+        ]
+       ]
+      ]
+     ]
+    ]
+   ]
+  },
+  "1": {
+   "trade_heavy": [
+    25,
+    [
+     "BUILD_CITY",
+     0,
+     [
+      [
+       "node_id",
+       0
+      ]
+     ]
+    ]
+   ],
+   "many_actions": [
+    69,
+    [
+     "BUILD_CITY",
+     0,
+     [
+      [
+       "node_id",
+       0
+      ]
+     ]
+    ]
+   ],
+   "logged_dev_plays": [
+    2,
+    [
+     "END_TURN",
+     0,
+     []
+    ]
+   ],
+   "year_of_plenty_heavy": [
+    20,
+    [
+     "BUILD_ROAD",
+     0,
+     [
+      [
+       "edge_id",
+       16
+      ]
+     ]
+    ]
+   ],
+   "end_turn_best": [
+    5,
+    [
+     "END_TURN",
+     0,
+     []
+    ]
+   ],
+   "discard": [
+    155,
+    [
+     "DISCARD",
+     0,
+     [
+      [
+       "resources",
+       [
+        [
+         "BRICK",
+         1
+        ],
+        [
+         "GRAIN",
+         2
+        ],
+        [
+         "LUMBER",
+         1
+        ],
+        [
+         "ORE",
+         1
+        ],
+        [
+         "WOOL",
+         2
+        ]
+       ]
+      ]
+     ]
+    ]
+   ]
+  },
+  "2": {
+   "trade_heavy": [
+    25,
+    [
+     "BUILD_CITY",
+     0,
+     [
+      [
+       "node_id",
+       0
+      ]
+     ]
+    ]
+   ],
+   "many_actions": [
+    69,
+    [
+     "BUILD_CITY",
+     0,
+     [
+      [
+       "node_id",
+       0
+      ]
+     ]
+    ]
+   ],
+   "logged_dev_plays": [
+    2,
+    [
+     "END_TURN",
+     0,
+     []
+    ]
+   ],
+   "year_of_plenty_heavy": [
+    20,
+    [
+     "BUILD_ROAD",
+     0,
+     [
+      [
+       "edge_id",
+       16
+      ]
+     ]
+    ]
+   ],
+   "end_turn_best": [
+    5,
+    [
+     "END_TURN",
+     0,
+     []
+    ]
+   ],
+   "discard": [
+    155,
+    [
+     "DISCARD",
+     0,
+     [
+      [
+       "resources",
+       [
+        [
+         "BRICK",
+         1
+        ],
+        [
+         "GRAIN",
+         2
+        ],
+        [
+         "LUMBER",
+         1
+        ],
+        [
+         "ORE",
+         1
+        ],
+        [
+         "WOOL",
+         2
+        ]
+       ]
+      ]
+     ]
+    ]
+   ]
+  }
+ },
+ "games": {
+  "0": {
+   "winner": 1,
+   "plies": 146,
+   "actions_sha256": "f387ec831b48cc34e9a3b8f71bbeaf07c079321f9324a9ec222d6f46deaad738"
+  },
+  "1": {
+   "winner": 1,
+   "plies": 126,
+   "actions_sha256": "2bf8653c280e954f4f7545061cd4c19268e0abb55d1a7a8632081e10f84a288f"
+  }
+ }
+}

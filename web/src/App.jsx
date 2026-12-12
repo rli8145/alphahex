@@ -4,6 +4,8 @@ import ActionPanel from "./components/ActionPanel.jsx";
 import ActionsPanel from "./components/ActionsPanel.jsx";
 import ActionLog from "./components/ActionLog.jsx";
 import PlayerPanel from "./components/PlayerPanel.jsx";
+import ReplayViewer from "./components/ReplayViewer.jsx";
+import LiveWatch from "./components/LiveWatch.jsx";
 import BankPanel from "./components/BankPanel.jsx";
 import SummaryPanel from "./components/SummaryPanel.jsx";
 import LegendModal from "./components/LegendModal.jsx";
@@ -28,8 +30,21 @@ const PLACEMENT_PROMPT = {
   PLAY_ROAD_BUILDING: "Build road here?",
 };
 
+function liveGame({ observation, final_reveal, ...response }) {
+  // The shared board and panels use a players array in both live play and replays.
+  const players = observation.public_players.map((player) => {
+    if (final_reveal) return { ...player, ...final_reveal[player.player_id] };
+    if (player.player_id === observation.player_id) {
+      return { ...player, dev_cards: observation.own_dev_cards, new_dev_cards: observation.own_new_dev_cards };
+    }
+    return player;
+  });
+  return { ...response, state: { ...observation, players } };
+}
+
 export default function App() {
-  const [game, setGame] = useState(null); // { state, legal_actions, winner }
+  const [game, setGame] = useState(null);
+  const [watching, setWatching] = useState(null);
   const [log, setLog] = useState([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
@@ -64,27 +79,25 @@ export default function App() {
 
   // Drive the bot until it is the human's turn again (or the game ends).
   const driveBot = useCallback(
-    async (startState, startWinner) => {
+    async (startGame) => {
       if (botRunningRef.current) return;
       const runId = ++botRunIdRef.current;
       botRunningRef.current = true;
-      let state = startState;
-      let winner = startWinner;
+      let position = startGame;
       try {
-        while (winner == null && state.current_player !== HUMAN_ID) {
+        while (position.winner == null && position.state.chooser !== HUMAN_ID) {
           setBotStatus(`${PLAYER_NAMES[BOT_ID]} is thinking...`);
           await sleep(BOT_THINK_DELAY_MS);
           if (runId !== botRunIdRef.current) return;
           setBotStatus(`${PLAYER_NAMES[BOT_ID]} is choosing a move...`);
-          const resp = await api.botStep(state);
+          const next = liveGame(await api.botStep(position));
           if (runId !== botRunIdRef.current) return;
-          if (resp.action) {
-            appendLog(resp.action, state, resp.state);
-            setBotStatus(`${PLAYER_NAMES[BOT_ID]} chose ${actionLabel(resp.action)}.`);
+          if (next.action) {
+            appendLog(next.action, position.state, next.state);
+            setBotStatus(`${PLAYER_NAMES[BOT_ID]} chose ${actionLabel(next.action)}.`);
           }
-          state = resp.state;
-          winner = resp.winner;
-          setGame({ state, legal_actions: resp.legal_actions, winner });
+          position = next;
+          setGame(position);
           await sleep(BOT_REVEAL_DELAY_MS);
           if (runId !== botRunIdRef.current) return;
         }
@@ -114,13 +127,12 @@ export default function App() {
     setError(null);
     resetTargeting();
     try {
-      const seed = Math.floor(Math.random() * 1_000_000);
-      const resp = await api.newGame(seed);
+      const next = liveGame(await api.newGame());
       setLog([]);
       setPayoutFx(null);
-      setGame({ state: resp.state, legal_actions: resp.legal_actions, winner: resp.winner });
-      if (resp.winner == null && resp.state.current_player !== HUMAN_ID) {
-        await driveBot(resp.state, resp.winner);
+      setGame(next);
+      if (next.winner == null && next.state.chooser !== HUMAN_ID) {
+        await driveBot(next);
       }
     } catch (err) {
       setError(String(err.message ?? err));
@@ -157,11 +169,11 @@ export default function App() {
       setError(null);
       resetTargeting();
       try {
-        const resp = await api.applyAction(game.state, action);
-        appendLog(action, game.state, resp.state);
-        setGame({ state: resp.state, legal_actions: resp.legal_actions, winner: resp.winner });
-        if (resp.winner == null && resp.state.current_player !== HUMAN_ID) {
-          await driveBot(resp.state, resp.winner);
+        const next = liveGame(await api.applyAction(game, action));
+        appendLog(next.action, game.state, next.state);
+        setGame(next);
+        if (next.winner == null && next.state.chooser !== HUMAN_ID) {
+          await driveBot(next);
         }
       } catch (err) {
         setError(String(err.message ?? err));
@@ -319,10 +331,23 @@ export default function App() {
     }
   }, [pending]);
 
+  const watchButton = import.meta.env.DEV && (
+    <>
+      <button className="btn-secondary" onClick={() => setWatching("live")}>Watch live</button>
+      <button className="btn-secondary" onClick={() => setWatching("replays")}>Watch replays</button>
+    </>
+  );
+
+  if (watching) {
+    const Viewer = watching === "live" ? LiveWatch : ReplayViewer;
+    return <Viewer onBack={() => setWatching(null)} />;
+  }
+
   if (!game) {
     return (
       <div className="app loading">
-        <p>{error ? `Error: ${error}` : "Loading…"}</p>
+        <p role={error ? "alert" : "status"}>{error ?? "Loading…"}</p>
+        {watchButton}
       </div>
     );
   }
@@ -360,13 +385,16 @@ export default function App() {
 
       <div className="hud">
         <aside className="left-col">
-          <div className="panel topbar">
+          <div className={import.meta.env.DEV ? "panel topbar game-topbar" : "panel topbar"}>
             <span className="turn-indicator">
-              <strong>{PLAYER_NAMES[state.current_player]}</strong> to move
+              {winner == null ? <><strong>{PLAYER_NAMES[state.current_player]}</strong> to move</> : "Game over"}
             </span>
-            <button className="btn-secondary" onClick={startNewGame} disabled={busy}>
-              New game
-            </button>
+            <div className="game-nav">
+              <button className="btn-secondary" onClick={startNewGame} disabled={busy}>
+                New game
+              </button>
+              {watchButton}
+            </div>
           </div>
           <PlayerPanel
             state={state}

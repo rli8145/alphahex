@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import math
 import random
-from collections import Counter
-from dataclasses import dataclass
+from collections import Counter, defaultdict
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from types import MappingProxyType
 
 from catan_engine.resources import HEX_TO_RESOURCE, HexType, Resource
 
@@ -32,7 +34,7 @@ STANDARD_NUMBER_TOKENS = [2, 3, 3, 4, 4, 5, 5, 6, 6, 8, 8, 9, 9, 10, 10, 11, 11,
 RED_NUMBER_TOKENS = {6, 8}
 
 
-@dataclass
+@dataclass(frozen=True)
 class Port:
     kind: str
     resource: Resource | None
@@ -53,12 +55,15 @@ class Port:
         return cls(kind=data["kind"], resource=resource, ratio=int(data["ratio"]))
 
 
-@dataclass
+@dataclass(frozen=True)
 class Hex:
     id: int
     hex_type: HexType
     number_token: int | None
     node_ids: tuple[int, ...]
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "node_ids", tuple(self.node_ids))
 
     def to_dict(self) -> dict:
         return {
@@ -78,12 +83,16 @@ class Hex:
         )
 
 
-@dataclass
+@dataclass(frozen=True)
 class Node:
     id: int
     hex_ids: tuple[int, ...]
     edge_ids: tuple[int, ...]
     port: Port | None = None
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "hex_ids", tuple(self.hex_ids))
+        object.__setattr__(self, "edge_ids", tuple(self.edge_ids))
 
     def to_dict(self) -> dict:
         return {
@@ -103,12 +112,15 @@ class Node:
         )
 
 
-@dataclass
+@dataclass(frozen=True)
 class Edge:
     id: int
     node_a: int
     node_b: int
     hex_ids: tuple[int, ...]
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "hex_ids", tuple(self.hex_ids))
 
     def to_dict(self) -> dict:
         return {
@@ -128,15 +140,108 @@ class Edge:
         )
 
 
-@dataclass
+@dataclass(frozen=True)
+class _BoardLayout:
+    hexes: Mapping[int, Hex]
+    nodes: Mapping[int, Node]
+    edges: Mapping[int, Edge]
+    hex_ids: tuple[int, ...]
+    node_ids: tuple[int, ...]
+    adjacent_nodes: Mapping[int, tuple[int, ...]]
+    starting_resources: Mapping[int, tuple[tuple[Resource, int], ...]]
+    production_by_roll: Mapping[int, tuple[tuple[Hex, Resource], ...]]
+
+
+@dataclass(init=False)
 class Board:
-    hexes: dict[int, Hex]
-    nodes: dict[int, Node]
-    edges: dict[int, Edge]
+    """A fixed layout and the current robber position.
+
+    Construct a new board to change terrain, geometry, or ports. Clones share
+    their immutable layout and its indexes, with their own robber position.
+    Never mutate the frozen layout objects (``Hex``, ``Node``, ``Edge``, ``Port``
+    or the layout itself) through ``object.__setattr__``: every clone shares them
+    and the precomputed indexes would go stale.
+
+    ``dataclasses.replace`` does not work on a board, and ``dataclasses.asdict``
+    does not work on a board or anything holding one, such as ``GameState``.
+    Use ``clone`` and set ``robber_hex_id``, call the constructor, or use
+    ``to_dict``.
+    """
+
+    _layout: _BoardLayout = field(repr=False)
     robber_hex_id: int
 
+    def __init__(
+        self, hexes: Mapping[int, Hex], nodes: Mapping[int, Node], edges: Mapping[int, Edge], robber_hex_id: int,
+    ) -> None:
+        hexes = MappingProxyType(dict(hexes))
+        nodes = MappingProxyType(dict(nodes))
+        edges = MappingProxyType(dict(edges))
+        adjacent = {
+            node_id: tuple(_opposite_node(edges[edge_id], node_id) for edge_id in node.edge_ids)
+            for node_id, node in nodes.items()
+        }
+        resource_by_hex = {hex_id: hex_resource(tile.hex_type) for hex_id, tile in hexes.items()}
+        starting_resources: dict[int, tuple[tuple[Resource, int], ...]] = {}
+        for node_id, node in nodes.items():
+            resources = (resource_by_hex[hex_id] for hex_id in node.hex_ids)
+            starting_resources[node_id] = tuple(Counter(resource for resource in resources if resource is not None).items())
+        production: dict[int, list[tuple[Hex, Resource]]] = defaultdict(list)
+        for hex_id, tile in hexes.items():
+            resource = resource_by_hex[hex_id]
+            if tile.number_token is not None and resource is not None:
+                production[tile.number_token].append((tile, resource))
+
+        # Each immutable layout owns its indexes. No lookup by seed, topology
+        # alone, or current robber position can alias another layout.
+        self._layout = _BoardLayout(
+            hexes=hexes,
+            nodes=nodes,
+            edges=edges,
+            hex_ids=tuple(sorted(hexes)),
+            node_ids=tuple(sorted(nodes)),
+            adjacent_nodes=MappingProxyType(adjacent),
+            starting_resources=MappingProxyType(starting_resources),
+            production_by_roll=MappingProxyType({roll: tuple(tiles) for roll, tiles in production.items()}),
+        )
+        self.robber_hex_id = robber_hex_id
+
+    @property
+    def hexes(self) -> Mapping[int, Hex]:
+        return self._layout.hexes
+
+    @property
+    def nodes(self) -> Mapping[int, Node]:
+        return self._layout.nodes
+
+    @property
+    def edges(self) -> Mapping[int, Edge]:
+        return self._layout.edges
+
+    @property
+    def hex_ids(self) -> tuple[int, ...]:
+        return self._layout.hex_ids
+
+    @property
+    def node_ids(self) -> tuple[int, ...]:
+        return self._layout.node_ids
+
+    def clone(self) -> Board:
+        board = object.__new__(Board)
+        board._layout = self._layout
+        board.robber_hex_id = self.robber_hex_id
+        return board
+
+    def __deepcopy__(self, memo: dict) -> Board:
+        board = self.clone()
+        memo[id(self)] = board
+        return board
+
+    def __reduce__(self):
+        return Board, (dict(self.hexes), dict(self.nodes), dict(self.edges), self.robber_hex_id)
+
     def get_adjacent_nodes(self, node_id: int) -> tuple[int, ...]:
-        return tuple(self.get_opposite_node(edge_id, node_id) for edge_id in self.nodes[node_id].edge_ids)
+        return self._layout.adjacent_nodes[node_id]
 
     def get_adjacent_edges(self, node_id: int) -> tuple[int, ...]:
         return self.nodes[node_id].edge_ids
@@ -159,12 +264,13 @@ class Board:
         return self.nodes[node_id].edge_ids
 
     def get_opposite_node(self, edge_id: int, node_id: int) -> int:
-        edge = self.edges[edge_id]
-        if edge.node_a == node_id:
-            return edge.node_b
-        if edge.node_b == node_id:
-            return edge.node_a
-        raise ValueError(f"node {node_id} is not on edge {edge_id}")
+        return _opposite_node(self.edges[edge_id], node_id)
+
+    def starting_resources(self, node_id: int) -> tuple[tuple[Resource, int], ...]:
+        return self._layout.starting_resources[node_id]
+
+    def production_for_roll(self, roll: int) -> tuple[tuple[Hex, Resource], ...]:
+        return self._layout.production_by_roll.get(roll, ())
 
     def validate(self) -> None:
         if self.robber_hex_id not in self.hexes:
@@ -287,15 +393,17 @@ class Board:
         return create_standard_board(seed=seed)
 
 
+def _opposite_node(edge: Edge, node_id: int) -> int:
+    if edge.node_a == node_id:
+        return edge.node_b
+    if edge.node_b == node_id:
+        return edge.node_a
+    raise ValueError(f"node {node_id} is not on edge {edge.id}")
+
+
 def create_standard_board(seed: int | None = None) -> Board:
     rng = random.Random(seed)
-    coords = [
-        (q, r)
-        for q in range(-2, 3)
-        for r in range(-2, 3)
-        if max(abs(q), abs(r), abs(-q - r)) <= 2
-    ]
-    coords.sort(key=lambda item: (item[1], item[0]))
+    coords = _standard_hex_coords()
 
     fixed_resource_types = [
         HexType.LUMBER,
@@ -328,14 +436,10 @@ def create_standard_board(seed: int | None = None) -> Board:
     corner_keys: dict[tuple[float, float], int] = {}
     hex_corner_keys: list[tuple[tuple[float, float], ...]] = []
     for q, r, _hex_type, _number in hex_specs:
-        cx, cy = _hex_center(q, r)
-        keys: list[tuple[float, float]] = []
-        for corner in range(6):
-            angle = math.radians(60 * corner - 30)
-            key = (round(cx + math.cos(angle), 6), round(cy + math.sin(angle), 6))
-            keys.append(key)
+        keys = _hex_corner_positions(q, r)
+        for key in keys:
             corner_keys.setdefault(key, -1)
-        hex_corner_keys.append(tuple(keys))
+        hex_corner_keys.append(keys)
 
     sorted_corners = sorted(corner_keys)
     node_id_by_key = {key: index for index, key in enumerate(sorted_corners)}
@@ -380,6 +484,39 @@ def create_standard_board(seed: int | None = None) -> Board:
     board = Board(hexes=hexes, nodes=nodes, edges=edges, robber_hex_id=robber_hex_id)
     board.validate()
     return board
+
+
+def standard_geometry() -> tuple[tuple[tuple[float, float], ...], tuple[tuple[float, float], ...]]:
+    """Positions of the standard topology as ``(hex_centers, node_positions)``.
+
+    Entry ``i`` belongs to hex or node ID ``i``. The board is centred on the
+    origin, hexes have circumradius 1, and node positions are rounded to six
+    decimals. Every standard board shares these IDs, whatever its seed.
+    """
+    coords = _standard_hex_coords()
+    corners = {position for q, r in coords for position in _hex_corner_positions(q, r)}
+    return tuple(_hex_center(q, r) for q, r in coords), tuple(sorted(corners))
+
+
+def _standard_hex_coords() -> list[tuple[int, int]]:
+    """Axial coordinates of the 19 hexes, in hex ID order."""
+    coords = [
+        (q, r)
+        for q in range(-2, 3)
+        for r in range(-2, 3)
+        if max(abs(q), abs(r), abs(-q - r)) <= 2
+    ]
+    coords.sort(key=lambda item: (item[1], item[0]))
+    return coords
+
+
+def _hex_corner_positions(q: int, r: int) -> tuple[tuple[float, float], ...]:
+    cx, cy = _hex_center(q, r)
+    corners: list[tuple[float, float]] = []
+    for corner in range(6):
+        angle = math.radians(60 * corner - 30)
+        corners.append((round(cx + math.cos(angle), 6), round(cy + math.sin(angle), 6)))
+    return tuple(corners)
 
 
 def _hex_specs_from_layout(

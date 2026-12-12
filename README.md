@@ -4,7 +4,9 @@
 
 A standalone 1v1 version of *Settlers of Catan*, played against an AlphaZero-style MCTS bot.
 
-**Play it:** https://alphahex.vercel.app/
+**Play it locally** (see below). Live play is local-only for now: the deployed site at
+https://alphahex.vercel.app/ shows a notice instead of a game, because games are held in the
+local API process. See [docs/API.md](docs/API.md).
 
 ## Layout
 
@@ -13,6 +15,13 @@ A standalone 1v1 version of *Settlers of Catan*, played against an AlphaZero-sty
 - `packages/catan_api/` - FastAPI backend
 - `web/` - React/Vite client 
 - `api/` + `vercel.json` - Vercel config
+- `docs/` - [architecture](docs/ARCHITECTURE.md), [rules variant](docs/RULES.md), [training](docs/TRAINING.md), [evaluation](docs/EVALUATION.md), [API](docs/API.md)
+- [`PLAN.md`](PLAN.md) - engine audit, benchmarks and the ranked improvement roadmap
+- [`ROADMAP.md`](ROADMAP.md) / [`TASKS.md`](TASKS.md) - milestones and the task breakdown
+
+> **Status:** the web bot plays **heuristic-only MCTS**. No neural checkpoint compatible with
+> the current 95-feature encoder has been trained yet, and the live NN file is excluded from the
+> Vercel bundle. See [PLAN.md](PLAN.md) for the path to an NN-only bot.
 
 ## Run it locally
 
@@ -27,7 +36,7 @@ cd web && npm install && npm run dev   # http://localhost:5173, proxies /api -> 
 Supabase Postgres records completed games for `GET /games/history`.
 - Local: `docker compose up -d db`, then `export DATABASE_URL=postgresql://catan:catan@localhost:5432/catan`
 
-Sign in via [Supabase Auth](https://supabase.com/docs/guides/auth) (GitHub + Google OAuth) to accounts with game history. Otherwise, users can play as guest.
+Sign in via [Supabase Auth](https://supabase.com/docs/guides/auth) (GitHub + Google OAuth) to accounts with game history. Otherwise, users can play as guest (local play only for now).
 
 ## Train the agent
 
@@ -54,7 +63,7 @@ docker compose run --rm train --profile offline --continuous --seed 0
 docker compose run --rm train-heuristic --generations 20 --continuous
 ```
 
-Live checkpoints: `packages/catan_bots/mcts_value_network.json` (NN, hot-reloaded by the server) and `mcts_weights.json` (heuristic). Training artifacts - replay buffer, checkpoint history, leaderboard, JSON logs, per-cycle `train_metrics.csv` - live under `data/training/` (gitignored; bind-mounted in Docker so they persist the same way). Useful flags: `--workers` (parallel self-play/eval, default cpu−1), `--lr-decay`, `--dataset-max-games`, `--eval-report`, `--fresh`.
+Live checkpoints: `packages/catan_bots/mcts_value_network.json` (NN, pinned by each new local game when it starts) and `mcts_weights.json` (heuristic). Both are gitignored and listed in `.vercelignore`, so production uses the built-in heuristic defaults. See [docs/TRAINING.md](docs/TRAINING.md) for profiles, artifacts and known issues. Training artifacts - replay buffer, checkpoint history, leaderboard, JSON logs, per-cycle `train_metrics.csv` - live under `data/training/` (gitignored; bind-mounted in Docker so they persist the same way). Useful flags: `--workers` (parallel self-play/eval, default cpu−1), `--lr-decay`, `--dataset-max-games`, `--eval-report`, `--fresh`.
 
 Previously trained weights are preserved in the [checkpoint archive](checkpoints/README.md), with a SHA-256 manifest. The archived neural networks use the older 87-feature encoder and are incompatible with the current 95-feature engine; none is marked serving-ready. They are excluded from deployment bundles. The heuristic weights remain loadable with the current engine. A current NN must be trained and pass the acceptance gates before the app will use it.
 
@@ -111,7 +120,7 @@ self-play games --> JSONL replay buffer --> SGD training
                                  serving_ready JSON checkpoint
                                                |
                                                v
-                                    website bot hot reloads
+                         new website games pin it at creation
 ```
 
 The NN is lightweight with only 95 state features (production per resource, expansion potential, longest-road threat, robber exposure, tactical targets like "best available settlement spot", resource counts, phase one-hots, ...) feeding one tanh activation layer with two heads - a sigmoid **value head** trained with MSE to predict win probability, and a softmax **policy head** over 522 exact-action labels (e.g. `BUILD_ROAD:edge:17`) trained with cross-entropy loss at 0.15 weight. 

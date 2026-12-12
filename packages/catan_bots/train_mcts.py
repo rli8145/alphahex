@@ -12,11 +12,11 @@ from catan_bots.mcts_bot import (
     DEFAULT_WEIGHTS,
     DEFAULT_WEIGHTS_PATH,
     EvaluationWeights,
-    MCTSBot,
     load_trained_weights,
     save_trained_weights,
 )
-from catan_engine.simulator import run_game
+from catan_eval import create_agent
+from catan_eval.runner import play_game
 
 POSITIVE_WEIGHTS = {
     "own_vp",
@@ -208,43 +208,25 @@ def evaluate_candidate(
     max_turns: int,
 ) -> MatchResult:
     result = MatchResult()
-    candidate_bot = MCTSBot(
-        iterations=iterations,
-        rollout_depth=rollout_depth,
-        branch_limit=branch_limit,
-        weights=candidate,
-        use_value_network=False,
-    )
-    incumbent_bot = MCTSBot(
-        iterations=iterations,
-        rollout_depth=rollout_depth,
-        branch_limit=branch_limit,
-        weights=incumbent,
-        use_value_network=False,
-    )
+    spec = f"heuristic:it={max(1, iterations)},d={max(1, rollout_depth)},b={max(1, branch_limit)}"
+    candidate_bot = create_agent(spec, weights=candidate)
+    incumbent_bot = create_agent(spec, weights=incumbent)
 
     for game_index in range(games):
         candidate_player = game_index % 2
         bots = (candidate_bot, incumbent_bot) if candidate_player == 0 else (incumbent_bot, candidate_bot)
-        game = run_game(
-            bots[0],
-            bots[1],
-            seed=seed + game_index,
-            max_turns=max_turns,
-            save_replay_file=False,
-        )
+        game = play_game(bots, seed=seed + game_index, max_turns=max_turns)
         opponent_player = 1 - candidate_player
-        winner = game["winner"]
-        if winner == candidate_player:
+        if game.winner == candidate_player:
             result.wins += 1
-        elif winner == opponent_player:
+        elif game.winner == opponent_player:
             result.losses += 1
         else:
             result.draws += 1
-        result.vp_delta += game["final_score"][candidate_player] - game["final_score"][opponent_player]
-        result.total_turns += game["turn_count"]
-        result.illegal_actions += game["illegal_action_count"]
-        result.crashes += game["crash_count"]
+        result.vp_delta += game.final_score[candidate_player] - game.final_score[opponent_player]
+        result.total_turns += game.state.turn_number
+        result.illegal_actions += game.errors("illegal_action")
+        result.crashes += int(game.failure is not None and game.failure.kind != "illegal_action")
     return result
 
 

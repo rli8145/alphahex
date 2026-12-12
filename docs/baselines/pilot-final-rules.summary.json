@@ -1,0 +1,4921 @@
+{
+  "pilot_summary_version": 1,
+  "alpha": 0.05,
+  "power": 0.8,
+  "pass1": {
+    "matchups": [
+      {
+        "run_dir": "data/eval/pilot-final-rules/fixed-work/greedy-random",
+        "suite": "dev2",
+        "suite_version": 3,
+        "seeds": [
+          26000,
+          26001,
+          26002,
+          26003,
+          26004,
+          26005,
+          26006,
+          26007,
+          26008,
+          26009
+        ],
+        "requested_specs": [
+          "greedy",
+          "random"
+        ],
+        "agents": [
+          {
+            "registry_version": 5,
+            "name": "greedy",
+            "spec": "greedy",
+            "config": {
+              "weights": {
+                "own_vp": 18.0,
+                "opponent_vp": -13.0,
+                "own_resources": 0.35,
+                "opponent_resources": -0.2,
+                "resource_diversity": 1.2,
+                "production": 1.0,
+                "port": 1.0,
+                "expansion": 0.7,
+                "road_length": 0.9,
+                "own_knights": 1.5,
+                "opponent_knights": -1.1,
+                "dev_cards": 0.7,
+                "new_dev_cards": 0.35,
+                "visible_vp_deficit": -2.5
+              }
+            },
+            "model_digest": "d32964f6f05a5af1956a1b2f0320412b994c5d9515be8a2c7a3c3f76bb031b88"
+          },
+          {
+            "registry_version": 5,
+            "name": "random",
+            "spec": "random",
+            "config": {},
+            "model_digest": null
+          }
+        ],
+        "versions": {
+          "engine_git_sha": "211b0415cf5d5d1f1b973666ab85ab55f426dafd",
+          "rules": 4,
+          "chance": 2,
+          "observation": 3,
+          "replay": 2
+        },
+        "config": {
+          "target_vp": 15,
+          "discard_limit": 9,
+          "friendly_robber": true,
+          "balanced_dice": false,
+          "starting_player": 0,
+          "year_of_plenty_single_on_shortage": false
+        },
+        "max_turns": 300,
+        "max_actions": 60000,
+        "workers": 8,
+        "games": 20,
+        "finished_games": 20,
+        "truncated_games": 0,
+        "stop_reasons": {
+          "finished": 20
+        },
+        "wins": 20,
+        "draws": 0,
+        "losses": 0,
+        "mean_vp_margin": 12.25,
+        "starting_seat_wins": 10,
+        "errors": {},
+        "errors_by_agent": {
+          "a": {},
+          "b": {}
+        },
+        "deadline_s": null,
+        "complete_pairs": 10,
+        "score_a": 1.0,
+        "score_ci95": [
+          1.0,
+          1.0
+        ],
+        "pair_variance": 0.0,
+        "pair_sd": 0.0,
+        "pair_scores": {
+          "26000": 1.0,
+          "26001": 1.0,
+          "26002": 1.0,
+          "26003": 1.0,
+          "26004": 1.0,
+          "26005": 1.0,
+          "26006": 1.0,
+          "26007": 1.0,
+          "26008": 1.0,
+          "26009": 1.0
+        },
+        "pairs_required": null,
+        "mean_turns": 99.1,
+        "trace_comparison_available": true,
+        "identical_seatings": false,
+        "duplicate_of": null
+      },
+      {
+        "run_dir": "data/eval/pilot-final-rules/fixed-work/h4-greedy",
+        "suite": "dev2",
+        "suite_version": 3,
+        "seeds": [
+          26000,
+          26001,
+          26002,
+          26003,
+          26004,
+          26005,
+          26006,
+          26007,
+          26008,
+          26009
+        ],
+        "requested_specs": [
+          "heuristic",
+          "greedy"
+        ],
+        "agents": [
+          {
+            "registry_version": 5,
+            "name": "heuristic",
+            "spec": "heuristic:b=6,chance=0,d=6,discard=1,it=4,roads=1",
+            "config": {
+              "iterations": 4,
+              "rollout_depth": 6,
+              "branch_limit": 6,
+              "exploration": 1.35,
+              "root_temperature": 0.0,
+              "temperature_turns": null,
+              "root_dirichlet_alpha": 0.3,
+              "root_dirichlet_epsilon": 0.0,
+              "weights": {
+                "own_vp": 18.0,
+                "opponent_vp": -13.0,
+                "own_resources": 0.35,
+                "opponent_resources": -0.2,
+                "resource_diversity": 1.2,
+                "production": 1.0,
+                "port": 1.0,
+                "expansion": 0.7,
+                "road_length": 0.9,
+                "own_knights": 1.5,
+                "opponent_knights": -1.1,
+                "dev_cards": 0.7,
+                "new_dev_cards": 0.35,
+                "visible_vp_deficit": -2.5
+              },
+              "reload": false,
+              "heuristic_options": {
+                "discard": true,
+                "roads": true,
+                "chance": false
+              },
+              "value_network_digest": null,
+              "use_value_network": false
+            },
+            "model_digest": "76a5c176668286d1055790104a84d334547b5a076a22f96cbe5eb69c0685d5f7"
+          },
+          {
+            "registry_version": 5,
+            "name": "greedy",
+            "spec": "greedy",
+            "config": {
+              "weights": {
+                "own_vp": 18.0,
+                "opponent_vp": -13.0,
+                "own_resources": 0.35,
+                "opponent_resources": -0.2,
+                "resource_diversity": 1.2,
+                "production": 1.0,
+                "port": 1.0,
+                "expansion": 0.7,
+                "road_length": 0.9,
+                "own_knights": 1.5,
+                "opponent_knights": -1.1,
+                "dev_cards": 0.7,
+                "new_dev_cards": 0.35,
+                "visible_vp_deficit": -2.5
+              }
+            },
+            "model_digest": "d32964f6f05a5af1956a1b2f0320412b994c5d9515be8a2c7a3c3f76bb031b88"
+          }
+        ],
+        "versions": {
+          "engine_git_sha": "211b0415cf5d5d1f1b973666ab85ab55f426dafd",
+          "rules": 4,
+          "chance": 2,
+          "observation": 3,
+          "replay": 2
+        },
+        "config": {
+          "target_vp": 15,
+          "discard_limit": 9,
+          "friendly_robber": true,
+          "balanced_dice": false,
+          "starting_player": 0,
+          "year_of_plenty_single_on_shortage": false
+        },
+        "max_turns": 300,
+        "max_actions": 60000,
+        "workers": 8,
+        "games": 20,
+        "finished_games": 20,
+        "truncated_games": 0,
+        "stop_reasons": {
+          "finished": 20
+        },
+        "wins": 8,
+        "draws": 0,
+        "losses": 12,
+        "mean_vp_margin": -1.5,
+        "starting_seat_wins": 14,
+        "errors": {},
+        "errors_by_agent": {
+          "a": {},
+          "b": {}
+        },
+        "deadline_s": null,
+        "complete_pairs": 10,
+        "score_a": 0.4,
+        "score_ci95": [
+          0.2,
+          0.6
+        ],
+        "pair_variance": 0.1,
+        "pair_sd": 0.31622776601683794,
+        "pair_scores": {
+          "26000": 0.5,
+          "26001": 1.0,
+          "26002": 0.0,
+          "26003": 0.0,
+          "26004": 0.5,
+          "26005": 0.5,
+          "26006": 0.0,
+          "26007": 0.5,
+          "26008": 0.5,
+          "26009": 0.5
+        },
+        "pairs_required": {
+          "0.55": 314,
+          "0.60": 79,
+          "0.65": 35
+        },
+        "mean_turns": 103.7,
+        "trace_comparison_available": true,
+        "identical_seatings": false,
+        "duplicate_of": null
+      },
+      {
+        "run_dir": "data/eval/pilot-final-rules/fixed-work/h12-greedy",
+        "suite": "dev2",
+        "suite_version": 3,
+        "seeds": [
+          26000,
+          26001,
+          26002,
+          26003,
+          26004,
+          26005,
+          26006,
+          26007,
+          26008,
+          26009
+        ],
+        "requested_specs": [
+          "heuristic:it=12,d=5,b=8",
+          "greedy"
+        ],
+        "agents": [
+          {
+            "registry_version": 5,
+            "name": "heuristic",
+            "spec": "heuristic:b=8,chance=0,d=5,discard=1,it=12,roads=1",
+            "config": {
+              "iterations": 12,
+              "rollout_depth": 5,
+              "branch_limit": 8,
+              "exploration": 1.35,
+              "root_temperature": 0.0,
+              "temperature_turns": null,
+              "root_dirichlet_alpha": 0.3,
+              "root_dirichlet_epsilon": 0.0,
+              "weights": {
+                "own_vp": 18.0,
+                "opponent_vp": -13.0,
+                "own_resources": 0.35,
+                "opponent_resources": -0.2,
+                "resource_diversity": 1.2,
+                "production": 1.0,
+                "port": 1.0,
+                "expansion": 0.7,
+                "road_length": 0.9,
+                "own_knights": 1.5,
+                "opponent_knights": -1.1,
+                "dev_cards": 0.7,
+                "new_dev_cards": 0.35,
+                "visible_vp_deficit": -2.5
+              },
+              "reload": false,
+              "heuristic_options": {
+                "discard": true,
+                "roads": true,
+                "chance": false
+              },
+              "value_network_digest": null,
+              "use_value_network": false
+            },
+            "model_digest": "76a5c176668286d1055790104a84d334547b5a076a22f96cbe5eb69c0685d5f7"
+          },
+          {
+            "registry_version": 5,
+            "name": "greedy",
+            "spec": "greedy",
+            "config": {
+              "weights": {
+                "own_vp": 18.0,
+                "opponent_vp": -13.0,
+                "own_resources": 0.35,
+                "opponent_resources": -0.2,
+                "resource_diversity": 1.2,
+                "production": 1.0,
+                "port": 1.0,
+                "expansion": 0.7,
+                "road_length": 0.9,
+                "own_knights": 1.5,
+                "opponent_knights": -1.1,
+                "dev_cards": 0.7,
+                "new_dev_cards": 0.35,
+                "visible_vp_deficit": -2.5
+              }
+            },
+            "model_digest": "d32964f6f05a5af1956a1b2f0320412b994c5d9515be8a2c7a3c3f76bb031b88"
+          }
+        ],
+        "versions": {
+          "engine_git_sha": "211b0415cf5d5d1f1b973666ab85ab55f426dafd",
+          "rules": 4,
+          "chance": 2,
+          "observation": 3,
+          "replay": 2
+        },
+        "config": {
+          "target_vp": 15,
+          "discard_limit": 9,
+          "friendly_robber": true,
+          "balanced_dice": false,
+          "starting_player": 0,
+          "year_of_plenty_single_on_shortage": false
+        },
+        "max_turns": 300,
+        "max_actions": 60000,
+        "workers": 8,
+        "games": 20,
+        "finished_games": 20,
+        "truncated_games": 0,
+        "stop_reasons": {
+          "finished": 20
+        },
+        "wins": 10,
+        "draws": 0,
+        "losses": 10,
+        "mean_vp_margin": 0.75,
+        "starting_seat_wins": 12,
+        "errors": {},
+        "errors_by_agent": {
+          "a": {},
+          "b": {}
+        },
+        "deadline_s": null,
+        "complete_pairs": 10,
+        "score_a": 0.5,
+        "score_ci95": [
+          0.25,
+          0.75
+        ],
+        "pair_variance": 0.16666666666666666,
+        "pair_sd": 0.408248290463863,
+        "pair_scores": {
+          "26000": 0.0,
+          "26001": 1.0,
+          "26002": 0.0,
+          "26003": 0.5,
+          "26004": 0.5,
+          "26005": 0.5,
+          "26006": 0.0,
+          "26007": 1.0,
+          "26008": 1.0,
+          "26009": 0.5
+        },
+        "pairs_required": {
+          "0.55": 524,
+          "0.60": 131,
+          "0.65": 59
+        },
+        "mean_turns": 100.2,
+        "trace_comparison_available": true,
+        "identical_seatings": false,
+        "duplicate_of": null
+      },
+      {
+        "run_dir": "data/eval/pilot-final-rules/fixed-work/h12-h4",
+        "suite": "dev2",
+        "suite_version": 3,
+        "seeds": [
+          26000,
+          26001,
+          26002,
+          26003,
+          26004,
+          26005,
+          26006,
+          26007,
+          26008,
+          26009
+        ],
+        "requested_specs": [
+          "heuristic:it=12,d=5,b=8",
+          "heuristic"
+        ],
+        "agents": [
+          {
+            "registry_version": 5,
+            "name": "heuristic",
+            "spec": "heuristic:b=8,chance=0,d=5,discard=1,it=12,roads=1",
+            "config": {
+              "iterations": 12,
+              "rollout_depth": 5,
+              "branch_limit": 8,
+              "exploration": 1.35,
+              "root_temperature": 0.0,
+              "temperature_turns": null,
+              "root_dirichlet_alpha": 0.3,
+              "root_dirichlet_epsilon": 0.0,
+              "weights": {
+                "own_vp": 18.0,
+                "opponent_vp": -13.0,
+                "own_resources": 0.35,
+                "opponent_resources": -0.2,
+                "resource_diversity": 1.2,
+                "production": 1.0,
+                "port": 1.0,
+                "expansion": 0.7,
+                "road_length": 0.9,
+                "own_knights": 1.5,
+                "opponent_knights": -1.1,
+                "dev_cards": 0.7,
+                "new_dev_cards": 0.35,
+                "visible_vp_deficit": -2.5
+              },
+              "reload": false,
+              "heuristic_options": {
+                "discard": true,
+                "roads": true,
+                "chance": false
+              },
+              "value_network_digest": null,
+              "use_value_network": false
+            },
+            "model_digest": "76a5c176668286d1055790104a84d334547b5a076a22f96cbe5eb69c0685d5f7"
+          },
+          {
+            "registry_version": 5,
+            "name": "heuristic",
+            "spec": "heuristic:b=6,chance=0,d=6,discard=1,it=4,roads=1",
+            "config": {
+              "iterations": 4,
+              "rollout_depth": 6,
+              "branch_limit": 6,
+              "exploration": 1.35,
+              "root_temperature": 0.0,
+              "temperature_turns": null,
+              "root_dirichlet_alpha": 0.3,
+              "root_dirichlet_epsilon": 0.0,
+              "weights": {
+                "own_vp": 18.0,
+                "opponent_vp": -13.0,
+                "own_resources": 0.35,
+                "opponent_resources": -0.2,
+                "resource_diversity": 1.2,
+                "production": 1.0,
+                "port": 1.0,
+                "expansion": 0.7,
+                "road_length": 0.9,
+                "own_knights": 1.5,
+                "opponent_knights": -1.1,
+                "dev_cards": 0.7,
+                "new_dev_cards": 0.35,
+                "visible_vp_deficit": -2.5
+              },
+              "reload": false,
+              "heuristic_options": {
+                "discard": true,
+                "roads": true,
+                "chance": false
+              },
+              "value_network_digest": null,
+              "use_value_network": false
+            },
+            "model_digest": "76a5c176668286d1055790104a84d334547b5a076a22f96cbe5eb69c0685d5f7"
+          }
+        ],
+        "versions": {
+          "engine_git_sha": "211b0415cf5d5d1f1b973666ab85ab55f426dafd",
+          "rules": 4,
+          "chance": 2,
+          "observation": 3,
+          "replay": 2
+        },
+        "config": {
+          "target_vp": 15,
+          "discard_limit": 9,
+          "friendly_robber": true,
+          "balanced_dice": false,
+          "starting_player": 0,
+          "year_of_plenty_single_on_shortage": false
+        },
+        "max_turns": 300,
+        "max_actions": 60000,
+        "workers": 8,
+        "games": 20,
+        "finished_games": 20,
+        "truncated_games": 0,
+        "stop_reasons": {
+          "finished": 20
+        },
+        "wins": 8,
+        "draws": 0,
+        "losses": 12,
+        "mean_vp_margin": -0.2,
+        "starting_seat_wins": 14,
+        "errors": {},
+        "errors_by_agent": {
+          "a": {},
+          "b": {}
+        },
+        "deadline_s": null,
+        "complete_pairs": 10,
+        "score_a": 0.4,
+        "score_ci95": [
+          0.2,
+          0.6
+        ],
+        "pair_variance": 0.1,
+        "pair_sd": 0.31622776601683794,
+        "pair_scores": {
+          "26000": 0.0,
+          "26001": 0.0,
+          "26002": 0.5,
+          "26003": 1.0,
+          "26004": 0.0,
+          "26005": 0.5,
+          "26006": 0.5,
+          "26007": 0.5,
+          "26008": 0.5,
+          "26009": 0.5
+        },
+        "pairs_required": {
+          "0.55": 314,
+          "0.60": 79,
+          "0.65": 35
+        },
+        "mean_turns": 111.4,
+        "trace_comparison_available": true,
+        "identical_seatings": false,
+        "duplicate_of": null
+      },
+      {
+        "run_dir": "data/eval/pilot-final-rules/fixed-work/h4-legacy",
+        "suite": "dev2",
+        "suite_version": 3,
+        "seeds": [
+          26000,
+          26001,
+          26002,
+          26003,
+          26004,
+          26005,
+          26006,
+          26007,
+          26008,
+          26009
+        ],
+        "requested_specs": [
+          "heuristic",
+          "legacy"
+        ],
+        "agents": [
+          {
+            "registry_version": 5,
+            "name": "heuristic",
+            "spec": "heuristic:b=6,chance=0,d=6,discard=1,it=4,roads=1",
+            "config": {
+              "iterations": 4,
+              "rollout_depth": 6,
+              "branch_limit": 6,
+              "exploration": 1.35,
+              "root_temperature": 0.0,
+              "temperature_turns": null,
+              "root_dirichlet_alpha": 0.3,
+              "root_dirichlet_epsilon": 0.0,
+              "weights": {
+                "own_vp": 18.0,
+                "opponent_vp": -13.0,
+                "own_resources": 0.35,
+                "opponent_resources": -0.2,
+                "resource_diversity": 1.2,
+                "production": 1.0,
+                "port": 1.0,
+                "expansion": 0.7,
+                "road_length": 0.9,
+                "own_knights": 1.5,
+                "opponent_knights": -1.1,
+                "dev_cards": 0.7,
+                "new_dev_cards": 0.35,
+                "visible_vp_deficit": -2.5
+              },
+              "reload": false,
+              "heuristic_options": {
+                "discard": true,
+                "roads": true,
+                "chance": false
+              },
+              "value_network_digest": null,
+              "use_value_network": false
+            },
+            "model_digest": "76a5c176668286d1055790104a84d334547b5a076a22f96cbe5eb69c0685d5f7"
+          },
+          {
+            "registry_version": 5,
+            "name": "legacy",
+            "spec": "legacy",
+            "config": {
+              "iterations": 4,
+              "rollout_depth": 6,
+              "branch_limit": 6,
+              "exploration": 1.35,
+              "root_temperature": 0.0,
+              "temperature_turns": null,
+              "root_dirichlet_alpha": 0.3,
+              "root_dirichlet_epsilon": 0.0,
+              "weights": {
+                "own_vp": 18.0,
+                "opponent_vp": -13.0,
+                "own_resources": 0.35,
+                "opponent_resources": -0.2,
+                "resource_diversity": 1.2,
+                "production": 1.0,
+                "port": 1.0,
+                "expansion": 0.7,
+                "road_length": 0.9,
+                "own_knights": 1.5,
+                "opponent_knights": -1.1,
+                "dev_cards": 0.7,
+                "new_dev_cards": 0.35,
+                "visible_vp_deficit": -2.5
+              },
+              "reload": false,
+              "value_network_digest": null,
+              "use_value_network": false
+            },
+            "model_digest": "d32964f6f05a5af1956a1b2f0320412b994c5d9515be8a2c7a3c3f76bb031b88"
+          }
+        ],
+        "versions": {
+          "engine_git_sha": "211b0415cf5d5d1f1b973666ab85ab55f426dafd",
+          "rules": 4,
+          "chance": 2,
+          "observation": 3,
+          "replay": 2
+        },
+        "config": {
+          "target_vp": 15,
+          "discard_limit": 9,
+          "friendly_robber": true,
+          "balanced_dice": false,
+          "starting_player": 0,
+          "year_of_plenty_single_on_shortage": false
+        },
+        "max_turns": 300,
+        "max_actions": 60000,
+        "workers": 8,
+        "games": 20,
+        "finished_games": 20,
+        "truncated_games": 0,
+        "stop_reasons": {
+          "finished": 20
+        },
+        "wins": 13,
+        "draws": 0,
+        "losses": 7,
+        "mean_vp_margin": 3.05,
+        "starting_seat_wins": 11,
+        "errors": {},
+        "errors_by_agent": {
+          "a": {},
+          "b": {}
+        },
+        "deadline_s": null,
+        "complete_pairs": 10,
+        "score_a": 0.65,
+        "score_ci95": [
+          0.45,
+          0.85
+        ],
+        "pair_variance": 0.11388888888888889,
+        "pair_sd": 0.3374742788552764,
+        "pair_scores": {
+          "26000": 1.0,
+          "26001": 0.5,
+          "26002": 1.0,
+          "26003": 0.0,
+          "26004": 0.5,
+          "26005": 0.5,
+          "26006": 1.0,
+          "26007": 1.0,
+          "26008": 0.5,
+          "26009": 0.5
+        },
+        "pairs_required": {
+          "0.55": 358,
+          "0.60": 90,
+          "0.65": 40
+        },
+        "mean_turns": 117.75,
+        "trace_comparison_available": true,
+        "identical_seatings": false,
+        "duplicate_of": null
+      },
+      {
+        "run_dir": "data/eval/pilot-final-rules/fixed-work/h12-legacy",
+        "suite": "dev2",
+        "suite_version": 3,
+        "seeds": [
+          26000,
+          26001,
+          26002,
+          26003,
+          26004,
+          26005,
+          26006,
+          26007,
+          26008,
+          26009
+        ],
+        "requested_specs": [
+          "heuristic:it=12,d=5,b=8",
+          "legacy"
+        ],
+        "agents": [
+          {
+            "registry_version": 5,
+            "name": "heuristic",
+            "spec": "heuristic:b=8,chance=0,d=5,discard=1,it=12,roads=1",
+            "config": {
+              "iterations": 12,
+              "rollout_depth": 5,
+              "branch_limit": 8,
+              "exploration": 1.35,
+              "root_temperature": 0.0,
+              "temperature_turns": null,
+              "root_dirichlet_alpha": 0.3,
+              "root_dirichlet_epsilon": 0.0,
+              "weights": {
+                "own_vp": 18.0,
+                "opponent_vp": -13.0,
+                "own_resources": 0.35,
+                "opponent_resources": -0.2,
+                "resource_diversity": 1.2,
+                "production": 1.0,
+                "port": 1.0,
+                "expansion": 0.7,
+                "road_length": 0.9,
+                "own_knights": 1.5,
+                "opponent_knights": -1.1,
+                "dev_cards": 0.7,
+                "new_dev_cards": 0.35,
+                "visible_vp_deficit": -2.5
+              },
+              "reload": false,
+              "heuristic_options": {
+                "discard": true,
+                "roads": true,
+                "chance": false
+              },
+              "value_network_digest": null,
+              "use_value_network": false
+            },
+            "model_digest": "76a5c176668286d1055790104a84d334547b5a076a22f96cbe5eb69c0685d5f7"
+          },
+          {
+            "registry_version": 5,
+            "name": "legacy",
+            "spec": "legacy",
+            "config": {
+              "iterations": 4,
+              "rollout_depth": 6,
+              "branch_limit": 6,
+              "exploration": 1.35,
+              "root_temperature": 0.0,
+              "temperature_turns": null,
+              "root_dirichlet_alpha": 0.3,
+              "root_dirichlet_epsilon": 0.0,
+              "weights": {
+                "own_vp": 18.0,
+                "opponent_vp": -13.0,
+                "own_resources": 0.35,
+                "opponent_resources": -0.2,
+                "resource_diversity": 1.2,
+                "production": 1.0,
+                "port": 1.0,
+                "expansion": 0.7,
+                "road_length": 0.9,
+                "own_knights": 1.5,
+                "opponent_knights": -1.1,
+                "dev_cards": 0.7,
+                "new_dev_cards": 0.35,
+                "visible_vp_deficit": -2.5
+              },
+              "reload": false,
+              "value_network_digest": null,
+              "use_value_network": false
+            },
+            "model_digest": "d32964f6f05a5af1956a1b2f0320412b994c5d9515be8a2c7a3c3f76bb031b88"
+          }
+        ],
+        "versions": {
+          "engine_git_sha": "211b0415cf5d5d1f1b973666ab85ab55f426dafd",
+          "rules": 4,
+          "chance": 2,
+          "observation": 3,
+          "replay": 2
+        },
+        "config": {
+          "target_vp": 15,
+          "discard_limit": 9,
+          "friendly_robber": true,
+          "balanced_dice": false,
+          "starting_player": 0,
+          "year_of_plenty_single_on_shortage": false
+        },
+        "max_turns": 300,
+        "max_actions": 60000,
+        "workers": 8,
+        "games": 20,
+        "finished_games": 20,
+        "truncated_games": 0,
+        "stop_reasons": {
+          "finished": 20
+        },
+        "wins": 10,
+        "draws": 0,
+        "losses": 10,
+        "mean_vp_margin": 0.8,
+        "starting_seat_wins": 12,
+        "errors": {},
+        "errors_by_agent": {
+          "a": {},
+          "b": {}
+        },
+        "deadline_s": null,
+        "complete_pairs": 10,
+        "score_a": 0.5,
+        "score_ci95": [
+          0.3,
+          0.7
+        ],
+        "pair_variance": 0.1111111111111111,
+        "pair_sd": 0.3333333333333333,
+        "pair_scores": {
+          "26000": 0.5,
+          "26001": 0.5,
+          "26002": 0.5,
+          "26003": 0.0,
+          "26004": 1.0,
+          "26005": 0.0,
+          "26006": 0.5,
+          "26007": 1.0,
+          "26008": 0.5,
+          "26009": 0.5
+        },
+        "pairs_required": {
+          "0.55": 349,
+          "0.60": 88,
+          "0.65": 39
+        },
+        "mean_turns": 117.4,
+        "trace_comparison_available": true,
+        "identical_seatings": false,
+        "duplicate_of": null
+      },
+      {
+        "run_dir": "data/eval/pilot-final-rules/fixed-work/legacy-greedy",
+        "suite": "dev2",
+        "suite_version": 3,
+        "seeds": [
+          26000,
+          26001,
+          26002,
+          26003,
+          26004,
+          26005,
+          26006,
+          26007,
+          26008,
+          26009
+        ],
+        "requested_specs": [
+          "legacy",
+          "greedy"
+        ],
+        "agents": [
+          {
+            "registry_version": 5,
+            "name": "legacy",
+            "spec": "legacy",
+            "config": {
+              "iterations": 4,
+              "rollout_depth": 6,
+              "branch_limit": 6,
+              "exploration": 1.35,
+              "root_temperature": 0.0,
+              "temperature_turns": null,
+              "root_dirichlet_alpha": 0.3,
+              "root_dirichlet_epsilon": 0.0,
+              "weights": {
+                "own_vp": 18.0,
+                "opponent_vp": -13.0,
+                "own_resources": 0.35,
+                "opponent_resources": -0.2,
+                "resource_diversity": 1.2,
+                "production": 1.0,
+                "port": 1.0,
+                "expansion": 0.7,
+                "road_length": 0.9,
+                "own_knights": 1.5,
+                "opponent_knights": -1.1,
+                "dev_cards": 0.7,
+                "new_dev_cards": 0.35,
+                "visible_vp_deficit": -2.5
+              },
+              "reload": false,
+              "value_network_digest": null,
+              "use_value_network": false
+            },
+            "model_digest": "d32964f6f05a5af1956a1b2f0320412b994c5d9515be8a2c7a3c3f76bb031b88"
+          },
+          {
+            "registry_version": 5,
+            "name": "greedy",
+            "spec": "greedy",
+            "config": {
+              "weights": {
+                "own_vp": 18.0,
+                "opponent_vp": -13.0,
+                "own_resources": 0.35,
+                "opponent_resources": -0.2,
+                "resource_diversity": 1.2,
+                "production": 1.0,
+                "port": 1.0,
+                "expansion": 0.7,
+                "road_length": 0.9,
+                "own_knights": 1.5,
+                "opponent_knights": -1.1,
+                "dev_cards": 0.7,
+                "new_dev_cards": 0.35,
+                "visible_vp_deficit": -2.5
+              }
+            },
+            "model_digest": "d32964f6f05a5af1956a1b2f0320412b994c5d9515be8a2c7a3c3f76bb031b88"
+          }
+        ],
+        "versions": {
+          "engine_git_sha": "211b0415cf5d5d1f1b973666ab85ab55f426dafd",
+          "rules": 4,
+          "chance": 2,
+          "observation": 3,
+          "replay": 2
+        },
+        "config": {
+          "target_vp": 15,
+          "discard_limit": 9,
+          "friendly_robber": true,
+          "balanced_dice": false,
+          "starting_player": 0,
+          "year_of_plenty_single_on_shortage": false
+        },
+        "max_turns": 300,
+        "max_actions": 60000,
+        "workers": 8,
+        "games": 20,
+        "finished_games": 20,
+        "truncated_games": 0,
+        "stop_reasons": {
+          "finished": 20
+        },
+        "wins": 6,
+        "draws": 0,
+        "losses": 14,
+        "mean_vp_margin": -2.75,
+        "starting_seat_wins": 10,
+        "errors": {},
+        "errors_by_agent": {
+          "a": {},
+          "b": {}
+        },
+        "deadline_s": null,
+        "complete_pairs": 10,
+        "score_a": 0.3,
+        "score_ci95": [
+          0.1,
+          0.5
+        ],
+        "pair_variance": 0.12222222222222222,
+        "pair_sd": 0.3496029493900505,
+        "pair_scores": {
+          "26000": 0.0,
+          "26001": 1.0,
+          "26002": 0.5,
+          "26003": 0.5,
+          "26004": 0.5,
+          "26005": 0.0,
+          "26006": 0.0,
+          "26007": 0.0,
+          "26008": 0.5,
+          "26009": 0.0
+        },
+        "pairs_required": {
+          "0.55": 384,
+          "0.60": 96,
+          "0.65": 43
+        },
+        "mean_turns": 112,
+        "trace_comparison_available": true,
+        "identical_seatings": false,
+        "duplicate_of": null
+      },
+      {
+        "run_dir": "data/eval/pilot-final-rules/fixed-work/legacy-random",
+        "suite": "dev2",
+        "suite_version": 3,
+        "seeds": [
+          26000,
+          26001,
+          26002,
+          26003,
+          26004,
+          26005,
+          26006,
+          26007,
+          26008,
+          26009
+        ],
+        "requested_specs": [
+          "legacy",
+          "random"
+        ],
+        "agents": [
+          {
+            "registry_version": 5,
+            "name": "legacy",
+            "spec": "legacy",
+            "config": {
+              "iterations": 4,
+              "rollout_depth": 6,
+              "branch_limit": 6,
+              "exploration": 1.35,
+              "root_temperature": 0.0,
+              "temperature_turns": null,
+              "root_dirichlet_alpha": 0.3,
+              "root_dirichlet_epsilon": 0.0,
+              "weights": {
+                "own_vp": 18.0,
+                "opponent_vp": -13.0,
+                "own_resources": 0.35,
+                "opponent_resources": -0.2,
+                "resource_diversity": 1.2,
+                "production": 1.0,
+                "port": 1.0,
+                "expansion": 0.7,
+                "road_length": 0.9,
+                "own_knights": 1.5,
+                "opponent_knights": -1.1,
+                "dev_cards": 0.7,
+                "new_dev_cards": 0.35,
+                "visible_vp_deficit": -2.5
+              },
+              "reload": false,
+              "value_network_digest": null,
+              "use_value_network": false
+            },
+            "model_digest": "d32964f6f05a5af1956a1b2f0320412b994c5d9515be8a2c7a3c3f76bb031b88"
+          },
+          {
+            "registry_version": 5,
+            "name": "random",
+            "spec": "random",
+            "config": {},
+            "model_digest": null
+          }
+        ],
+        "versions": {
+          "engine_git_sha": "211b0415cf5d5d1f1b973666ab85ab55f426dafd",
+          "rules": 4,
+          "chance": 2,
+          "observation": 3,
+          "replay": 2
+        },
+        "config": {
+          "target_vp": 15,
+          "discard_limit": 9,
+          "friendly_robber": true,
+          "balanced_dice": false,
+          "starting_player": 0,
+          "year_of_plenty_single_on_shortage": false
+        },
+        "max_turns": 300,
+        "max_actions": 60000,
+        "workers": 8,
+        "games": 20,
+        "finished_games": 20,
+        "truncated_games": 0,
+        "stop_reasons": {
+          "finished": 20
+        },
+        "wins": 20,
+        "draws": 0,
+        "losses": 0,
+        "mean_vp_margin": 11.7,
+        "starting_seat_wins": 10,
+        "errors": {},
+        "errors_by_agent": {
+          "a": {},
+          "b": {}
+        },
+        "deadline_s": null,
+        "complete_pairs": 10,
+        "score_a": 1.0,
+        "score_ci95": [
+          1.0,
+          1.0
+        ],
+        "pair_variance": 0.0,
+        "pair_sd": 0.0,
+        "pair_scores": {
+          "26000": 1.0,
+          "26001": 1.0,
+          "26002": 1.0,
+          "26003": 1.0,
+          "26004": 1.0,
+          "26005": 1.0,
+          "26006": 1.0,
+          "26007": 1.0,
+          "26008": 1.0,
+          "26009": 1.0
+        },
+        "pairs_required": null,
+        "mean_turns": 116.4,
+        "trace_comparison_available": true,
+        "identical_seatings": false,
+        "duplicate_of": null
+      },
+      {
+        "run_dir": "data/eval/pilot-final-rules/fixed-work/h4-random",
+        "suite": "dev2",
+        "suite_version": 3,
+        "seeds": [
+          26000,
+          26001,
+          26002,
+          26003,
+          26004,
+          26005,
+          26006,
+          26007,
+          26008,
+          26009
+        ],
+        "requested_specs": [
+          "heuristic",
+          "random"
+        ],
+        "agents": [
+          {
+            "registry_version": 5,
+            "name": "heuristic",
+            "spec": "heuristic:b=6,chance=0,d=6,discard=1,it=4,roads=1",
+            "config": {
+              "iterations": 4,
+              "rollout_depth": 6,
+              "branch_limit": 6,
+              "exploration": 1.35,
+              "root_temperature": 0.0,
+              "temperature_turns": null,
+              "root_dirichlet_alpha": 0.3,
+              "root_dirichlet_epsilon": 0.0,
+              "weights": {
+                "own_vp": 18.0,
+                "opponent_vp": -13.0,
+                "own_resources": 0.35,
+                "opponent_resources": -0.2,
+                "resource_diversity": 1.2,
+                "production": 1.0,
+                "port": 1.0,
+                "expansion": 0.7,
+                "road_length": 0.9,
+                "own_knights": 1.5,
+                "opponent_knights": -1.1,
+                "dev_cards": 0.7,
+                "new_dev_cards": 0.35,
+                "visible_vp_deficit": -2.5
+              },
+              "reload": false,
+              "heuristic_options": {
+                "discard": true,
+                "roads": true,
+                "chance": false
+              },
+              "value_network_digest": null,
+              "use_value_network": false
+            },
+            "model_digest": "76a5c176668286d1055790104a84d334547b5a076a22f96cbe5eb69c0685d5f7"
+          },
+          {
+            "registry_version": 5,
+            "name": "random",
+            "spec": "random",
+            "config": {},
+            "model_digest": null
+          }
+        ],
+        "versions": {
+          "engine_git_sha": "211b0415cf5d5d1f1b973666ab85ab55f426dafd",
+          "rules": 4,
+          "chance": 2,
+          "observation": 3,
+          "replay": 2
+        },
+        "config": {
+          "target_vp": 15,
+          "discard_limit": 9,
+          "friendly_robber": true,
+          "balanced_dice": false,
+          "starting_player": 0,
+          "year_of_plenty_single_on_shortage": false
+        },
+        "max_turns": 300,
+        "max_actions": 60000,
+        "workers": 8,
+        "games": 20,
+        "finished_games": 20,
+        "truncated_games": 0,
+        "stop_reasons": {
+          "finished": 20
+        },
+        "wins": 20,
+        "draws": 0,
+        "losses": 0,
+        "mean_vp_margin": 12.1,
+        "starting_seat_wins": 10,
+        "errors": {},
+        "errors_by_agent": {
+          "a": {},
+          "b": {}
+        },
+        "deadline_s": null,
+        "complete_pairs": 10,
+        "score_a": 1.0,
+        "score_ci95": [
+          1.0,
+          1.0
+        ],
+        "pair_variance": 0.0,
+        "pair_sd": 0.0,
+        "pair_scores": {
+          "26000": 1.0,
+          "26001": 1.0,
+          "26002": 1.0,
+          "26003": 1.0,
+          "26004": 1.0,
+          "26005": 1.0,
+          "26006": 1.0,
+          "26007": 1.0,
+          "26008": 1.0,
+          "26009": 1.0
+        },
+        "pairs_required": null,
+        "mean_turns": 96.2,
+        "trace_comparison_available": true,
+        "identical_seatings": false,
+        "duplicate_of": null
+      },
+      {
+        "run_dir": "data/eval/pilot-final-rules/fixed-work/h12-random",
+        "suite": "dev2",
+        "suite_version": 3,
+        "seeds": [
+          26000,
+          26001,
+          26002,
+          26003,
+          26004,
+          26005,
+          26006,
+          26007,
+          26008,
+          26009
+        ],
+        "requested_specs": [
+          "heuristic:it=12,d=5,b=8",
+          "random"
+        ],
+        "agents": [
+          {
+            "registry_version": 5,
+            "name": "heuristic",
+            "spec": "heuristic:b=8,chance=0,d=5,discard=1,it=12,roads=1",
+            "config": {
+              "iterations": 12,
+              "rollout_depth": 5,
+              "branch_limit": 8,
+              "exploration": 1.35,
+              "root_temperature": 0.0,
+              "temperature_turns": null,
+              "root_dirichlet_alpha": 0.3,
+              "root_dirichlet_epsilon": 0.0,
+              "weights": {
+                "own_vp": 18.0,
+                "opponent_vp": -13.0,
+                "own_resources": 0.35,
+                "opponent_resources": -0.2,
+                "resource_diversity": 1.2,
+                "production": 1.0,
+                "port": 1.0,
+                "expansion": 0.7,
+                "road_length": 0.9,
+                "own_knights": 1.5,
+                "opponent_knights": -1.1,
+                "dev_cards": 0.7,
+                "new_dev_cards": 0.35,
+                "visible_vp_deficit": -2.5
+              },
+              "reload": false,
+              "heuristic_options": {
+                "discard": true,
+                "roads": true,
+                "chance": false
+              },
+              "value_network_digest": null,
+              "use_value_network": false
+            },
+            "model_digest": "76a5c176668286d1055790104a84d334547b5a076a22f96cbe5eb69c0685d5f7"
+          },
+          {
+            "registry_version": 5,
+            "name": "random",
+            "spec": "random",
+            "config": {},
+            "model_digest": null
+          }
+        ],
+        "versions": {
+          "engine_git_sha": "211b0415cf5d5d1f1b973666ab85ab55f426dafd",
+          "rules": 4,
+          "chance": 2,
+          "observation": 3,
+          "replay": 2
+        },
+        "config": {
+          "target_vp": 15,
+          "discard_limit": 9,
+          "friendly_robber": true,
+          "balanced_dice": false,
+          "starting_player": 0,
+          "year_of_plenty_single_on_shortage": false
+        },
+        "max_turns": 300,
+        "max_actions": 60000,
+        "workers": 8,
+        "games": 20,
+        "finished_games": 20,
+        "truncated_games": 0,
+        "stop_reasons": {
+          "finished": 20
+        },
+        "wins": 20,
+        "draws": 0,
+        "losses": 0,
+        "mean_vp_margin": 12.3,
+        "starting_seat_wins": 10,
+        "errors": {},
+        "errors_by_agent": {
+          "a": {},
+          "b": {}
+        },
+        "deadline_s": null,
+        "complete_pairs": 10,
+        "score_a": 1.0,
+        "score_ci95": [
+          1.0,
+          1.0
+        ],
+        "pair_variance": 0.0,
+        "pair_sd": 0.0,
+        "pair_scores": {
+          "26000": 1.0,
+          "26001": 1.0,
+          "26002": 1.0,
+          "26003": 1.0,
+          "26004": 1.0,
+          "26005": 1.0,
+          "26006": 1.0,
+          "26007": 1.0,
+          "26008": 1.0,
+          "26009": 1.0
+        },
+        "pairs_required": null,
+        "mean_turns": 94,
+        "trace_comparison_available": true,
+        "identical_seatings": false,
+        "duplicate_of": null
+      },
+      {
+        "run_dir": "data/eval/pilot-final-rules/fixed-work/mcts-greedy",
+        "suite": "dev2",
+        "suite_version": 3,
+        "seeds": [
+          26010,
+          26011,
+          26012,
+          26013,
+          26014,
+          26015,
+          26016,
+          26017,
+          26018,
+          26019
+        ],
+        "requested_specs": [
+          "mcts",
+          "greedy"
+        ],
+        "agents": [
+          {
+            "registry_version": 5,
+            "name": "mcts",
+            "spec": "mcts:chance=0,discard=1,roads=1",
+            "config": {
+              "iterations": 4,
+              "rollout_depth": 6,
+              "branch_limit": 6,
+              "exploration": 1.35,
+              "root_temperature": 0.0,
+              "temperature_turns": null,
+              "root_dirichlet_alpha": 0.3,
+              "root_dirichlet_epsilon": 0.0,
+              "weights": {
+                "own_vp": 18.0,
+                "opponent_vp": -13.0,
+                "own_resources": 0.35,
+                "opponent_resources": -0.2,
+                "resource_diversity": 1.2,
+                "production": 1.0,
+                "port": 1.0,
+                "expansion": 0.7,
+                "road_length": 0.9,
+                "own_knights": 1.5,
+                "opponent_knights": -1.1,
+                "dev_cards": 0.7,
+                "new_dev_cards": 0.35,
+                "visible_vp_deficit": -2.5
+              },
+              "reload": false,
+              "heuristic_options": {
+                "discard": true,
+                "roads": true,
+                "chance": false
+              },
+              "value_network_digest": null,
+              "use_value_network": false
+            },
+            "model_digest": "76a5c176668286d1055790104a84d334547b5a076a22f96cbe5eb69c0685d5f7"
+          },
+          {
+            "registry_version": 5,
+            "name": "greedy",
+            "spec": "greedy",
+            "config": {
+              "weights": {
+                "own_vp": 18.0,
+                "opponent_vp": -13.0,
+                "own_resources": 0.35,
+                "opponent_resources": -0.2,
+                "resource_diversity": 1.2,
+                "production": 1.0,
+                "port": 1.0,
+                "expansion": 0.7,
+                "road_length": 0.9,
+                "own_knights": 1.5,
+                "opponent_knights": -1.1,
+                "dev_cards": 0.7,
+                "new_dev_cards": 0.35,
+                "visible_vp_deficit": -2.5
+              }
+            },
+            "model_digest": "d32964f6f05a5af1956a1b2f0320412b994c5d9515be8a2c7a3c3f76bb031b88"
+          }
+        ],
+        "versions": {
+          "engine_git_sha": "211b0415cf5d5d1f1b973666ab85ab55f426dafd",
+          "rules": 4,
+          "chance": 2,
+          "observation": 3,
+          "replay": 2
+        },
+        "config": {
+          "target_vp": 15,
+          "discard_limit": 9,
+          "friendly_robber": true,
+          "balanced_dice": false,
+          "starting_player": 0,
+          "year_of_plenty_single_on_shortage": false
+        },
+        "max_turns": 300,
+        "max_actions": 60000,
+        "workers": 8,
+        "games": 20,
+        "finished_games": 20,
+        "truncated_games": 0,
+        "stop_reasons": {
+          "finished": 20
+        },
+        "wins": 8,
+        "draws": 0,
+        "losses": 12,
+        "mean_vp_margin": -1,
+        "starting_seat_wins": 10,
+        "errors": {},
+        "errors_by_agent": {
+          "a": {},
+          "b": {}
+        },
+        "deadline_s": null,
+        "complete_pairs": 10,
+        "score_a": 0.4,
+        "score_ci95": [
+          0.15,
+          0.7
+        ],
+        "pair_variance": 0.2111111111111111,
+        "pair_sd": 0.45946829173634074,
+        "pair_scores": {
+          "26010": 1.0,
+          "26011": 0.5,
+          "26012": 1.0,
+          "26013": 0.0,
+          "26014": 0.5,
+          "26015": 1.0,
+          "26016": 0.0,
+          "26017": 0.0,
+          "26018": 0.0,
+          "26019": 0.0
+        },
+        "pairs_required": {
+          "0.55": 663,
+          "0.60": 166,
+          "0.65": 74
+        },
+        "mean_turns": 98,
+        "trace_comparison_available": true,
+        "identical_seatings": false,
+        "duplicate_of": null
+      },
+      {
+        "run_dir": "data/eval/pilot-final-rules/fixed-work/lookahead1-greedy",
+        "suite": "dev2",
+        "suite_version": 3,
+        "seeds": [
+          26010,
+          26011,
+          26012,
+          26013,
+          26014,
+          26015,
+          26016,
+          26017,
+          26018,
+          26019
+        ],
+        "requested_specs": [
+          "lookahead1",
+          "greedy"
+        ],
+        "agents": [
+          {
+            "registry_version": 5,
+            "name": "lookahead1",
+            "spec": "lookahead1",
+            "config": {
+              "weights": {
+                "own_vp": 18.0,
+                "opponent_vp": -13.0,
+                "own_resources": 0.35,
+                "opponent_resources": -0.2,
+                "resource_diversity": 1.2,
+                "production": 1.0,
+                "port": 1.0,
+                "expansion": 0.7,
+                "road_length": 0.9,
+                "own_knights": 1.5,
+                "opponent_knights": -1.1,
+                "dev_cards": 0.7,
+                "new_dev_cards": 0.35,
+                "visible_vp_deficit": -2.5
+              },
+              "plies": 1,
+              "branch_limit": null
+            },
+            "model_digest": "a30ec7701ff57e714a274178af41c54c347dc7141a39972e6324da7728279a99"
+          },
+          {
+            "registry_version": 5,
+            "name": "greedy",
+            "spec": "greedy",
+            "config": {
+              "weights": {
+                "own_vp": 18.0,
+                "opponent_vp": -13.0,
+                "own_resources": 0.35,
+                "opponent_resources": -0.2,
+                "resource_diversity": 1.2,
+                "production": 1.0,
+                "port": 1.0,
+                "expansion": 0.7,
+                "road_length": 0.9,
+                "own_knights": 1.5,
+                "opponent_knights": -1.1,
+                "dev_cards": 0.7,
+                "new_dev_cards": 0.35,
+                "visible_vp_deficit": -2.5
+              }
+            },
+            "model_digest": "d32964f6f05a5af1956a1b2f0320412b994c5d9515be8a2c7a3c3f76bb031b88"
+          }
+        ],
+        "versions": {
+          "engine_git_sha": "211b0415cf5d5d1f1b973666ab85ab55f426dafd",
+          "rules": 4,
+          "chance": 2,
+          "observation": 3,
+          "replay": 2
+        },
+        "config": {
+          "target_vp": 15,
+          "discard_limit": 9,
+          "friendly_robber": true,
+          "balanced_dice": false,
+          "starting_player": 0,
+          "year_of_plenty_single_on_shortage": false
+        },
+        "max_turns": 300,
+        "max_actions": 60000,
+        "workers": 8,
+        "games": 20,
+        "finished_games": 20,
+        "truncated_games": 0,
+        "stop_reasons": {
+          "finished": 20
+        },
+        "wins": 9,
+        "draws": 0,
+        "losses": 11,
+        "mean_vp_margin": -0.25,
+        "starting_seat_wins": 11,
+        "errors": {},
+        "errors_by_agent": {
+          "a": {},
+          "b": {}
+        },
+        "deadline_s": null,
+        "complete_pairs": 10,
+        "score_a": 0.45,
+        "score_ci95": [
+          0.35,
+          0.5
+        ],
+        "pair_variance": 0.025,
+        "pair_sd": 0.15811388300841897,
+        "pair_scores": {
+          "26010": 0.5,
+          "26011": 0.5,
+          "26012": 0.5,
+          "26013": 0.5,
+          "26014": 0.5,
+          "26015": 0.5,
+          "26016": 0.5,
+          "26017": 0.5,
+          "26018": 0.0,
+          "26019": 0.5
+        },
+        "pairs_required": {
+          "0.55": 79,
+          "0.60": 20,
+          "0.65": 9
+        },
+        "mean_turns": 96.35,
+        "trace_comparison_available": true,
+        "identical_seatings": false,
+        "duplicate_of": null
+      },
+      {
+        "run_dir": "data/eval/pilot-final-rules/fixed-work/lookahead2-greedy",
+        "suite": "dev2",
+        "suite_version": 3,
+        "seeds": [
+          26010,
+          26011,
+          26012,
+          26013,
+          26014,
+          26015,
+          26016,
+          26017,
+          26018,
+          26019
+        ],
+        "requested_specs": [
+          "lookahead2",
+          "greedy"
+        ],
+        "agents": [
+          {
+            "registry_version": 5,
+            "name": "lookahead2",
+            "spec": "lookahead2:b=4",
+            "config": {
+              "weights": {
+                "own_vp": 18.0,
+                "opponent_vp": -13.0,
+                "own_resources": 0.35,
+                "opponent_resources": -0.2,
+                "resource_diversity": 1.2,
+                "production": 1.0,
+                "port": 1.0,
+                "expansion": 0.7,
+                "road_length": 0.9,
+                "own_knights": 1.5,
+                "opponent_knights": -1.1,
+                "dev_cards": 0.7,
+                "new_dev_cards": 0.35,
+                "visible_vp_deficit": -2.5
+              },
+              "plies": 2,
+              "branch_limit": 4
+            },
+            "model_digest": "80ed43d402348f674b5d93889e3eff1338700c92f42786e6bed688e0b32beab0"
+          },
+          {
+            "registry_version": 5,
+            "name": "greedy",
+            "spec": "greedy",
+            "config": {
+              "weights": {
+                "own_vp": 18.0,
+                "opponent_vp": -13.0,
+                "own_resources": 0.35,
+                "opponent_resources": -0.2,
+                "resource_diversity": 1.2,
+                "production": 1.0,
+                "port": 1.0,
+                "expansion": 0.7,
+                "road_length": 0.9,
+                "own_knights": 1.5,
+                "opponent_knights": -1.1,
+                "dev_cards": 0.7,
+                "new_dev_cards": 0.35,
+                "visible_vp_deficit": -2.5
+              }
+            },
+            "model_digest": "d32964f6f05a5af1956a1b2f0320412b994c5d9515be8a2c7a3c3f76bb031b88"
+          }
+        ],
+        "versions": {
+          "engine_git_sha": "211b0415cf5d5d1f1b973666ab85ab55f426dafd",
+          "rules": 4,
+          "chance": 2,
+          "observation": 3,
+          "replay": 2
+        },
+        "config": {
+          "target_vp": 15,
+          "discard_limit": 9,
+          "friendly_robber": true,
+          "balanced_dice": false,
+          "starting_player": 0,
+          "year_of_plenty_single_on_shortage": false
+        },
+        "max_turns": 300,
+        "max_actions": 60000,
+        "workers": 8,
+        "games": 20,
+        "finished_games": 20,
+        "truncated_games": 0,
+        "stop_reasons": {
+          "finished": 20
+        },
+        "wins": 10,
+        "draws": 0,
+        "losses": 10,
+        "mean_vp_margin": 0,
+        "starting_seat_wins": 12,
+        "errors": {},
+        "errors_by_agent": {
+          "a": {},
+          "b": {}
+        },
+        "deadline_s": null,
+        "complete_pairs": 10,
+        "score_a": 0.5,
+        "score_ci95": [
+          0.35,
+          0.65
+        ],
+        "pair_variance": 0.05555555555555555,
+        "pair_sd": 0.23570226039551584,
+        "pair_scores": {
+          "26010": 0.0,
+          "26011": 0.5,
+          "26012": 0.5,
+          "26013": 1.0,
+          "26014": 0.5,
+          "26015": 0.5,
+          "26016": 0.5,
+          "26017": 0.5,
+          "26018": 0.5,
+          "26019": 0.5
+        },
+        "pairs_required": {
+          "0.55": 175,
+          "0.60": 44,
+          "0.65": 20
+        },
+        "mean_turns": 99.2,
+        "trace_comparison_available": true,
+        "identical_seatings": false,
+        "duplicate_of": null
+      }
+    ],
+    "agents": {
+      "greedy": {
+        "games": 140,
+        "capped_games": 0,
+        "finished_games_started": 70,
+        "wins_when_starting": 49,
+        "deadline_fallbacks": 0,
+        "first_seat_win_rate": 0.7,
+        "cap_rate": 0.0,
+        "failures": {},
+        "latency_by_phase": {
+          "ALL": {
+            "count": 22885,
+            "mean_s": 0.0034914168800600767,
+            "p50_s": 6.299998858594336e-06,
+            "p95_s": 0.01414205999972182,
+            "max_s": 0.7788302999997541
+          },
+          "DISCARD": {
+            "count": 96,
+            "mean_s": 4.7209374959796456e-05,
+            "p50_s": 3.480000032141106e-05,
+            "p95_s": 0.00012317500022618333,
+            "max_s": 0.000176199999259552
+          },
+          "MAIN": {
+            "count": 13111,
+            "mean_s": 0.0048633313401041205,
+            "p50_s": 0.0024205000008805655,
+            "p95_s": 0.015561150000394264,
+            "max_s": 0.7788302999997541
+          },
+          "MOVE_ROBBER": {
+            "count": 1212,
+            "mean_s": 0.007574857013209136,
+            "p50_s": 0.006655849999333441,
+            "p95_s": 0.015206870000383798,
+            "max_s": 0.07248249999975087
+          },
+          "ROLL": {
+            "count": 7095,
+            "mean_s": 5.586018330284504e-06,
+            "p50_s": 4.800000169780105e-06,
+            "p95_s": 7.699998604948632e-06,
+            "max_s": 0.0010331000012229197
+          },
+          "SETUP_ROAD": {
+            "count": 280,
+            "mean_s": 0.002313057142932199,
+            "p50_s": 0.0017789000003176625,
+            "p95_s": 0.004954140000518238,
+            "max_s": 0.0681112000002031
+          },
+          "SETUP_SETTLEMENT": {
+            "count": 280,
+            "mean_s": 0.022356192857172833,
+            "p50_s": 0.01918694999858417,
+            "p95_s": 0.042174650000288236,
+            "max_s": 0.07689179999943008
+          },
+          "STEAL": {
+            "count": 811,
+            "mean_s": 6.974722541728443e-06,
+            "p50_s": 4.999999873689376e-06,
+            "p95_s": 8.750000233703759e-06,
+            "max_s": 0.001164900000730995
+          }
+        }
+      },
+      "heuristic:b=6,chance=0,d=6,discard=1,it=4,roads=1": {
+        "games": 80,
+        "capped_games": 0,
+        "finished_games_started": 40,
+        "wins_when_starting": 31,
+        "deadline_fallbacks": 0,
+        "first_seat_win_rate": 0.775,
+        "cap_rate": 0.0,
+        "failures": {},
+        "latency_by_phase": {
+          "ALL": {
+            "count": 13612,
+            "mean_s": 0.049243392139291124,
+            "p50_s": 5.439999949885532e-05,
+            "p95_s": 0.2457961500005684,
+            "max_s": 3.088110000000597
+          },
+          "DISCARD": {
+            "count": 141,
+            "mean_s": 0.0037975680851114373,
+            "p50_s": 0.0026175000002695015,
+            "p95_s": 0.00857709999945655,
+            "max_s": 0.036320399998658104
+          },
+          "MAIN": {
+            "count": 7734,
+            "mean_s": 0.06375005738298671,
+            "p50_s": 0.027701949999936915,
+            "p95_s": 0.2769939700005124,
+            "max_s": 1.6367587000004278
+          },
+          "MOVE_ROBBER": {
+            "count": 689,
+            "mean_s": 0.17767532060960414,
+            "p50_s": 0.13981219999914174,
+            "p95_s": 0.409515200000169,
+            "max_s": 3.088110000000597
+          },
+          "ROLL": {
+            "count": 4297,
+            "mean_s": 4.861791948111104e-05,
+            "p50_s": 3.8100000892882235e-05,
+            "p95_s": 5.899999996472616e-05,
+            "max_s": 0.00819700000101875
+          },
+          "SETUP_ROAD": {
+            "count": 160,
+            "mean_s": 0.0986628787499626,
+            "p50_s": 0.0803712999995696,
+            "p95_s": 0.23307237500066513,
+            "max_s": 0.3767013999986375
+          },
+          "SETUP_SETTLEMENT": {
+            "count": 160,
+            "mean_s": 0.23929214437506516,
+            "p50_s": 0.19501434999983758,
+            "p95_s": 0.5613074999992931,
+            "max_s": 1.033044300000256
+          },
+          "STEAL": {
+            "count": 431,
+            "mean_s": 5.253387466087892e-05,
+            "p50_s": 4.1500001316308044e-05,
+            "p95_s": 7.354999979725108e-05,
+            "max_s": 0.0010148000001208857
+          }
+        }
+      },
+      "heuristic:b=8,chance=0,d=5,discard=1,it=12,roads=1": {
+        "games": 80,
+        "capped_games": 0,
+        "finished_games_started": 40,
+        "wins_when_starting": 28,
+        "deadline_fallbacks": 0,
+        "first_seat_win_rate": 0.7,
+        "cap_rate": 0.0,
+        "failures": {},
+        "latency_by_phase": {
+          "ALL": {
+            "count": 13480,
+            "mean_s": 0.0892498048887273,
+            "p50_s": 5.365000015444821e-05,
+            "p95_s": 0.42217612500080554,
+            "max_s": 2.2996607000004587
+          },
+          "DISCARD": {
+            "count": 95,
+            "mean_s": 0.002959950526584228,
+            "p50_s": 0.0025277000004280126,
+            "p95_s": 0.006104000000414089,
+            "max_s": 0.017148500000985223
+          },
+          "MAIN": {
+            "count": 7722,
+            "mean_s": 0.119582316032112,
+            "p50_s": 0.062089750000268396,
+            "p95_s": 0.47033803999966034,
+            "max_s": 2.2996607000004587
+          },
+          "MOVE_ROBBER": {
+            "count": 683,
+            "mean_s": 0.28788831888728006,
+            "p50_s": 0.22696240000004764,
+            "p95_s": 0.7022373599995262,
+            "max_s": 1.7156835999994655
+          },
+          "ROLL": {
+            "count": 4234,
+            "mean_s": 6.183046764594016e-05,
+            "p50_s": 4.0299999454873614e-05,
+            "p95_s": 6.269999903452117e-05,
+            "max_s": 0.027312199999869335
+          },
+          "SETUP_ROAD": {
+            "count": 160,
+            "mean_s": 0.14001457874993548,
+            "p50_s": 0.11335739999958605,
+            "p95_s": 0.3432448499997916,
+            "max_s": 0.7634338999996544
+          },
+          "SETUP_SETTLEMENT": {
+            "count": 160,
+            "mean_s": 0.37547673437513823,
+            "p50_s": 0.33530590000009397,
+            "p95_s": 0.8458376999994469,
+            "max_s": 1.3148630999985471
+          },
+          "STEAL": {
+            "count": 426,
+            "mean_s": 5.494859157887915e-05,
+            "p50_s": 4.3000000005122274e-05,
+            "p95_s": 7.86250006967748e-05,
+            "max_s": 0.0020912999989377568
+          }
+        }
+      },
+      "legacy": {
+        "games": 80,
+        "capped_games": 0,
+        "deadline_fallbacks": 0,
+        "finished_games_started": 40,
+        "wins_when_starting": 23,
+        "first_seat_win_rate": 0.575,
+        "cap_rate": 0.0,
+        "failures": {},
+        "latency_by_phase": {
+          "ALL": {
+            "count": 14561,
+            "mean_s": 0.14030507456219132,
+            "p50_s": 2.1300000298651867e-05,
+            "p95_s": 0.7035804999995889,
+            "max_s": 22.493352999999843
+          },
+          "DISCARD": {
+            "count": 31,
+            "mean_s": 0.0001283580645723569,
+            "p50_s": 0.00011979999908362515,
+            "p95_s": 0.00020825000046897912,
+            "max_s": 0.00022060000083001796
+          },
+          "MAIN": {
+            "count": 8368,
+            "mean_s": 0.17291500197180268,
+            "p50_s": 0.03781114999947022,
+            "p95_s": 0.7993872250005551,
+            "max_s": 22.493352999999843
+          },
+          "MOVE_ROBBER": {
+            "count": 741,
+            "mean_s": 0.6151083862347719,
+            "p50_s": 0.3423461000002135,
+            "p95_s": 1.3138111999996909,
+            "max_s": 14.897517999999764
+          },
+          "ROLL": {
+            "count": 4637,
+            "mean_s": 2.6970907924143976e-05,
+            "p50_s": 1.700000029813964e-05,
+            "p95_s": 2.6899999647866933e-05,
+            "max_s": 0.0073137999988830416
+          },
+          "SETUP_ROAD": {
+            "count": 160,
+            "mean_s": 0.27978328937502966,
+            "p50_s": 0.25151464999999007,
+            "p95_s": 0.5250859099996886,
+            "max_s": 1.153414000000339
+          },
+          "SETUP_SETTLEMENT": {
+            "count": 160,
+            "mean_s": 0.5957639412500726,
+            "p50_s": 0.563693449999846,
+            "p95_s": 1.1129830749993743,
+            "max_s": 1.328536900000472
+          },
+          "STEAL": {
+            "count": 464,
+            "mean_s": 3.780150860887355e-05,
+            "p50_s": 1.9699999938893598e-05,
+            "p95_s": 3.566499954104071e-05,
+            "max_s": 0.003224199999749544
+          }
+        }
+      },
+      "lookahead1": {
+        "games": 20,
+        "capped_games": 0,
+        "deadline_fallbacks": 0,
+        "finished_games_started": 10,
+        "wins_when_starting": 5,
+        "first_seat_win_rate": 0.5,
+        "cap_rate": 0.0,
+        "failures": {},
+        "latency_by_phase": {
+          "ALL": {
+            "count": 3212,
+            "mean_s": 0.0029381601805654324,
+            "p50_s": 5.399999281507917e-06,
+            "p95_s": 0.01147106999997049,
+            "max_s": 0.1162438999999722
+          },
+          "DISCARD": {
+            "count": 16,
+            "mean_s": 0.0018760687499934647,
+            "p50_s": 0.0017699499994705548,
+            "p95_s": 0.0028037500005666516,
+            "max_s": 0.0029008000001340406
+          },
+          "MAIN": {
+            "count": 1813,
+            "mean_s": 0.0043283902371759565,
+            "p50_s": 0.002610199999253382,
+            "p95_s": 0.015452540000114808,
+            "max_s": 0.1162438999999722
+          },
+          "MOVE_ROBBER": {
+            "count": 185,
+            "mean_s": 0.0062730016215543916,
+            "p50_s": 0.005053799999586772,
+            "p95_s": 0.00957325999952445,
+            "max_s": 0.08983549999902607
+          },
+          "ROLL": {
+            "count": 963,
+            "mean_s": 4.477881614936261e-06,
+            "p50_s": 4.499999704421498e-06,
+            "p95_s": 6.299998858594336e-06,
+            "max_s": 4.6299999667098746e-05
+          },
+          "SETUP_ROAD": {
+            "count": 40,
+            "mean_s": 0.002004477499940549,
+            "p50_s": 0.0018498500003261142,
+            "p95_s": 0.002696025000204821,
+            "max_s": 0.005465199999889592
+          },
+          "SETUP_SETTLEMENT": {
+            "count": 40,
+            "mean_s": 0.007857647500122767,
+            "p50_s": 0.007481700000425917,
+            "p95_s": 0.010169690000111581,
+            "max_s": 0.015155299999605631
+          },
+          "STEAL": {
+            "count": 155,
+            "mean_s": 4.383225748296677e-06,
+            "p50_s": 4.499999704421498e-06,
+            "p95_s": 5.960001180937976e-06,
+            "max_s": 8.999999408842996e-06
+          }
+        }
+      },
+      "lookahead2:b=4": {
+        "games": 20,
+        "capped_games": 0,
+        "deadline_fallbacks": 0,
+        "finished_games_started": 10,
+        "wins_when_starting": 6,
+        "first_seat_win_rate": 0.6,
+        "cap_rate": 0.0,
+        "failures": {},
+        "latency_by_phase": {
+          "ALL": {
+            "count": 3359,
+            "mean_s": 0.009564574933012967,
+            "p50_s": 5.300000339047983e-06,
+            "p95_s": 0.035226390000207164,
+            "max_s": 0.5753391999987798
+          },
+          "DISCARD": {
+            "count": 6,
+            "mean_s": 0.008811250000386886,
+            "p50_s": 0.00843910000003234,
+            "p95_s": 0.012319525000293652,
+            "max_s": 0.013060799999948358
+          },
+          "MAIN": {
+            "count": 1934,
+            "mean_s": 0.015803811582201698,
+            "p50_s": 0.005983699999887904,
+            "p95_s": 0.054592990000492135,
+            "max_s": 0.5753391999987798
+          },
+          "MOVE_ROBBER": {
+            "count": 191,
+            "mean_s": 0.00508405497379242,
+            "p50_s": 0.004752700000608456,
+            "p95_s": 0.008772950001002755,
+            "max_s": 0.01787049999984447
+          },
+          "ROLL": {
+            "count": 992,
+            "mean_s": 4.385887120494566e-06,
+            "p50_s": 4.300000000512227e-06,
+            "p95_s": 6.399999620043673e-06,
+            "max_s": 2.1600000764010474e-05
+          },
+          "SETUP_ROAD": {
+            "count": 40,
+            "mean_s": 0.007260245000088617,
+            "p50_s": 0.007163399999626563,
+            "p95_s": 0.01110367999990558,
+            "max_s": 0.012799400001313188
+          },
+          "SETUP_SETTLEMENT": {
+            "count": 40,
+            "mean_s": 0.006087504999777593,
+            "p50_s": 0.005527749999600928,
+            "p95_s": 0.01015775499936353,
+            "max_s": 0.011729899999409099
+          },
+          "STEAL": {
+            "count": 156,
+            "mean_s": 4.184615369386171e-06,
+            "p50_s": 4.100000296602957e-06,
+            "p95_s": 6.550000307470327e-06,
+            "max_s": 9.09999835130293e-06
+          }
+        }
+      },
+      "mcts:chance=0,discard=1,roads=1": {
+        "games": 20,
+        "capped_games": 0,
+        "deadline_fallbacks": 0,
+        "finished_games_started": 10,
+        "wins_when_starting": 4,
+        "first_seat_win_rate": 0.4,
+        "cap_rate": 0.0,
+        "failures": {},
+        "latency_by_phase": {
+          "ALL": {
+            "count": 3180,
+            "mean_s": 0.046092224496832895,
+            "p50_s": 5.340000006981427e-05,
+            "p95_s": 0.23946629499932892,
+            "max_s": 1.7494236000002275
+          },
+          "DISCARD": {
+            "count": 41,
+            "mean_s": 0.002953507317259919,
+            "p50_s": 0.002829600000040955,
+            "p95_s": 0.004238299999997253,
+            "max_s": 0.006110199999966426
+          },
+          "MAIN": {
+            "count": 1728,
+            "mean_s": 0.06275006047452002,
+            "p50_s": 0.026539100000263716,
+            "p95_s": 0.29000605499950294,
+            "max_s": 1.7494236000002275
+          },
+          "MOVE_ROBBER": {
+            "count": 192,
+            "mean_s": 0.14406926093747074,
+            "p50_s": 0.12658525000006193,
+            "p95_s": 0.2837482800000543,
+            "max_s": 0.5822338999987551
+          },
+          "ROLL": {
+            "count": 979,
+            "mean_s": 4.8257405496649166e-05,
+            "p50_s": 4.369999987829942e-05,
+            "p95_s": 5.958000019745661e-05,
+            "max_s": 0.0026621999986673472
+          },
+          "SETUP_ROAD": {
+            "count": 40,
+            "mean_s": 0.07591545499985841,
+            "p50_s": 0.05958334999922954,
+            "p95_s": 0.12495473000017225,
+            "max_s": 0.18402950000017881
+          },
+          "SETUP_SETTLEMENT": {
+            "count": 40,
+            "mean_s": 0.1816713675000301,
+            "p50_s": 0.18962749999991502,
+            "p95_s": 0.2482454450004296,
+            "max_s": 0.32236029999876337
+          },
+          "STEAL": {
+            "count": 160,
+            "mean_s": 5.037874987010582e-05,
+            "p50_s": 4.254999930708436e-05,
+            "p95_s": 6.4734999796201e-05,
+            "max_s": 0.0007261999999172986
+          }
+        }
+      },
+      "random": {
+        "games": 80,
+        "capped_games": 0,
+        "deadline_fallbacks": 0,
+        "finished_games_started": 40,
+        "wins_when_starting": 0,
+        "first_seat_win_rate": 0.0,
+        "cap_rate": 0.0,
+        "failures": {},
+        "latency_by_phase": {
+          "ALL": {
+            "count": 10510,
+            "mean_s": 6.93431018652069e-06,
+            "p50_s": 3.899998773704283e-06,
+            "p95_s": 8.600000001024455e-06,
+            "max_s": 0.013278499998705229
+          },
+          "DISCARD": {
+            "count": 2,
+            "mean_s": 3.6500005080597475e-06,
+            "p50_s": 3.6500005080597475e-06,
+            "p95_s": 4.055000317748636e-06,
+            "max_s": 4.100000296602957e-06
+          },
+          "MAIN": {
+            "count": 5278,
+            "mean_s": 8.109245918252318e-06,
+            "p50_s": 3.5000011848751456e-06,
+            "p95_s": 8.099999831756577e-06,
+            "max_s": 0.013278499998705229
+          },
+          "MOVE_ROBBER": {
+            "count": 636,
+            "mean_s": 4.3254717438571076e-06,
+            "p50_s": 3.6999990697950125e-06,
+            "p95_s": 8.525000794179505e-06,
+            "max_s": 8.170000000973232e-05
+          },
+          "ROLL": {
+            "count": 4037,
+            "mean_s": 6.040673792595332e-06,
+            "p50_s": 5.29999852005858e-06,
+            "p95_s": 8.799999704933725e-06,
+            "max_s": 0.0012243000001035398
+          },
+          "SETUP_ROAD": {
+            "count": 160,
+            "mean_s": 4.196249915366934e-06,
+            "p50_s": 3.700000888784416e-06,
+            "p95_s": 7.525000728492151e-06,
+            "max_s": 1.5800000255694613e-05
+          },
+          "SETUP_SETTLEMENT": {
+            "count": 160,
+            "mean_s": 7.204374969660421e-06,
+            "p50_s": 6.999999641266186e-06,
+            "p95_s": 1.2104999314033192e-05,
+            "max_s": 1.9499999325489625e-05
+          },
+          "STEAL": {
+            "count": 237,
+            "mean_s": 4.68523203112128e-06,
+            "p50_s": 3.4000004234258085e-06,
+            "p95_s": 7.640001422259954e-06,
+            "max_s": 0.00019069999871135224
+          }
+        }
+      }
+    }
+  },
+  "sizing": {
+    "method": "ceil(((z_(1-alpha/2) + z_power) * pair_sd / (target_score - 0.5))^2)",
+    "pooled_matchups": [
+      [
+        "heuristic:b=6,chance=0,d=6,discard=1,it=4,roads=1",
+        "greedy"
+      ],
+      [
+        "heuristic:b=8,chance=0,d=5,discard=1,it=12,roads=1",
+        "greedy"
+      ],
+      [
+        "heuristic:b=8,chance=0,d=5,discard=1,it=12,roads=1",
+        "heuristic:b=6,chance=0,d=6,discard=1,it=4,roads=1"
+      ],
+      [
+        "heuristic:b=6,chance=0,d=6,discard=1,it=4,roads=1",
+        "legacy"
+      ],
+      [
+        "heuristic:b=8,chance=0,d=5,discard=1,it=12,roads=1",
+        "legacy"
+      ],
+      [
+        "legacy",
+        "greedy"
+      ],
+      [
+        "mcts:chance=0,discard=1,roads=1",
+        "greedy"
+      ],
+      [
+        "lookahead1",
+        "greedy"
+      ],
+      [
+        "lookahead2:b=4",
+        "greedy"
+      ]
+    ],
+    "excluded_matchups": [
+      {
+        "agents": [
+          "greedy",
+          "random"
+        ],
+        "reason": "random is a strength floor"
+      },
+      {
+        "agents": [
+          "legacy",
+          "random"
+        ],
+        "reason": "random is a strength floor"
+      },
+      {
+        "agents": [
+          "heuristic:b=6,chance=0,d=6,discard=1,it=4,roads=1",
+          "random"
+        ],
+        "reason": "random is a strength floor"
+      },
+      {
+        "agents": [
+          "heuristic:b=8,chance=0,d=5,discard=1,it=12,roads=1",
+          "random"
+        ],
+        "reason": "random is a strength floor"
+      }
+    ],
+    "pooled_degrees_of_freedom": 81,
+    "pooled_pair_variance": 0.11172839506172838,
+    "pairs_at_pooled_variance": {
+      "0.55": 351,
+      "0.60": 88,
+      "0.65": 39
+    },
+    "largest_pair_variance": 0.2111111111111111,
+    "pairs_at_largest_variance": {
+      "0.55": 663,
+      "0.60": 166,
+      "0.65": 74
+    },
+    "independent_fair_games_pair_variance": 0.125,
+    "pairs_at_independent_reference": {
+      "0.55": 393,
+      "0.60": 99,
+      "0.65": 44
+    }
+  },
+  "pass2": {
+    "matchups": [
+      {
+        "run_dir": "data/eval/pilot-final-rules/equal-time/greedy-random",
+        "suite": "dev2",
+        "suite_version": 3,
+        "seeds": [
+          26000,
+          26001,
+          26002,
+          26003,
+          26004,
+          26005,
+          26006,
+          26007,
+          26008,
+          26009
+        ],
+        "requested_specs": [
+          "greedy",
+          "random"
+        ],
+        "agents": [
+          {
+            "registry_version": 5,
+            "name": "greedy",
+            "spec": "greedy",
+            "config": {
+              "weights": {
+                "own_vp": 18.0,
+                "opponent_vp": -13.0,
+                "own_resources": 0.35,
+                "opponent_resources": -0.2,
+                "resource_diversity": 1.2,
+                "production": 1.0,
+                "port": 1.0,
+                "expansion": 0.7,
+                "road_length": 0.9,
+                "own_knights": 1.5,
+                "opponent_knights": -1.1,
+                "dev_cards": 0.7,
+                "new_dev_cards": 0.35,
+                "visible_vp_deficit": -2.5
+              }
+            },
+            "model_digest": "d32964f6f05a5af1956a1b2f0320412b994c5d9515be8a2c7a3c3f76bb031b88"
+          },
+          {
+            "registry_version": 5,
+            "name": "random",
+            "spec": "random",
+            "config": {},
+            "model_digest": null
+          }
+        ],
+        "versions": {
+          "engine_git_sha": "211b0415cf5d5d1f1b973666ab85ab55f426dafd",
+          "rules": 4,
+          "chance": 2,
+          "observation": 3,
+          "replay": 2
+        },
+        "config": {
+          "target_vp": 15,
+          "discard_limit": 9,
+          "friendly_robber": true,
+          "balanced_dice": false,
+          "starting_player": 0,
+          "year_of_plenty_single_on_shortage": false
+        },
+        "max_turns": 300,
+        "max_actions": 60000,
+        "workers": 8,
+        "games": 20,
+        "finished_games": 20,
+        "truncated_games": 0,
+        "stop_reasons": {
+          "finished": 20
+        },
+        "wins": 20,
+        "draws": 0,
+        "losses": 0,
+        "mean_vp_margin": 12.25,
+        "starting_seat_wins": 10,
+        "errors": {},
+        "errors_by_agent": {
+          "a": {},
+          "b": {}
+        },
+        "deadline_s": 1.5,
+        "complete_pairs": 10,
+        "score_a": 1.0,
+        "score_ci95": [
+          1.0,
+          1.0
+        ],
+        "pair_variance": 0.0,
+        "pair_sd": 0.0,
+        "pair_scores": {
+          "26000": 1.0,
+          "26001": 1.0,
+          "26002": 1.0,
+          "26003": 1.0,
+          "26004": 1.0,
+          "26005": 1.0,
+          "26006": 1.0,
+          "26007": 1.0,
+          "26008": 1.0,
+          "26009": 1.0
+        },
+        "pairs_required": null,
+        "mean_turns": 99.1,
+        "trace_comparison_available": true,
+        "identical_seatings": false,
+        "duplicate_of": null
+      },
+      {
+        "run_dir": "data/eval/pilot-final-rules/equal-time/h4-greedy",
+        "suite": "dev2",
+        "suite_version": 3,
+        "seeds": [
+          26000,
+          26001,
+          26002,
+          26003,
+          26004,
+          26005,
+          26006,
+          26007,
+          26008,
+          26009
+        ],
+        "requested_specs": [
+          "heuristic",
+          "greedy"
+        ],
+        "agents": [
+          {
+            "registry_version": 5,
+            "name": "heuristic",
+            "spec": "heuristic:b=6,chance=0,d=6,discard=1,it=4,roads=1",
+            "config": {
+              "iterations": 4,
+              "rollout_depth": 6,
+              "branch_limit": 6,
+              "exploration": 1.35,
+              "root_temperature": 0.0,
+              "temperature_turns": null,
+              "root_dirichlet_alpha": 0.3,
+              "root_dirichlet_epsilon": 0.0,
+              "weights": {
+                "own_vp": 18.0,
+                "opponent_vp": -13.0,
+                "own_resources": 0.35,
+                "opponent_resources": -0.2,
+                "resource_diversity": 1.2,
+                "production": 1.0,
+                "port": 1.0,
+                "expansion": 0.7,
+                "road_length": 0.9,
+                "own_knights": 1.5,
+                "opponent_knights": -1.1,
+                "dev_cards": 0.7,
+                "new_dev_cards": 0.35,
+                "visible_vp_deficit": -2.5
+              },
+              "reload": false,
+              "heuristic_options": {
+                "discard": true,
+                "roads": true,
+                "chance": false
+              },
+              "value_network_digest": null,
+              "use_value_network": false
+            },
+            "model_digest": "76a5c176668286d1055790104a84d334547b5a076a22f96cbe5eb69c0685d5f7"
+          },
+          {
+            "registry_version": 5,
+            "name": "greedy",
+            "spec": "greedy",
+            "config": {
+              "weights": {
+                "own_vp": 18.0,
+                "opponent_vp": -13.0,
+                "own_resources": 0.35,
+                "opponent_resources": -0.2,
+                "resource_diversity": 1.2,
+                "production": 1.0,
+                "port": 1.0,
+                "expansion": 0.7,
+                "road_length": 0.9,
+                "own_knights": 1.5,
+                "opponent_knights": -1.1,
+                "dev_cards": 0.7,
+                "new_dev_cards": 0.35,
+                "visible_vp_deficit": -2.5
+              }
+            },
+            "model_digest": "d32964f6f05a5af1956a1b2f0320412b994c5d9515be8a2c7a3c3f76bb031b88"
+          }
+        ],
+        "versions": {
+          "engine_git_sha": "211b0415cf5d5d1f1b973666ab85ab55f426dafd",
+          "rules": 4,
+          "chance": 2,
+          "observation": 3,
+          "replay": 2
+        },
+        "config": {
+          "target_vp": 15,
+          "discard_limit": 9,
+          "friendly_robber": true,
+          "balanced_dice": false,
+          "starting_player": 0,
+          "year_of_plenty_single_on_shortage": false
+        },
+        "max_turns": 300,
+        "max_actions": 60000,
+        "workers": 8,
+        "games": 20,
+        "finished_games": 20,
+        "truncated_games": 0,
+        "stop_reasons": {
+          "finished": 20
+        },
+        "wins": 12,
+        "draws": 0,
+        "losses": 8,
+        "mean_vp_margin": 2,
+        "starting_seat_wins": 14,
+        "errors": {},
+        "errors_by_agent": {
+          "a": {},
+          "b": {}
+        },
+        "deadline_s": 1.5,
+        "complete_pairs": 10,
+        "score_a": 0.6,
+        "score_ci95": [
+          0.4,
+          0.8
+        ],
+        "pair_variance": 0.1,
+        "pair_sd": 0.31622776601683794,
+        "pair_scores": {
+          "26000": 1.0,
+          "26001": 1.0,
+          "26002": 0.5,
+          "26003": 0.5,
+          "26004": 0.5,
+          "26005": 0.5,
+          "26006": 0.0,
+          "26007": 0.5,
+          "26008": 1.0,
+          "26009": 0.5
+        },
+        "pairs_required": {
+          "0.55": 314,
+          "0.60": 79,
+          "0.65": 35
+        },
+        "mean_turns": 102.8,
+        "trace_comparison_available": true,
+        "identical_seatings": false,
+        "duplicate_of": null
+      },
+      {
+        "run_dir": "data/eval/pilot-final-rules/equal-time/h12-greedy",
+        "suite": "dev2",
+        "suite_version": 3,
+        "seeds": [
+          26000,
+          26001,
+          26002,
+          26003,
+          26004,
+          26005,
+          26006,
+          26007,
+          26008,
+          26009
+        ],
+        "requested_specs": [
+          "heuristic:it=12,d=5,b=8",
+          "greedy"
+        ],
+        "agents": [
+          {
+            "registry_version": 5,
+            "name": "heuristic",
+            "spec": "heuristic:b=8,chance=0,d=5,discard=1,it=12,roads=1",
+            "config": {
+              "iterations": 12,
+              "rollout_depth": 5,
+              "branch_limit": 8,
+              "exploration": 1.35,
+              "root_temperature": 0.0,
+              "temperature_turns": null,
+              "root_dirichlet_alpha": 0.3,
+              "root_dirichlet_epsilon": 0.0,
+              "weights": {
+                "own_vp": 18.0,
+                "opponent_vp": -13.0,
+                "own_resources": 0.35,
+                "opponent_resources": -0.2,
+                "resource_diversity": 1.2,
+                "production": 1.0,
+                "port": 1.0,
+                "expansion": 0.7,
+                "road_length": 0.9,
+                "own_knights": 1.5,
+                "opponent_knights": -1.1,
+                "dev_cards": 0.7,
+                "new_dev_cards": 0.35,
+                "visible_vp_deficit": -2.5
+              },
+              "reload": false,
+              "heuristic_options": {
+                "discard": true,
+                "roads": true,
+                "chance": false
+              },
+              "value_network_digest": null,
+              "use_value_network": false
+            },
+            "model_digest": "76a5c176668286d1055790104a84d334547b5a076a22f96cbe5eb69c0685d5f7"
+          },
+          {
+            "registry_version": 5,
+            "name": "greedy",
+            "spec": "greedy",
+            "config": {
+              "weights": {
+                "own_vp": 18.0,
+                "opponent_vp": -13.0,
+                "own_resources": 0.35,
+                "opponent_resources": -0.2,
+                "resource_diversity": 1.2,
+                "production": 1.0,
+                "port": 1.0,
+                "expansion": 0.7,
+                "road_length": 0.9,
+                "own_knights": 1.5,
+                "opponent_knights": -1.1,
+                "dev_cards": 0.7,
+                "new_dev_cards": 0.35,
+                "visible_vp_deficit": -2.5
+              }
+            },
+            "model_digest": "d32964f6f05a5af1956a1b2f0320412b994c5d9515be8a2c7a3c3f76bb031b88"
+          }
+        ],
+        "versions": {
+          "engine_git_sha": "211b0415cf5d5d1f1b973666ab85ab55f426dafd",
+          "rules": 4,
+          "chance": 2,
+          "observation": 3,
+          "replay": 2
+        },
+        "config": {
+          "target_vp": 15,
+          "discard_limit": 9,
+          "friendly_robber": true,
+          "balanced_dice": false,
+          "starting_player": 0,
+          "year_of_plenty_single_on_shortage": false
+        },
+        "max_turns": 300,
+        "max_actions": 60000,
+        "workers": 8,
+        "games": 20,
+        "finished_games": 20,
+        "truncated_games": 0,
+        "stop_reasons": {
+          "finished": 20
+        },
+        "wins": 8,
+        "draws": 0,
+        "losses": 12,
+        "mean_vp_margin": -1.45,
+        "starting_seat_wins": 12,
+        "errors": {},
+        "errors_by_agent": {
+          "a": {},
+          "b": {}
+        },
+        "deadline_s": 1.5,
+        "complete_pairs": 10,
+        "score_a": 0.4,
+        "score_ci95": [
+          0.15,
+          0.65
+        ],
+        "pair_variance": 0.15555555555555556,
+        "pair_sd": 0.39440531887330776,
+        "pair_scores": {
+          "26000": 1.0,
+          "26001": 0.5,
+          "26002": 0.5,
+          "26003": 0.0,
+          "26004": 0.5,
+          "26005": 1.0,
+          "26006": 0.0,
+          "26007": 0.0,
+          "26008": 0.0,
+          "26009": 0.5
+        },
+        "pairs_required": {
+          "0.55": 489,
+          "0.60": 123,
+          "0.65": 55
+        },
+        "mean_turns": 115,
+        "trace_comparison_available": true,
+        "identical_seatings": false,
+        "duplicate_of": null
+      },
+      {
+        "run_dir": "data/eval/pilot-final-rules/equal-time/h12-h4",
+        "suite": "dev2",
+        "suite_version": 3,
+        "seeds": [
+          26000,
+          26001,
+          26002,
+          26003,
+          26004,
+          26005,
+          26006,
+          26007,
+          26008,
+          26009
+        ],
+        "requested_specs": [
+          "heuristic:it=12,d=5,b=8",
+          "heuristic"
+        ],
+        "agents": [
+          {
+            "registry_version": 5,
+            "name": "heuristic",
+            "spec": "heuristic:b=8,chance=0,d=5,discard=1,it=12,roads=1",
+            "config": {
+              "iterations": 12,
+              "rollout_depth": 5,
+              "branch_limit": 8,
+              "exploration": 1.35,
+              "root_temperature": 0.0,
+              "temperature_turns": null,
+              "root_dirichlet_alpha": 0.3,
+              "root_dirichlet_epsilon": 0.0,
+              "weights": {
+                "own_vp": 18.0,
+                "opponent_vp": -13.0,
+                "own_resources": 0.35,
+                "opponent_resources": -0.2,
+                "resource_diversity": 1.2,
+                "production": 1.0,
+                "port": 1.0,
+                "expansion": 0.7,
+                "road_length": 0.9,
+                "own_knights": 1.5,
+                "opponent_knights": -1.1,
+                "dev_cards": 0.7,
+                "new_dev_cards": 0.35,
+                "visible_vp_deficit": -2.5
+              },
+              "reload": false,
+              "heuristic_options": {
+                "discard": true,
+                "roads": true,
+                "chance": false
+              },
+              "value_network_digest": null,
+              "use_value_network": false
+            },
+            "model_digest": "76a5c176668286d1055790104a84d334547b5a076a22f96cbe5eb69c0685d5f7"
+          },
+          {
+            "registry_version": 5,
+            "name": "heuristic",
+            "spec": "heuristic:b=6,chance=0,d=6,discard=1,it=4,roads=1",
+            "config": {
+              "iterations": 4,
+              "rollout_depth": 6,
+              "branch_limit": 6,
+              "exploration": 1.35,
+              "root_temperature": 0.0,
+              "temperature_turns": null,
+              "root_dirichlet_alpha": 0.3,
+              "root_dirichlet_epsilon": 0.0,
+              "weights": {
+                "own_vp": 18.0,
+                "opponent_vp": -13.0,
+                "own_resources": 0.35,
+                "opponent_resources": -0.2,
+                "resource_diversity": 1.2,
+                "production": 1.0,
+                "port": 1.0,
+                "expansion": 0.7,
+                "road_length": 0.9,
+                "own_knights": 1.5,
+                "opponent_knights": -1.1,
+                "dev_cards": 0.7,
+                "new_dev_cards": 0.35,
+                "visible_vp_deficit": -2.5
+              },
+              "reload": false,
+              "heuristic_options": {
+                "discard": true,
+                "roads": true,
+                "chance": false
+              },
+              "value_network_digest": null,
+              "use_value_network": false
+            },
+            "model_digest": "76a5c176668286d1055790104a84d334547b5a076a22f96cbe5eb69c0685d5f7"
+          }
+        ],
+        "versions": {
+          "engine_git_sha": "211b0415cf5d5d1f1b973666ab85ab55f426dafd",
+          "rules": 4,
+          "chance": 2,
+          "observation": 3,
+          "replay": 2
+        },
+        "config": {
+          "target_vp": 15,
+          "discard_limit": 9,
+          "friendly_robber": true,
+          "balanced_dice": false,
+          "starting_player": 0,
+          "year_of_plenty_single_on_shortage": false
+        },
+        "max_turns": 300,
+        "max_actions": 60000,
+        "workers": 8,
+        "games": 20,
+        "finished_games": 20,
+        "truncated_games": 0,
+        "stop_reasons": {
+          "finished": 20
+        },
+        "wins": 8,
+        "draws": 0,
+        "losses": 12,
+        "mean_vp_margin": -0.65,
+        "starting_seat_wins": 14,
+        "errors": {},
+        "errors_by_agent": {
+          "a": {},
+          "b": {}
+        },
+        "deadline_s": 1.5,
+        "complete_pairs": 10,
+        "score_a": 0.4,
+        "score_ci95": [
+          0.2,
+          0.6
+        ],
+        "pair_variance": 0.15555555555555556,
+        "pair_sd": 0.39440531887330776,
+        "pair_scores": {
+          "26000": 0.5,
+          "26001": 1.0,
+          "26002": 0.5,
+          "26003": 0.5,
+          "26004": 0.0,
+          "26005": 0.5,
+          "26006": 0.0,
+          "26007": 0.0,
+          "26008": 1.0,
+          "26009": 0.0
+        },
+        "pairs_required": {
+          "0.55": 489,
+          "0.60": 123,
+          "0.65": 55
+        },
+        "mean_turns": 113.9,
+        "trace_comparison_available": true,
+        "identical_seatings": false,
+        "duplicate_of": null
+      },
+      {
+        "run_dir": "data/eval/pilot-final-rules/equal-time/h4-legacy",
+        "suite": "dev2",
+        "suite_version": 3,
+        "seeds": [
+          26000,
+          26001,
+          26002,
+          26003,
+          26004,
+          26005,
+          26006,
+          26007,
+          26008,
+          26009
+        ],
+        "requested_specs": [
+          "heuristic",
+          "legacy"
+        ],
+        "agents": [
+          {
+            "registry_version": 5,
+            "name": "heuristic",
+            "spec": "heuristic:b=6,chance=0,d=6,discard=1,it=4,roads=1",
+            "config": {
+              "iterations": 4,
+              "rollout_depth": 6,
+              "branch_limit": 6,
+              "exploration": 1.35,
+              "root_temperature": 0.0,
+              "temperature_turns": null,
+              "root_dirichlet_alpha": 0.3,
+              "root_dirichlet_epsilon": 0.0,
+              "weights": {
+                "own_vp": 18.0,
+                "opponent_vp": -13.0,
+                "own_resources": 0.35,
+                "opponent_resources": -0.2,
+                "resource_diversity": 1.2,
+                "production": 1.0,
+                "port": 1.0,
+                "expansion": 0.7,
+                "road_length": 0.9,
+                "own_knights": 1.5,
+                "opponent_knights": -1.1,
+                "dev_cards": 0.7,
+                "new_dev_cards": 0.35,
+                "visible_vp_deficit": -2.5
+              },
+              "reload": false,
+              "heuristic_options": {
+                "discard": true,
+                "roads": true,
+                "chance": false
+              },
+              "value_network_digest": null,
+              "use_value_network": false
+            },
+            "model_digest": "76a5c176668286d1055790104a84d334547b5a076a22f96cbe5eb69c0685d5f7"
+          },
+          {
+            "registry_version": 5,
+            "name": "legacy",
+            "spec": "legacy",
+            "config": {
+              "iterations": 4,
+              "rollout_depth": 6,
+              "branch_limit": 6,
+              "exploration": 1.35,
+              "root_temperature": 0.0,
+              "temperature_turns": null,
+              "root_dirichlet_alpha": 0.3,
+              "root_dirichlet_epsilon": 0.0,
+              "weights": {
+                "own_vp": 18.0,
+                "opponent_vp": -13.0,
+                "own_resources": 0.35,
+                "opponent_resources": -0.2,
+                "resource_diversity": 1.2,
+                "production": 1.0,
+                "port": 1.0,
+                "expansion": 0.7,
+                "road_length": 0.9,
+                "own_knights": 1.5,
+                "opponent_knights": -1.1,
+                "dev_cards": 0.7,
+                "new_dev_cards": 0.35,
+                "visible_vp_deficit": -2.5
+              },
+              "reload": false,
+              "value_network_digest": null,
+              "use_value_network": false
+            },
+            "model_digest": "d32964f6f05a5af1956a1b2f0320412b994c5d9515be8a2c7a3c3f76bb031b88"
+          }
+        ],
+        "versions": {
+          "engine_git_sha": "211b0415cf5d5d1f1b973666ab85ab55f426dafd",
+          "rules": 4,
+          "chance": 2,
+          "observation": 3,
+          "replay": 2
+        },
+        "config": {
+          "target_vp": 15,
+          "discard_limit": 9,
+          "friendly_robber": true,
+          "balanced_dice": false,
+          "starting_player": 0,
+          "year_of_plenty_single_on_shortage": false
+        },
+        "max_turns": 300,
+        "max_actions": 60000,
+        "workers": 8,
+        "games": 20,
+        "finished_games": 20,
+        "truncated_games": 0,
+        "stop_reasons": {
+          "finished": 20
+        },
+        "wins": 10,
+        "draws": 0,
+        "losses": 10,
+        "mean_vp_margin": 0.65,
+        "starting_seat_wins": 14,
+        "errors": {},
+        "errors_by_agent": {
+          "a": {},
+          "b": {}
+        },
+        "deadline_s": 1.5,
+        "complete_pairs": 10,
+        "score_a": 0.5,
+        "score_ci95": [
+          0.35,
+          0.65
+        ],
+        "pair_variance": 0.05555555555555555,
+        "pair_sd": 0.23570226039551584,
+        "pair_scores": {
+          "26000": 0.5,
+          "26001": 0.5,
+          "26002": 0.5,
+          "26003": 1.0,
+          "26004": 0.5,
+          "26005": 0.5,
+          "26006": 0.5,
+          "26007": 0.0,
+          "26008": 0.5,
+          "26009": 0.5
+        },
+        "pairs_required": {
+          "0.55": 175,
+          "0.60": 44,
+          "0.65": 20
+        },
+        "mean_turns": 122.9,
+        "trace_comparison_available": true,
+        "identical_seatings": false,
+        "duplicate_of": null
+      },
+      {
+        "run_dir": "data/eval/pilot-final-rules/equal-time/h12-legacy",
+        "suite": "dev2",
+        "suite_version": 3,
+        "seeds": [
+          26000,
+          26001,
+          26002,
+          26003,
+          26004,
+          26005,
+          26006,
+          26007,
+          26008,
+          26009
+        ],
+        "requested_specs": [
+          "heuristic:it=12,d=5,b=8",
+          "legacy"
+        ],
+        "agents": [
+          {
+            "registry_version": 5,
+            "name": "heuristic",
+            "spec": "heuristic:b=8,chance=0,d=5,discard=1,it=12,roads=1",
+            "config": {
+              "iterations": 12,
+              "rollout_depth": 5,
+              "branch_limit": 8,
+              "exploration": 1.35,
+              "root_temperature": 0.0,
+              "temperature_turns": null,
+              "root_dirichlet_alpha": 0.3,
+              "root_dirichlet_epsilon": 0.0,
+              "weights": {
+                "own_vp": 18.0,
+                "opponent_vp": -13.0,
+                "own_resources": 0.35,
+                "opponent_resources": -0.2,
+                "resource_diversity": 1.2,
+                "production": 1.0,
+                "port": 1.0,
+                "expansion": 0.7,
+                "road_length": 0.9,
+                "own_knights": 1.5,
+                "opponent_knights": -1.1,
+                "dev_cards": 0.7,
+                "new_dev_cards": 0.35,
+                "visible_vp_deficit": -2.5
+              },
+              "reload": false,
+              "heuristic_options": {
+                "discard": true,
+                "roads": true,
+                "chance": false
+              },
+              "value_network_digest": null,
+              "use_value_network": false
+            },
+            "model_digest": "76a5c176668286d1055790104a84d334547b5a076a22f96cbe5eb69c0685d5f7"
+          },
+          {
+            "registry_version": 5,
+            "name": "legacy",
+            "spec": "legacy",
+            "config": {
+              "iterations": 4,
+              "rollout_depth": 6,
+              "branch_limit": 6,
+              "exploration": 1.35,
+              "root_temperature": 0.0,
+              "temperature_turns": null,
+              "root_dirichlet_alpha": 0.3,
+              "root_dirichlet_epsilon": 0.0,
+              "weights": {
+                "own_vp": 18.0,
+                "opponent_vp": -13.0,
+                "own_resources": 0.35,
+                "opponent_resources": -0.2,
+                "resource_diversity": 1.2,
+                "production": 1.0,
+                "port": 1.0,
+                "expansion": 0.7,
+                "road_length": 0.9,
+                "own_knights": 1.5,
+                "opponent_knights": -1.1,
+                "dev_cards": 0.7,
+                "new_dev_cards": 0.35,
+                "visible_vp_deficit": -2.5
+              },
+              "reload": false,
+              "value_network_digest": null,
+              "use_value_network": false
+            },
+            "model_digest": "d32964f6f05a5af1956a1b2f0320412b994c5d9515be8a2c7a3c3f76bb031b88"
+          }
+        ],
+        "versions": {
+          "engine_git_sha": "211b0415cf5d5d1f1b973666ab85ab55f426dafd",
+          "rules": 4,
+          "chance": 2,
+          "observation": 3,
+          "replay": 2
+        },
+        "config": {
+          "target_vp": 15,
+          "discard_limit": 9,
+          "friendly_robber": true,
+          "balanced_dice": false,
+          "starting_player": 0,
+          "year_of_plenty_single_on_shortage": false
+        },
+        "max_turns": 300,
+        "max_actions": 60000,
+        "workers": 8,
+        "games": 20,
+        "finished_games": 20,
+        "truncated_games": 0,
+        "stop_reasons": {
+          "finished": 20
+        },
+        "wins": 16,
+        "draws": 0,
+        "losses": 4,
+        "mean_vp_margin": 3.05,
+        "starting_seat_wins": 12,
+        "errors": {},
+        "errors_by_agent": {
+          "a": {},
+          "b": {}
+        },
+        "deadline_s": 1.5,
+        "complete_pairs": 10,
+        "score_a": 0.8,
+        "score_ci95": [
+          0.65,
+          0.95
+        ],
+        "pair_variance": 0.06666666666666667,
+        "pair_sd": 0.2581988897471611,
+        "pair_scores": {
+          "26000": 1.0,
+          "26001": 0.5,
+          "26002": 1.0,
+          "26003": 0.5,
+          "26004": 1.0,
+          "26005": 1.0,
+          "26006": 1.0,
+          "26007": 0.5,
+          "26008": 1.0,
+          "26009": 0.5
+        },
+        "pairs_required": {
+          "0.55": 210,
+          "0.60": 53,
+          "0.65": 24
+        },
+        "mean_turns": 116.3,
+        "trace_comparison_available": true,
+        "identical_seatings": false,
+        "duplicate_of": null
+      },
+      {
+        "run_dir": "data/eval/pilot-final-rules/equal-time/legacy-greedy",
+        "suite": "dev2",
+        "suite_version": 3,
+        "seeds": [
+          26000,
+          26001,
+          26002,
+          26003,
+          26004,
+          26005,
+          26006,
+          26007,
+          26008,
+          26009
+        ],
+        "requested_specs": [
+          "legacy",
+          "greedy"
+        ],
+        "agents": [
+          {
+            "registry_version": 5,
+            "name": "legacy",
+            "spec": "legacy",
+            "config": {
+              "iterations": 4,
+              "rollout_depth": 6,
+              "branch_limit": 6,
+              "exploration": 1.35,
+              "root_temperature": 0.0,
+              "temperature_turns": null,
+              "root_dirichlet_alpha": 0.3,
+              "root_dirichlet_epsilon": 0.0,
+              "weights": {
+                "own_vp": 18.0,
+                "opponent_vp": -13.0,
+                "own_resources": 0.35,
+                "opponent_resources": -0.2,
+                "resource_diversity": 1.2,
+                "production": 1.0,
+                "port": 1.0,
+                "expansion": 0.7,
+                "road_length": 0.9,
+                "own_knights": 1.5,
+                "opponent_knights": -1.1,
+                "dev_cards": 0.7,
+                "new_dev_cards": 0.35,
+                "visible_vp_deficit": -2.5
+              },
+              "reload": false,
+              "value_network_digest": null,
+              "use_value_network": false
+            },
+            "model_digest": "d32964f6f05a5af1956a1b2f0320412b994c5d9515be8a2c7a3c3f76bb031b88"
+          },
+          {
+            "registry_version": 5,
+            "name": "greedy",
+            "spec": "greedy",
+            "config": {
+              "weights": {
+                "own_vp": 18.0,
+                "opponent_vp": -13.0,
+                "own_resources": 0.35,
+                "opponent_resources": -0.2,
+                "resource_diversity": 1.2,
+                "production": 1.0,
+                "port": 1.0,
+                "expansion": 0.7,
+                "road_length": 0.9,
+                "own_knights": 1.5,
+                "opponent_knights": -1.1,
+                "dev_cards": 0.7,
+                "new_dev_cards": 0.35,
+                "visible_vp_deficit": -2.5
+              }
+            },
+            "model_digest": "d32964f6f05a5af1956a1b2f0320412b994c5d9515be8a2c7a3c3f76bb031b88"
+          }
+        ],
+        "versions": {
+          "engine_git_sha": "211b0415cf5d5d1f1b973666ab85ab55f426dafd",
+          "rules": 4,
+          "chance": 2,
+          "observation": 3,
+          "replay": 2
+        },
+        "config": {
+          "target_vp": 15,
+          "discard_limit": 9,
+          "friendly_robber": true,
+          "balanced_dice": false,
+          "starting_player": 0,
+          "year_of_plenty_single_on_shortage": false
+        },
+        "max_turns": 300,
+        "max_actions": 60000,
+        "workers": 8,
+        "games": 20,
+        "finished_games": 20,
+        "truncated_games": 0,
+        "stop_reasons": {
+          "finished": 20
+        },
+        "wins": 6,
+        "draws": 0,
+        "losses": 14,
+        "mean_vp_margin": -2.8,
+        "starting_seat_wins": 10,
+        "errors": {},
+        "errors_by_agent": {
+          "a": {},
+          "b": {}
+        },
+        "deadline_s": 1.5,
+        "complete_pairs": 10,
+        "score_a": 0.3,
+        "score_ci95": [
+          0.1,
+          0.5
+        ],
+        "pair_variance": 0.12222222222222222,
+        "pair_sd": 0.3496029493900505,
+        "pair_scores": {
+          "26000": 0.0,
+          "26001": 1.0,
+          "26002": 0.5,
+          "26003": 0.5,
+          "26004": 0.5,
+          "26005": 0.0,
+          "26006": 0.0,
+          "26007": 0.0,
+          "26008": 0.5,
+          "26009": 0.0
+        },
+        "pairs_required": {
+          "0.55": 384,
+          "0.60": 96,
+          "0.65": 43
+        },
+        "mean_turns": 110.9,
+        "trace_comparison_available": true,
+        "identical_seatings": false,
+        "duplicate_of": null
+      },
+      {
+        "run_dir": "data/eval/pilot-final-rules/equal-time/legacy-random",
+        "suite": "dev2",
+        "suite_version": 3,
+        "seeds": [
+          26000,
+          26001,
+          26002,
+          26003,
+          26004,
+          26005,
+          26006,
+          26007,
+          26008,
+          26009
+        ],
+        "requested_specs": [
+          "legacy",
+          "random"
+        ],
+        "agents": [
+          {
+            "registry_version": 5,
+            "name": "legacy",
+            "spec": "legacy",
+            "config": {
+              "iterations": 4,
+              "rollout_depth": 6,
+              "branch_limit": 6,
+              "exploration": 1.35,
+              "root_temperature": 0.0,
+              "temperature_turns": null,
+              "root_dirichlet_alpha": 0.3,
+              "root_dirichlet_epsilon": 0.0,
+              "weights": {
+                "own_vp": 18.0,
+                "opponent_vp": -13.0,
+                "own_resources": 0.35,
+                "opponent_resources": -0.2,
+                "resource_diversity": 1.2,
+                "production": 1.0,
+                "port": 1.0,
+                "expansion": 0.7,
+                "road_length": 0.9,
+                "own_knights": 1.5,
+                "opponent_knights": -1.1,
+                "dev_cards": 0.7,
+                "new_dev_cards": 0.35,
+                "visible_vp_deficit": -2.5
+              },
+              "reload": false,
+              "value_network_digest": null,
+              "use_value_network": false
+            },
+            "model_digest": "d32964f6f05a5af1956a1b2f0320412b994c5d9515be8a2c7a3c3f76bb031b88"
+          },
+          {
+            "registry_version": 5,
+            "name": "random",
+            "spec": "random",
+            "config": {},
+            "model_digest": null
+          }
+        ],
+        "versions": {
+          "engine_git_sha": "211b0415cf5d5d1f1b973666ab85ab55f426dafd",
+          "rules": 4,
+          "chance": 2,
+          "observation": 3,
+          "replay": 2
+        },
+        "config": {
+          "target_vp": 15,
+          "discard_limit": 9,
+          "friendly_robber": true,
+          "balanced_dice": false,
+          "starting_player": 0,
+          "year_of_plenty_single_on_shortage": false
+        },
+        "max_turns": 300,
+        "max_actions": 60000,
+        "workers": 8,
+        "games": 20,
+        "finished_games": 20,
+        "truncated_games": 0,
+        "stop_reasons": {
+          "finished": 20
+        },
+        "wins": 20,
+        "draws": 0,
+        "losses": 0,
+        "mean_vp_margin": 11.7,
+        "starting_seat_wins": 10,
+        "errors": {},
+        "errors_by_agent": {
+          "a": {},
+          "b": {}
+        },
+        "deadline_s": 1.5,
+        "complete_pairs": 10,
+        "score_a": 1.0,
+        "score_ci95": [
+          1.0,
+          1.0
+        ],
+        "pair_variance": 0.0,
+        "pair_sd": 0.0,
+        "pair_scores": {
+          "26000": 1.0,
+          "26001": 1.0,
+          "26002": 1.0,
+          "26003": 1.0,
+          "26004": 1.0,
+          "26005": 1.0,
+          "26006": 1.0,
+          "26007": 1.0,
+          "26008": 1.0,
+          "26009": 1.0
+        },
+        "pairs_required": null,
+        "mean_turns": 119.3,
+        "trace_comparison_available": true,
+        "identical_seatings": false,
+        "duplicate_of": null
+      },
+      {
+        "run_dir": "data/eval/pilot-final-rules/equal-time/h4-random",
+        "suite": "dev2",
+        "suite_version": 3,
+        "seeds": [
+          26000,
+          26001,
+          26002,
+          26003,
+          26004,
+          26005,
+          26006,
+          26007,
+          26008,
+          26009
+        ],
+        "requested_specs": [
+          "heuristic",
+          "random"
+        ],
+        "agents": [
+          {
+            "registry_version": 5,
+            "name": "heuristic",
+            "spec": "heuristic:b=6,chance=0,d=6,discard=1,it=4,roads=1",
+            "config": {
+              "iterations": 4,
+              "rollout_depth": 6,
+              "branch_limit": 6,
+              "exploration": 1.35,
+              "root_temperature": 0.0,
+              "temperature_turns": null,
+              "root_dirichlet_alpha": 0.3,
+              "root_dirichlet_epsilon": 0.0,
+              "weights": {
+                "own_vp": 18.0,
+                "opponent_vp": -13.0,
+                "own_resources": 0.35,
+                "opponent_resources": -0.2,
+                "resource_diversity": 1.2,
+                "production": 1.0,
+                "port": 1.0,
+                "expansion": 0.7,
+                "road_length": 0.9,
+                "own_knights": 1.5,
+                "opponent_knights": -1.1,
+                "dev_cards": 0.7,
+                "new_dev_cards": 0.35,
+                "visible_vp_deficit": -2.5
+              },
+              "reload": false,
+              "heuristic_options": {
+                "discard": true,
+                "roads": true,
+                "chance": false
+              },
+              "value_network_digest": null,
+              "use_value_network": false
+            },
+            "model_digest": "76a5c176668286d1055790104a84d334547b5a076a22f96cbe5eb69c0685d5f7"
+          },
+          {
+            "registry_version": 5,
+            "name": "random",
+            "spec": "random",
+            "config": {},
+            "model_digest": null
+          }
+        ],
+        "versions": {
+          "engine_git_sha": "211b0415cf5d5d1f1b973666ab85ab55f426dafd",
+          "rules": 4,
+          "chance": 2,
+          "observation": 3,
+          "replay": 2
+        },
+        "config": {
+          "target_vp": 15,
+          "discard_limit": 9,
+          "friendly_robber": true,
+          "balanced_dice": false,
+          "starting_player": 0,
+          "year_of_plenty_single_on_shortage": false
+        },
+        "max_turns": 300,
+        "max_actions": 60000,
+        "workers": 8,
+        "games": 20,
+        "finished_games": 20,
+        "truncated_games": 0,
+        "stop_reasons": {
+          "finished": 20
+        },
+        "wins": 20,
+        "draws": 0,
+        "losses": 0,
+        "mean_vp_margin": 12.05,
+        "starting_seat_wins": 10,
+        "errors": {},
+        "errors_by_agent": {
+          "a": {},
+          "b": {}
+        },
+        "deadline_s": 1.5,
+        "complete_pairs": 10,
+        "score_a": 1.0,
+        "score_ci95": [
+          1.0,
+          1.0
+        ],
+        "pair_variance": 0.0,
+        "pair_sd": 0.0,
+        "pair_scores": {
+          "26000": 1.0,
+          "26001": 1.0,
+          "26002": 1.0,
+          "26003": 1.0,
+          "26004": 1.0,
+          "26005": 1.0,
+          "26006": 1.0,
+          "26007": 1.0,
+          "26008": 1.0,
+          "26009": 1.0
+        },
+        "pairs_required": null,
+        "mean_turns": 104,
+        "trace_comparison_available": true,
+        "identical_seatings": false,
+        "duplicate_of": null
+      },
+      {
+        "run_dir": "data/eval/pilot-final-rules/equal-time/h12-random",
+        "suite": "dev2",
+        "suite_version": 3,
+        "seeds": [
+          26000,
+          26001,
+          26002,
+          26003,
+          26004,
+          26005,
+          26006,
+          26007,
+          26008,
+          26009
+        ],
+        "requested_specs": [
+          "heuristic:it=12,d=5,b=8",
+          "random"
+        ],
+        "agents": [
+          {
+            "registry_version": 5,
+            "name": "heuristic",
+            "spec": "heuristic:b=8,chance=0,d=5,discard=1,it=12,roads=1",
+            "config": {
+              "iterations": 12,
+              "rollout_depth": 5,
+              "branch_limit": 8,
+              "exploration": 1.35,
+              "root_temperature": 0.0,
+              "temperature_turns": null,
+              "root_dirichlet_alpha": 0.3,
+              "root_dirichlet_epsilon": 0.0,
+              "weights": {
+                "own_vp": 18.0,
+                "opponent_vp": -13.0,
+                "own_resources": 0.35,
+                "opponent_resources": -0.2,
+                "resource_diversity": 1.2,
+                "production": 1.0,
+                "port": 1.0,
+                "expansion": 0.7,
+                "road_length": 0.9,
+                "own_knights": 1.5,
+                "opponent_knights": -1.1,
+                "dev_cards": 0.7,
+                "new_dev_cards": 0.35,
+                "visible_vp_deficit": -2.5
+              },
+              "reload": false,
+              "heuristic_options": {
+                "discard": true,
+                "roads": true,
+                "chance": false
+              },
+              "value_network_digest": null,
+              "use_value_network": false
+            },
+            "model_digest": "76a5c176668286d1055790104a84d334547b5a076a22f96cbe5eb69c0685d5f7"
+          },
+          {
+            "registry_version": 5,
+            "name": "random",
+            "spec": "random",
+            "config": {},
+            "model_digest": null
+          }
+        ],
+        "versions": {
+          "engine_git_sha": "211b0415cf5d5d1f1b973666ab85ab55f426dafd",
+          "rules": 4,
+          "chance": 2,
+          "observation": 3,
+          "replay": 2
+        },
+        "config": {
+          "target_vp": 15,
+          "discard_limit": 9,
+          "friendly_robber": true,
+          "balanced_dice": false,
+          "starting_player": 0,
+          "year_of_plenty_single_on_shortage": false
+        },
+        "max_turns": 300,
+        "max_actions": 60000,
+        "workers": 8,
+        "games": 20,
+        "finished_games": 20,
+        "truncated_games": 0,
+        "stop_reasons": {
+          "finished": 20
+        },
+        "wins": 20,
+        "draws": 0,
+        "losses": 0,
+        "mean_vp_margin": 11.75,
+        "starting_seat_wins": 10,
+        "errors": {},
+        "errors_by_agent": {
+          "a": {},
+          "b": {}
+        },
+        "deadline_s": 1.5,
+        "complete_pairs": 10,
+        "score_a": 1.0,
+        "score_ci95": [
+          1.0,
+          1.0
+        ],
+        "pair_variance": 0.0,
+        "pair_sd": 0.0,
+        "pair_scores": {
+          "26000": 1.0,
+          "26001": 1.0,
+          "26002": 1.0,
+          "26003": 1.0,
+          "26004": 1.0,
+          "26005": 1.0,
+          "26006": 1.0,
+          "26007": 1.0,
+          "26008": 1.0,
+          "26009": 1.0
+        },
+        "pairs_required": null,
+        "mean_turns": 99.2,
+        "trace_comparison_available": true,
+        "identical_seatings": false,
+        "duplicate_of": null
+      },
+      {
+        "run_dir": "data/eval/pilot-final-rules/equal-time/mcts-greedy",
+        "suite": "dev2",
+        "suite_version": 3,
+        "seeds": [
+          26010,
+          26011,
+          26012,
+          26013,
+          26014,
+          26015,
+          26016,
+          26017,
+          26018,
+          26019
+        ],
+        "requested_specs": [
+          "mcts",
+          "greedy"
+        ],
+        "agents": [
+          {
+            "registry_version": 5,
+            "name": "mcts",
+            "spec": "mcts:chance=0,discard=1,roads=1",
+            "config": {
+              "iterations": 4,
+              "rollout_depth": 6,
+              "branch_limit": 6,
+              "exploration": 1.35,
+              "root_temperature": 0.0,
+              "temperature_turns": null,
+              "root_dirichlet_alpha": 0.3,
+              "root_dirichlet_epsilon": 0.0,
+              "weights": {
+                "own_vp": 18.0,
+                "opponent_vp": -13.0,
+                "own_resources": 0.35,
+                "opponent_resources": -0.2,
+                "resource_diversity": 1.2,
+                "production": 1.0,
+                "port": 1.0,
+                "expansion": 0.7,
+                "road_length": 0.9,
+                "own_knights": 1.5,
+                "opponent_knights": -1.1,
+                "dev_cards": 0.7,
+                "new_dev_cards": 0.35,
+                "visible_vp_deficit": -2.5
+              },
+              "reload": false,
+              "heuristic_options": {
+                "discard": true,
+                "roads": true,
+                "chance": false
+              },
+              "value_network_digest": null,
+              "use_value_network": false
+            },
+            "model_digest": "76a5c176668286d1055790104a84d334547b5a076a22f96cbe5eb69c0685d5f7"
+          },
+          {
+            "registry_version": 5,
+            "name": "greedy",
+            "spec": "greedy",
+            "config": {
+              "weights": {
+                "own_vp": 18.0,
+                "opponent_vp": -13.0,
+                "own_resources": 0.35,
+                "opponent_resources": -0.2,
+                "resource_diversity": 1.2,
+                "production": 1.0,
+                "port": 1.0,
+                "expansion": 0.7,
+                "road_length": 0.9,
+                "own_knights": 1.5,
+                "opponent_knights": -1.1,
+                "dev_cards": 0.7,
+                "new_dev_cards": 0.35,
+                "visible_vp_deficit": -2.5
+              }
+            },
+            "model_digest": "d32964f6f05a5af1956a1b2f0320412b994c5d9515be8a2c7a3c3f76bb031b88"
+          }
+        ],
+        "versions": {
+          "engine_git_sha": "211b0415cf5d5d1f1b973666ab85ab55f426dafd",
+          "rules": 4,
+          "chance": 2,
+          "observation": 3,
+          "replay": 2
+        },
+        "config": {
+          "target_vp": 15,
+          "discard_limit": 9,
+          "friendly_robber": true,
+          "balanced_dice": false,
+          "starting_player": 0,
+          "year_of_plenty_single_on_shortage": false
+        },
+        "max_turns": 300,
+        "max_actions": 60000,
+        "workers": 8,
+        "games": 20,
+        "finished_games": 20,
+        "truncated_games": 0,
+        "stop_reasons": {
+          "finished": 20
+        },
+        "wins": 9,
+        "draws": 0,
+        "losses": 11,
+        "mean_vp_margin": -0.85,
+        "starting_seat_wins": 9,
+        "errors": {},
+        "errors_by_agent": {
+          "a": {},
+          "b": {}
+        },
+        "deadline_s": 1.5,
+        "complete_pairs": 10,
+        "score_a": 0.45,
+        "score_ci95": [
+          0.3,
+          0.6
+        ],
+        "pair_variance": 0.08055555555555556,
+        "pair_sd": 0.28382310609877337,
+        "pair_scores": {
+          "26010": 0.5,
+          "26011": 0.0,
+          "26012": 0.5,
+          "26013": 0.5,
+          "26014": 0.0,
+          "26015": 0.5,
+          "26016": 0.5,
+          "26017": 0.5,
+          "26018": 0.5,
+          "26019": 1.0
+        },
+        "pairs_required": {
+          "0.55": 253,
+          "0.60": 64,
+          "0.65": 29
+        },
+        "mean_turns": 99.25,
+        "trace_comparison_available": true,
+        "identical_seatings": false,
+        "duplicate_of": null
+      },
+      {
+        "run_dir": "data/eval/pilot-final-rules/equal-time/lookahead1-greedy",
+        "suite": "dev2",
+        "suite_version": 3,
+        "seeds": [
+          26010,
+          26011,
+          26012,
+          26013,
+          26014,
+          26015,
+          26016,
+          26017,
+          26018,
+          26019
+        ],
+        "requested_specs": [
+          "lookahead1",
+          "greedy"
+        ],
+        "agents": [
+          {
+            "registry_version": 5,
+            "name": "lookahead1",
+            "spec": "lookahead1",
+            "config": {
+              "weights": {
+                "own_vp": 18.0,
+                "opponent_vp": -13.0,
+                "own_resources": 0.35,
+                "opponent_resources": -0.2,
+                "resource_diversity": 1.2,
+                "production": 1.0,
+                "port": 1.0,
+                "expansion": 0.7,
+                "road_length": 0.9,
+                "own_knights": 1.5,
+                "opponent_knights": -1.1,
+                "dev_cards": 0.7,
+                "new_dev_cards": 0.35,
+                "visible_vp_deficit": -2.5
+              },
+              "plies": 1,
+              "branch_limit": null
+            },
+            "model_digest": "a30ec7701ff57e714a274178af41c54c347dc7141a39972e6324da7728279a99"
+          },
+          {
+            "registry_version": 5,
+            "name": "greedy",
+            "spec": "greedy",
+            "config": {
+              "weights": {
+                "own_vp": 18.0,
+                "opponent_vp": -13.0,
+                "own_resources": 0.35,
+                "opponent_resources": -0.2,
+                "resource_diversity": 1.2,
+                "production": 1.0,
+                "port": 1.0,
+                "expansion": 0.7,
+                "road_length": 0.9,
+                "own_knights": 1.5,
+                "opponent_knights": -1.1,
+                "dev_cards": 0.7,
+                "new_dev_cards": 0.35,
+                "visible_vp_deficit": -2.5
+              }
+            },
+            "model_digest": "d32964f6f05a5af1956a1b2f0320412b994c5d9515be8a2c7a3c3f76bb031b88"
+          }
+        ],
+        "versions": {
+          "engine_git_sha": "211b0415cf5d5d1f1b973666ab85ab55f426dafd",
+          "rules": 4,
+          "chance": 2,
+          "observation": 3,
+          "replay": 2
+        },
+        "config": {
+          "target_vp": 15,
+          "discard_limit": 9,
+          "friendly_robber": true,
+          "balanced_dice": false,
+          "starting_player": 0,
+          "year_of_plenty_single_on_shortage": false
+        },
+        "max_turns": 300,
+        "max_actions": 60000,
+        "workers": 8,
+        "games": 20,
+        "finished_games": 20,
+        "truncated_games": 0,
+        "stop_reasons": {
+          "finished": 20
+        },
+        "wins": 9,
+        "draws": 0,
+        "losses": 11,
+        "mean_vp_margin": -0.25,
+        "starting_seat_wins": 11,
+        "errors": {},
+        "errors_by_agent": {
+          "a": {},
+          "b": {}
+        },
+        "deadline_s": 1.5,
+        "complete_pairs": 10,
+        "score_a": 0.45,
+        "score_ci95": [
+          0.35,
+          0.5
+        ],
+        "pair_variance": 0.025,
+        "pair_sd": 0.15811388300841897,
+        "pair_scores": {
+          "26010": 0.5,
+          "26011": 0.5,
+          "26012": 0.5,
+          "26013": 0.5,
+          "26014": 0.5,
+          "26015": 0.5,
+          "26016": 0.5,
+          "26017": 0.5,
+          "26018": 0.0,
+          "26019": 0.5
+        },
+        "pairs_required": {
+          "0.55": 79,
+          "0.60": 20,
+          "0.65": 9
+        },
+        "mean_turns": 96.35,
+        "trace_comparison_available": true,
+        "identical_seatings": false,
+        "duplicate_of": null
+      },
+      {
+        "run_dir": "data/eval/pilot-final-rules/equal-time/lookahead2-greedy",
+        "suite": "dev2",
+        "suite_version": 3,
+        "seeds": [
+          26010,
+          26011,
+          26012,
+          26013,
+          26014,
+          26015,
+          26016,
+          26017,
+          26018,
+          26019
+        ],
+        "requested_specs": [
+          "lookahead2",
+          "greedy"
+        ],
+        "agents": [
+          {
+            "registry_version": 5,
+            "name": "lookahead2",
+            "spec": "lookahead2:b=4",
+            "config": {
+              "weights": {
+                "own_vp": 18.0,
+                "opponent_vp": -13.0,
+                "own_resources": 0.35,
+                "opponent_resources": -0.2,
+                "resource_diversity": 1.2,
+                "production": 1.0,
+                "port": 1.0,
+                "expansion": 0.7,
+                "road_length": 0.9,
+                "own_knights": 1.5,
+                "opponent_knights": -1.1,
+                "dev_cards": 0.7,
+                "new_dev_cards": 0.35,
+                "visible_vp_deficit": -2.5
+              },
+              "plies": 2,
+              "branch_limit": 4
+            },
+            "model_digest": "80ed43d402348f674b5d93889e3eff1338700c92f42786e6bed688e0b32beab0"
+          },
+          {
+            "registry_version": 5,
+            "name": "greedy",
+            "spec": "greedy",
+            "config": {
+              "weights": {
+                "own_vp": 18.0,
+                "opponent_vp": -13.0,
+                "own_resources": 0.35,
+                "opponent_resources": -0.2,
+                "resource_diversity": 1.2,
+                "production": 1.0,
+                "port": 1.0,
+                "expansion": 0.7,
+                "road_length": 0.9,
+                "own_knights": 1.5,
+                "opponent_knights": -1.1,
+                "dev_cards": 0.7,
+                "new_dev_cards": 0.35,
+                "visible_vp_deficit": -2.5
+              }
+            },
+            "model_digest": "d32964f6f05a5af1956a1b2f0320412b994c5d9515be8a2c7a3c3f76bb031b88"
+          }
+        ],
+        "versions": {
+          "engine_git_sha": "211b0415cf5d5d1f1b973666ab85ab55f426dafd",
+          "rules": 4,
+          "chance": 2,
+          "observation": 3,
+          "replay": 2
+        },
+        "config": {
+          "target_vp": 15,
+          "discard_limit": 9,
+          "friendly_robber": true,
+          "balanced_dice": false,
+          "starting_player": 0,
+          "year_of_plenty_single_on_shortage": false
+        },
+        "max_turns": 300,
+        "max_actions": 60000,
+        "workers": 8,
+        "games": 20,
+        "finished_games": 20,
+        "truncated_games": 0,
+        "stop_reasons": {
+          "finished": 20
+        },
+        "wins": 10,
+        "draws": 0,
+        "losses": 10,
+        "mean_vp_margin": 0,
+        "starting_seat_wins": 12,
+        "errors": {},
+        "errors_by_agent": {
+          "a": {},
+          "b": {}
+        },
+        "deadline_s": 1.5,
+        "complete_pairs": 10,
+        "score_a": 0.5,
+        "score_ci95": [
+          0.35,
+          0.65
+        ],
+        "pair_variance": 0.05555555555555555,
+        "pair_sd": 0.23570226039551584,
+        "pair_scores": {
+          "26010": 0.0,
+          "26011": 0.5,
+          "26012": 0.5,
+          "26013": 1.0,
+          "26014": 0.5,
+          "26015": 0.5,
+          "26016": 0.5,
+          "26017": 0.5,
+          "26018": 0.5,
+          "26019": 0.5
+        },
+        "pairs_required": {
+          "0.55": 175,
+          "0.60": 44,
+          "0.65": 20
+        },
+        "mean_turns": 99.2,
+        "trace_comparison_available": true,
+        "identical_seatings": false,
+        "duplicate_of": null
+      }
+    ],
+    "agents": {
+      "greedy": {
+        "games": 140,
+        "capped_games": 0,
+        "finished_games_started": 70,
+        "wins_when_starting": 47,
+        "deadline_fallbacks": 0,
+        "first_seat_win_rate": 0.6714285714285714,
+        "cap_rate": 0.0,
+        "failures": {},
+        "latency_by_phase": {
+          "ALL": {
+            "count": 23447,
+            "mean_s": 0.004190154190302092,
+            "p50_s": 8.300001354655251e-06,
+            "p95_s": 0.016408230000888584,
+            "max_s": 1.0959758999997575
+          },
+          "DISCARD": {
+            "count": 109,
+            "mean_s": 6.453302766529121e-05,
+            "p50_s": 4.5700000555370934e-05,
+            "p95_s": 0.0001423400004568975,
+            "max_s": 0.0006278000000747852
+          },
+          "MAIN": {
+            "count": 13451,
+            "mean_s": 0.0058652304140938616,
+            "p50_s": 0.002628000000186148,
+            "p95_s": 0.018492799998966802,
+            "max_s": 1.0959758999997575
+          },
+          "MOVE_ROBBER": {
+            "count": 1235,
+            "mean_s": 0.009257179433208014,
+            "p50_s": 0.007005100000242237,
+            "p95_s": 0.023514159999649537,
+            "max_s": 0.319806299999982
+          },
+          "ROLL": {
+            "count": 7234,
+            "mean_s": 7.571316011040684e-06,
+            "p50_s": 5.899999450775795e-06,
+            "p95_s": 1.049999991664663e-05,
+            "max_s": 0.002812499998981366
+          },
+          "SETUP_ROAD": {
+            "count": 280,
+            "mean_s": 0.0027536585713733076,
+            "p50_s": 0.0018408999994790065,
+            "p95_s": 0.006137114999364713,
+            "max_s": 0.07537609999963024
+          },
+          "SETUP_SETTLEMENT": {
+            "count": 280,
+            "mean_s": 0.025292409642828976,
+            "p50_s": 0.020832850000260805,
+            "p95_s": 0.06151382499956531,
+            "max_s": 0.20002260000001115
+          },
+          "STEAL": {
+            "count": 858,
+            "mean_s": 7.005011665164401e-06,
+            "p50_s": 6.499998562503606e-06,
+            "p95_s": 1.0915000984823562e-05,
+            "max_s": 0.00013159999980416615
+          }
+        }
+      },
+      "heuristic:b=6,chance=0,d=6,discard=1,it=4,roads=1": {
+        "games": 80,
+        "capped_games": 0,
+        "finished_games_started": 40,
+        "wins_when_starting": 33,
+        "deadline_fallbacks": 13,
+        "first_seat_win_rate": 0.825,
+        "cap_rate": 0.0,
+        "failures": {},
+        "latency_by_phase": {
+          "ALL": {
+            "count": 13912,
+            "mean_s": 0.6010493095744758,
+            "p50_s": 6.23500000074273e-05,
+            "p95_s": 1.4014502599997285,
+            "max_s": 2.0533684000001813
+          },
+          "DISCARD": {
+            "count": 166,
+            "mean_s": 0.004241266265093014,
+            "p50_s": 0.002751199999693199,
+            "p95_s": 0.010281800000029762,
+            "max_s": 0.03757000000041444
+          },
+          "MAIN": {
+            "count": 7821,
+            "mean_s": 0.8838429600946165,
+            "p50_s": 1.4001636000011786,
+            "p95_s": 1.4021890000003623,
+            "max_s": 2.0533684000001813
+          },
+          "MOVE_ROBBER": {
+            "count": 713,
+            "mean_s": 1.401721066760165,
+            "p50_s": 1.400274300000092,
+            "p95_s": 1.4032252799999696,
+            "max_s": 1.6327283999999054
+          },
+          "ROLL": {
+            "count": 4443,
+            "mean_s": 6.732534325375968e-05,
+            "p50_s": 4.8400001105619594e-05,
+            "p95_s": 7.499999992433004e-05,
+            "max_s": 0.008731399999305722
+          },
+          "SETUP_ROAD": {
+            "count": 160,
+            "mean_s": 1.4021538837500316,
+            "p50_s": 1.4002018999999564,
+            "p95_s": 1.4054388950002248,
+            "max_s": 1.475920999999289
+          },
+          "SETUP_SETTLEMENT": {
+            "count": 160,
+            "mean_s": 1.4029043700000443,
+            "p50_s": 1.4003185000001395,
+            "p95_s": 1.4092181400004846,
+            "max_s": 1.4811222999996971
+          },
+          "STEAL": {
+            "count": 449,
+            "mean_s": 5.030289536558132e-05,
+            "p50_s": 4.540000009001233e-05,
+            "p95_s": 6.977999946684574e-05,
+            "max_s": 0.0007761000015307218
+          }
+        }
+      },
+      "heuristic:b=8,chance=0,d=5,discard=1,it=12,roads=1": {
+        "games": 80,
+        "capped_games": 0,
+        "finished_games_started": 40,
+        "wins_when_starting": 30,
+        "deadline_fallbacks": 16,
+        "first_seat_win_rate": 0.75,
+        "cap_rate": 0.0,
+        "failures": {},
+        "latency_by_phase": {
+          "ALL": {
+            "count": 13794,
+            "mean_s": 0.5789992429824555,
+            "p50_s": 6.229999962670263e-05,
+            "p95_s": 1.4015644449998035,
+            "max_s": 2.0095567999997
+          },
+          "DISCARD": {
+            "count": 123,
+            "mean_s": 0.003962155284732841,
+            "p50_s": 0.0026997000004485017,
+            "p95_s": 0.012917550000201995,
+            "max_s": 0.022681200000079116
+          },
+          "MAIN": {
+            "count": 7735,
+            "mean_s": 0.8453097528894763,
+            "p50_s": 1.4001602000007551,
+            "p95_s": 1.4023310700013099,
+            "max_s": 2.0095567999997
+          },
+          "MOVE_ROBBER": {
+            "count": 712,
+            "mean_s": 1.4024523330056153,
+            "p50_s": 1.4002719499985687,
+            "p95_s": 1.4055266750001465,
+            "max_s": 1.551053299999694
+          },
+          "ROLL": {
+            "count": 4450,
+            "mean_s": 8.179905615894783e-05,
+            "p50_s": 5.0099999498343095e-05,
+            "p95_s": 8.029999944483279e-05,
+            "max_s": 0.03812810000090394
+          },
+          "SETUP_ROAD": {
+            "count": 160,
+            "mean_s": 1.4023424787499266,
+            "p50_s": 1.4002091999991535,
+            "p95_s": 1.403375755000343,
+            "max_s": 1.493669299999965
+          },
+          "SETUP_SETTLEMENT": {
+            "count": 160,
+            "mean_s": 1.4028042299999925,
+            "p50_s": 1.4003307999992103,
+            "p95_s": 1.4078273699999955,
+            "max_s": 1.51490769999873
+          },
+          "STEAL": {
+            "count": 454,
+            "mean_s": 5.2276872198322035e-05,
+            "p50_s": 4.599999920174014e-05,
+            "p95_s": 8.038499991016569e-05,
+            "max_s": 0.00037460000021383166
+          }
+        }
+      },
+      "legacy": {
+        "games": 80,
+        "capped_games": 0,
+        "deadline_fallbacks": 140,
+        "finished_games_started": 40,
+        "wins_when_starting": 23,
+        "first_seat_win_rate": 0.575,
+        "cap_rate": 0.0,
+        "failures": {},
+        "latency_by_phase": {
+          "ALL": {
+            "count": 14788,
+            "mean_s": 0.13534936096158345,
+            "p50_s": 2.5299999833805487e-05,
+            "p95_s": 0.6474671150004719,
+            "max_s": 13.0170435
+          },
+          "DISCARD": {
+            "count": 35,
+            "mean_s": 0.00017947714274799053,
+            "p50_s": 0.00011249999988649506,
+            "p95_s": 0.0004980000003342866,
+            "max_s": 0.0013852000010956544
+          },
+          "MAIN": {
+            "count": 8548,
+            "mean_s": 0.1687869515793173,
+            "p50_s": 0.03405114999986836,
+            "p95_s": 0.7637562500002784,
+            "max_s": 12.638765800000328
+          },
+          "MOVE_ROBBER": {
+            "count": 750,
+            "mean_s": 0.5781526346666676,
+            "p50_s": 0.34279869999954826,
+            "p95_s": 1.4776397549988345,
+            "max_s": 13.0170435
+          },
+          "ROLL": {
+            "count": 4694,
+            "mean_s": 4.03675756161028e-05,
+            "p50_s": 2.0000001313746907e-05,
+            "p95_s": 3.370000013092067e-05,
+            "max_s": 0.03295149999939895
+          },
+          "SETUP_ROAD": {
+            "count": 160,
+            "mean_s": 0.2493519474999289,
+            "p50_s": 0.21240504999877885,
+            "p95_s": 0.5054517650005435,
+            "max_s": 0.9249417000009998
+          },
+          "SETUP_SETTLEMENT": {
+            "count": 160,
+            "mean_s": 0.5314744624998979,
+            "p50_s": 0.48072864999994636,
+            "p95_s": 1.0586469500006386,
+            "max_s": 1.4926118999992468
+          },
+          "STEAL": {
+            "count": 441,
+            "mean_s": 2.952176866380555e-05,
+            "p50_s": 2.240000139863696e-05,
+            "p95_s": 3.590000051190145e-05,
+            "max_s": 0.0022676999997202074
+          }
+        }
+      },
+      "lookahead1": {
+        "games": 20,
+        "capped_games": 0,
+        "deadline_fallbacks": 0,
+        "finished_games_started": 10,
+        "wins_when_starting": 5,
+        "first_seat_win_rate": 0.5,
+        "cap_rate": 0.0,
+        "failures": {},
+        "latency_by_phase": {
+          "ALL": {
+            "count": 3212,
+            "mean_s": 0.0027546202988547796,
+            "p50_s": 5.899999450775795e-06,
+            "p95_s": 0.010636690000137604,
+            "max_s": 0.11122569999861298
+          },
+          "DISCARD": {
+            "count": 16,
+            "mean_s": 0.0018207749997145584,
+            "p50_s": 0.001965649998965091,
+            "p95_s": 0.002524825000364217,
+            "max_s": 0.0026323000001866603
+          },
+          "MAIN": {
+            "count": 1813,
+            "mean_s": 0.004035302537204063,
+            "p50_s": 0.0024248999998235377,
+            "p95_s": 0.013608639998710695,
+            "max_s": 0.11122569999861298
+          },
+          "MOVE_ROBBER": {
+            "count": 185,
+            "mean_s": 0.005975748108077725,
+            "p50_s": 0.004809300000488292,
+            "p95_s": 0.008669439999721362,
+            "max_s": 0.09576759999981732
+          },
+          "ROLL": {
+            "count": 963,
+            "mean_s": 4.915991682187037e-06,
+            "p50_s": 4.699999408330768e-06,
+            "p95_s": 6.800000846851617e-06,
+            "max_s": 0.00017699999989417847
+          },
+          "SETUP_ROAD": {
+            "count": 40,
+            "mean_s": 0.0019395275000988477,
+            "p50_s": 0.00181460000021616,
+            "p95_s": 0.0039072299993677005,
+            "max_s": 0.0041906000005837996
+          },
+          "SETUP_SETTLEMENT": {
+            "count": 40,
+            "mean_s": 0.007853679999971063,
+            "p50_s": 0.00757429999885062,
+            "p95_s": 0.010664324999834206,
+            "max_s": 0.01740590000008524
+          },
+          "STEAL": {
+            "count": 155,
+            "mean_s": 4.701290245359433e-06,
+            "p50_s": 4.699999408330768e-06,
+            "p95_s": 6.560000292665787e-06,
+            "max_s": 1.3499999113264494e-05
+          }
+        }
+      },
+      "lookahead2:b=4": {
+        "games": 20,
+        "capped_games": 0,
+        "deadline_fallbacks": 0,
+        "finished_games_started": 10,
+        "wins_when_starting": 6,
+        "first_seat_win_rate": 0.6,
+        "cap_rate": 0.0,
+        "failures": {},
+        "latency_by_phase": {
+          "ALL": {
+            "count": 3359,
+            "mean_s": 0.009586586394759955,
+            "p50_s": 5.899999450775795e-06,
+            "p95_s": 0.03407751000031561,
+            "max_s": 0.6257896999995864
+          },
+          "DISCARD": {
+            "count": 6,
+            "mean_s": 0.01016069999999066,
+            "p50_s": 0.008136050000757677,
+            "p95_s": 0.017371874999753345,
+            "max_s": 0.018643800000063493
+          },
+          "MAIN": {
+            "count": 1934,
+            "mean_s": 0.01585903588417375,
+            "p50_s": 0.005915700001423829,
+            "p95_s": 0.05368713500047297,
+            "max_s": 0.6257896999995864
+          },
+          "MOVE_ROBBER": {
+            "count": 191,
+            "mean_s": 0.0051146607329904835,
+            "p50_s": 0.0046469000008073635,
+            "p95_s": 0.009055999999873166,
+            "max_s": 0.02888600000005681
+          },
+          "ROLL": {
+            "count": 992,
+            "mean_s": 4.923588705658462e-06,
+            "p50_s": 4.499999704421498e-06,
+            "p95_s": 7.300001016119495e-06,
+            "max_s": 0.00018040000031760428
+          },
+          "SETUP_ROAD": {
+            "count": 40,
+            "mean_s": 0.0067292525000084424,
+            "p50_s": 0.006859500000246044,
+            "p95_s": 0.008949505000055069,
+            "max_s": 0.009995500000513857
+          },
+          "SETUP_SETTLEMENT": {
+            "count": 40,
+            "mean_s": 0.0054318575000706915,
+            "p50_s": 0.005409200000030978,
+            "p95_s": 0.0072240600005898156,
+            "max_s": 0.007753500000035274
+          },
+          "STEAL": {
+            "count": 156,
+            "mean_s": 4.969871835596561e-06,
+            "p50_s": 4.19999923906289e-06,
+            "p95_s": 6.599999778700294e-06,
+            "max_s": 8.879999950295314e-05
+          }
+        }
+      },
+      "mcts:chance=0,discard=1,roads=1": {
+        "games": 20,
+        "capped_games": 0,
+        "deadline_fallbacks": 8,
+        "finished_games_started": 10,
+        "wins_when_starting": 4,
+        "first_seat_win_rate": 0.4,
+        "cap_rate": 0.0,
+        "failures": {},
+        "latency_by_phase": {
+          "ALL": {
+            "count": 3250,
+            "mean_s": 0.6101722188615252,
+            "p50_s": 7.185000049503287e-05,
+            "p95_s": 1.4039495099989836,
+            "max_s": 1.7567402000004222
+          },
+          "DISCARD": {
+            "count": 39,
+            "mean_s": 0.004630510256529072,
+            "p50_s": 0.002783399999316316,
+            "p95_s": 0.014926610000475196,
+            "max_s": 0.01704049999898416
+          },
+          "MAIN": {
+            "count": 1789,
+            "mean_s": 0.8933914300167418,
+            "p50_s": 1.4001874000005046,
+            "p95_s": 1.4051908799996453,
+            "max_s": 1.7567402000004222
+          },
+          "MOVE_ROBBER": {
+            "count": 194,
+            "mean_s": 1.4027868984536025,
+            "p50_s": 1.4002978500002428,
+            "p95_s": 1.4055393049997291,
+            "max_s": 1.670639599999049
+          },
+          "ROLL": {
+            "count": 992,
+            "mean_s": 0.0001255055443644162,
+            "p50_s": 5.529999998543644e-05,
+            "p95_s": 9.036999990712498e-05,
+            "max_s": 0.026075300000229618
+          },
+          "SETUP_ROAD": {
+            "count": 40,
+            "mean_s": 1.404495627500046,
+            "p50_s": 1.4005643999998938,
+            "p95_s": 1.405951475000529,
+            "max_s": 1.5143637000001036
+          },
+          "SETUP_SETTLEMENT": {
+            "count": 40,
+            "mean_s": 1.4035122825000144,
+            "p50_s": 1.4004322000000684,
+            "p95_s": 1.4072277399986888,
+            "max_s": 1.4719782000011037
+          },
+          "STEAL": {
+            "count": 156,
+            "mean_s": 0.00010498012814143574,
+            "p50_s": 4.619999981514411e-05,
+            "p95_s": 8.445000003121095e-05,
+            "max_s": 0.008399699998335564
+          }
+        }
+      },
+      "random": {
+        "games": 80,
+        "capped_games": 0,
+        "deadline_fallbacks": 0,
+        "finished_games_started": 40,
+        "wins_when_starting": 0,
+        "first_seat_win_rate": 0.0,
+        "cap_rate": 0.0,
+        "failures": {},
+        "latency_by_phase": {
+          "ALL": {
+            "count": 10940,
+            "mean_s": 1.0149817187086072e-05,
+            "p50_s": 5.000001692678779e-06,
+            "p95_s": 1.1599999197642319e-05,
+            "max_s": 0.011770299999625422
+          },
+          "DISCARD": {
+            "count": 3,
+            "mean_s": 6.033333799374911e-06,
+            "p50_s": 5.100000635138713e-06,
+            "p95_s": 8.340000749740285e-06,
+            "max_s": 8.700000762473792e-06
+          },
+          "MAIN": {
+            "count": 5519,
+            "mean_s": 1.1532850150451096e-05,
+            "p50_s": 4.5000015234109014e-06,
+            "p95_s": 1.1100000847363845e-05,
+            "max_s": 0.011770299999625422
+          },
+          "MOVE_ROBBER": {
+            "count": 652,
+            "mean_s": 9.06226996114039e-06,
+            "p50_s": 4.699999408330768e-06,
+            "p95_s": 1.1390000418032273e-05,
+            "max_s": 0.0009642999993957346
+          },
+          "ROLL": {
+            "count": 4196,
+            "mean_s": 8.967445190447758e-06,
+            "p50_s": 6.600001142942347e-06,
+            "p95_s": 1.1800000720540993e-05,
+            "max_s": 0.004020899999886751
+          },
+          "SETUP_ROAD": {
+            "count": 160,
+            "mean_s": 5.69124993035075e-06,
+            "p50_s": 4.699999408330768e-06,
+            "p95_s": 1.0620000648486886e-05,
+            "max_s": 1.539999902888667e-05
+          },
+          "SETUP_SETTLEMENT": {
+            "count": 160,
+            "mean_s": 9.46187502677276e-06,
+            "p50_s": 8.150000212481245e-06,
+            "p95_s": 1.3304999447427688e-05,
+            "max_s": 0.00010740000107034575
+          },
+          "STEAL": {
+            "count": 250,
+            "mean_s": 5.6424000722472555e-06,
+            "p50_s": 4.499999704421498e-06,
+            "p95_s": 1.1600001016631722e-05,
+            "max_s": 3.9599999581696466e-05
+          }
+        }
+      }
+    }
+  }
+}

@@ -4,11 +4,11 @@
 .DS_Store
 __pycache__/
 data/replays/
-data/training/*.jsonl
-data/training/leaderboard.json
-data/training/checkpoints/
-data/training/logs/
+data/eval/
+data/training/
 packages/catan_bots/mcts_value_network.json
+# Left behind if a checkpoint write is killed.
+.*.json.*.tmp
 packages/catan_bots/mcts_weights.json
 .npm-cache/
 node_modules/

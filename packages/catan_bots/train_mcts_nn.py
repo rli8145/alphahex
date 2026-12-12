@@ -3,16 +3,17 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+import logging
 import math
 import os
 import random
 import time
+from collections.abc import Iterable, Iterator
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from catan_bots.mcts_bot import MCTSBot
 from catan_bots.value_network import (
     DEFAULT_VALUE_NETWORK_PATH,
     FEATURE_NAMES,
@@ -21,14 +22,16 @@ from catan_bots.value_network import (
     action_policy_label,
     checkpoint_serving_ready,
     extract_state_features,
+    load_value_checkpoint,
     load_value_network,
     save_value_network,
     torch_device_name,
 )
-from catan_engine.actions import IllegalActionError, Phase
-from catan_engine.rules import apply_action, get_legal_actions, is_legal_action
-from catan_engine.scoring import total_vp
-from catan_engine.state import initialize_game
+from catan_engine.actions import Action, Phase
+from catan_engine.state import RULES_VERSION, GameState, initialize_game
+from catan_eval import SearchOptions, create_agent
+from catan_eval.runner import play_game
+from catan_ml.checkpoint import CheckpointError, CheckpointMetadata
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 TRAINING_DIR = REPO_ROOT / "data" / "training"
@@ -37,7 +40,7 @@ DEFAULT_LEADERBOARD_PATH = TRAINING_DIR / "leaderboard.json"
 DEFAULT_HISTORY_DIR = TRAINING_DIR / "checkpoints"
 DEFAULT_LOG_PATH = TRAINING_DIR / "logs" / "train.out.log"
 DEFAULT_METRICS_CSV_PATH = TRAINING_DIR / "logs" / "train_metrics.csv"
-BOARD_RULE_VERSION = "random_start_balanced_board_random_ports_friendly_robber_exact_policy_tactical_v2"
+BOARD_RULE_VERSION = f"random_start_balanced_board_random_ports_friendly_robber_exact_policy_tactical_v2_rules{RULES_VERSION}"
 _LOG_FILE_PATH: Path | None = None
 
 TRAINABLE_PHASES = {Phase.SETUP_SETTLEMENT, Phase.SETUP_ROAD, Phase.MOVE_ROBBER, Phase.MAIN}
@@ -156,8 +159,12 @@ def train(
     progress: bool = False,
 ) -> dict[str, Any]:
     rng = random.Random(seed)
+    # An incompatible incumbent raises here, before it could be overwritten.
     incumbent = load_value_network(output) if resume else None
-    incumbent_serving_ready = checkpoint_serving_ready(output) if resume else False
+    if incumbent is not None and not _checkpoint_matches_board_rules(output):
+        logging.getLogger(__name__).warning("Ignoring incumbent checkpoint %s with incompatible board rules", output)
+        incumbent = None
+    incumbent_serving_ready = incumbent is not None and checkpoint_serving_ready(output)
     base_network = incumbent or ValueNetwork.create(len(FEATURE_NAMES), hidden_size, rng)
     history_networks = _load_history_networks(history_dir, limit=history_opponents)
 
@@ -326,6 +333,8 @@ def train(
         "workers": workers,
         "randomized_boards": True,
         "board_rule_version": BOARD_RULE_VERSION,
+        "trainer": "catan_bots.train_mcts_nn",
+        "data_source": "selfplay_jsonl",
         "policy_head": True,
         "selfplay_sampling": {
             "root_temperature": SELFPLAY_ROOT_TEMPERATURE,
@@ -524,83 +533,36 @@ def collect_game_examples(
     history_opponent_rate: float = 0.0,
 ) -> GameExamples:
     rng = random.Random(seed)
-    state = initialize_game(seed=seed)
     networks: list[ValueNetwork] = [network, network]
     if opponent_pool and rng.random() < history_opponent_rate:
         history_player = rng.randrange(2)
         networks[history_player] = rng.choice(opponent_pool)
+    spec = _search_spec(iterations, rollout_depth, branch_limit)
+    options = SearchOptions(
+        root_temperature=SELFPLAY_ROOT_TEMPERATURE,
+        temperature_turns=SELFPLAY_TEMPERATURE_TURNS,
+        root_dirichlet_alpha=SELFPLAY_DIRICHLET_ALPHA,
+        root_dirichlet_epsilon=SELFPLAY_DIRICHLET_EPSILON,
+    )
     bots = [
-        MCTSBot(
-            iterations=iterations,
-            rollout_depth=rollout_depth,
-            branch_limit=branch_limit,
-            value_network=networks[0],
-            root_temperature=SELFPLAY_ROOT_TEMPERATURE,
-            temperature_turns=SELFPLAY_TEMPERATURE_TURNS,
-            root_dirichlet_alpha=SELFPLAY_DIRICHLET_ALPHA,
-            root_dirichlet_epsilon=SELFPLAY_DIRICHLET_EPSILON,
-        ),
-        MCTSBot(
-            iterations=iterations,
-            rollout_depth=rollout_depth,
-            branch_limit=branch_limit,
-            value_network=networks[1],
-            root_temperature=SELFPLAY_ROOT_TEMPERATURE,
-            temperature_turns=SELFPLAY_TEMPERATURE_TURNS,
-            root_dirichlet_alpha=SELFPLAY_DIRICHLET_ALPHA,
-            root_dirichlet_epsilon=SELFPLAY_DIRICHLET_EPSILON,
-        ),
+        create_agent(spec, value_network=seat_network, search_options=options, pin_value_network=False)
+        for seat_network in networks
     ]
     positions: list[RecordedPosition] = []
-    illegal_actions = 0
-    crashes = 0
-    max_actions = max_turns * 200
-    action_count = 0
 
-    while state.phase != Phase.GAME_OVER and state.turn_number <= max_turns and action_count <= max_actions:
-        legal_actions = get_legal_actions(state)
-        if not legal_actions:
-            break
-        player_id = state.current_player
-        record_features = (
-            extract_state_features(state, player_id)
-            if state.phase in TRAINABLE_PHASES and networks[player_id] is network
-            else None
-        )
-        try:
-            observation = {"player_id": player_id, "phase": state.phase.name, "_state": state}
-            bot = bots[player_id]
-            action = bot.choose_action(observation, legal_actions, rng)
-            policy_target = bot.last_policy_target or action_policy_label(action)
-            policy_distribution = bot.last_policy_distribution
-            if not is_legal_action(state, action):
-                illegal_actions += 1
-                action = rng.choice(legal_actions)
-                policy_target = action_policy_label(action)
-                policy_distribution = None
-            if record_features is not None:
-                positions.append(RecordedPosition(record_features, player_id, policy_target, policy_distribution))
-            state = apply_action(state, action, rng)
-        except Exception as exc:
-            crashes += 1
-            fallback = rng.choice(legal_actions)
-            if record_features is not None:
-                positions.append(RecordedPosition(record_features, player_id, action_policy_label(fallback), None))
-            try:
-                state = apply_action(state, fallback, rng)
-            except IllegalActionError:
-                raise RuntimeError("fallback legal action failed") from exc
-        action_count += 1
+    def record(state: GameState, action: Action, info: dict | None) -> None:
+        seat = state.current_player
+        if state.phase in TRAINABLE_PHASES and networks[seat] is network:
+            features = extract_state_features(state, seat)
+            distribution = info.get("policy_distribution") if info is not None else None
+            target = max(distribution, key=distribution.get) if distribution else action_policy_label(action)
+            positions.append(RecordedPosition(features, seat, target, distribution))
 
-    final_score = [total_vp(state, 0), total_vp(state, 1)]
-    winner = state.winner
-    if state.phase != Phase.GAME_OVER:
-        if final_score[0] > final_score[1]:
-            winner = 0
-        elif final_score[1] > final_score[0]:
-            winner = 1
-        else:
-            winner = None
+    game = play_game(bots, seed=seed, max_turns=max_turns, on_action=record, describe_agents=False)
+    if game.failure is not None:
+        positions.clear()
+    final_score = list(game.final_score)
+    winner = game.winner
 
     total_positions = len(positions)
     examples: list[TrainingExample] = [
@@ -622,9 +584,9 @@ def collect_game_examples(
         policy_distributions=policy_distributions,
         winner=winner,
         final_score=final_score,
-        turn_count=state.turn_number,
-        illegal_actions=illegal_actions,
-        crashes=crashes,
+        turn_count=game.state.turn_number,
+        illegal_actions=game.errors("illegal_action"),
+        crashes=int(game.failure is not None and game.failure.kind != "illegal_action"),
     )
 
 
@@ -823,10 +785,13 @@ def build_eval_report(
     if candidate is None:
         raise SystemExit(f"could not load candidate checkpoint: {candidate_path}")
 
-    opponent_path = opponent_checkpoint or _select_report_opponent(candidate_path, history_dir)
-    opponent = load_value_network(opponent_path) if opponent_path is not None else None
-    if opponent_path is not None and opponent is None:
-        raise SystemExit(f"could not load opponent checkpoint: {opponent_path}")
+    if opponent_checkpoint is not None:
+        opponent_path = opponent_checkpoint
+        opponent = load_value_network(opponent_path)
+        if opponent is None:
+            raise SystemExit(f"could not load opponent checkpoint: {opponent_path}")
+    else:
+        opponent_path, opponent = _select_report_opponent(candidate_path, history_dir)
 
     result = evaluate_candidate(
         candidate=candidate,
@@ -890,55 +855,21 @@ def _play_evaluation_game(
     branch_limit: int,
     max_turns: int,
 ) -> dict[str, Any]:
-    rng = random.Random(seed)
-    state = initialize_game(seed=seed)
-    bots = []
-    for player_id in range(2):
-        network = candidate if player_id == candidate_player else current
-        bots.append(
-            MCTSBot(
-                iterations=iterations,
-                rollout_depth=rollout_depth,
-                branch_limit=branch_limit,
-                value_network=network,
-                use_value_network=network is not None,
-            )
-        )
-    illegal_actions = 0
-    crashes = 0
-    max_actions = max_turns * 200
-    action_count = 0
-    while state.phase != Phase.GAME_OVER and state.turn_number <= max_turns and action_count <= max_actions:
-        legal_actions = get_legal_actions(state)
-        if not legal_actions:
-            break
-        player_id = state.current_player
-        try:
-            action = bots[player_id].choose_action({"player_id": player_id, "_state": state}, legal_actions, rng)
-            if not is_legal_action(state, action):
-                illegal_actions += 1
-                action = rng.choice(legal_actions)
-            state = apply_action(state, action, rng)
-        except Exception:
-            crashes += 1
-            state = apply_action(state, rng.choice(legal_actions), rng)
-        action_count += 1
-    final_score = [total_vp(state, 0), total_vp(state, 1)]
-    winner = state.winner
-    if state.phase != Phase.GAME_OVER:
-        if final_score[0] > final_score[1]:
-            winner = 0
-        elif final_score[1] > final_score[0]:
-            winner = 1
-        else:
-            winner = None
+    spec = _search_spec(iterations, rollout_depth, branch_limit)
+    networks = (candidate, current) if candidate_player == 0 else (current, candidate)
+    bots = [create_agent(spec, value_network=network, pin_value_network=False) for network in networks]
+    game = play_game(bots, seed=seed, max_turns=max_turns, describe_agents=False)
     return {
-        "winner": winner,
-        "final_score": final_score,
-        "turn_count": state.turn_number,
-        "illegal_actions": illegal_actions,
-        "crashes": crashes,
+        "winner": game.winner,
+        "final_score": list(game.final_score),
+        "turn_count": game.state.turn_number,
+        "illegal_actions": game.errors("illegal_action"),
+        "crashes": int(game.failure is not None and game.failure.kind != "illegal_action"),
     }
+
+
+def _search_spec(iterations: int, rollout_depth: int, branch_limit: int) -> str:
+    return f"heuristic:it={max(1, iterations)},d={max(1, rollout_depth)},b={max(1, branch_limit)}"
 
 
 def _target_for_position(
@@ -1054,8 +985,7 @@ def _load_replay_examples(path: Path, rng: random.Random, limit: int) -> list[Tr
                 if not line.strip():
                     continue
                 payload = json.loads(line)
-                board_rule_version = payload.get("board_rule_version")
-                if board_rule_version is not None and board_rule_version != BOARD_RULE_VERSION:
+                if payload.get("board_rule_version") != BOARD_RULE_VERSION:
                     continue
                 raw_examples = payload.get("examples", [])
                 if not isinstance(raw_examples, list):
@@ -1185,23 +1115,26 @@ def _unpack_example(example: TrainingExample) -> tuple[list[float], float, str |
     return features, float(target), policy_target
 
 
-def _select_report_opponent(candidate_path: Path, history_dir: Path) -> Path | None:
-    current_rule_paths = _history_checkpoint_paths(history_dir, matching_rules=True)
-    fallback_paths = _history_checkpoint_paths(history_dir, matching_rules=False)
+def _select_report_opponent(candidate_path: Path, history_dir: Path) -> tuple[Path | None, ValueNetwork | None]:
+    logger = logging.getLogger(__name__)
     candidate_resolved = _safe_resolve(candidate_path)
-    for path in current_rule_paths or fallback_paths:
-        if _safe_resolve(path) != candidate_resolved:
-            return path
-    return None
+    history = []
+    for path in history_dir.glob("*.json"):
+        if _safe_resolve(path) == candidate_resolved:
+            continue
+        try:
+            history.append((path.stat().st_mtime_ns, path))
+        except OSError as exc:
+            logger.error("Skipping history checkpoint %s: %s", path, exc)
 
-
-def _history_checkpoint_paths(history_dir: Path, *, matching_rules: bool) -> list[Path]:
-    if not history_dir.exists():
-        return []
-    paths = sorted(history_dir.glob("*.json"), key=lambda path: path.stat().st_mtime, reverse=True)
-    if not matching_rules:
-        return paths
-    return [path for path in paths if _checkpoint_matches_board_rules(path)]
+    fallback: tuple[Path | None, ValueNetwork | None] = (None, None)
+    paths = (path for _, path in sorted(history, reverse=True))
+    for path, network, metadata in _verified_history_checkpoints(paths):
+        if metadata["training"].get("board_rule_version") == BOARD_RULE_VERSION:
+            return path, network
+        if fallback[0] is None:
+            fallback = path, network
+    return fallback
 
 
 def _safe_resolve(path: Path) -> Path:
@@ -1211,16 +1144,28 @@ def _safe_resolve(path: Path) -> Path:
         return path
 
 
+def _verified_history_checkpoints(
+    paths: Iterable[Path],
+) -> Iterator[tuple[Path, ValueNetwork, CheckpointMetadata]]:
+    logger = logging.getLogger(__name__)
+    for path in paths:
+        try:
+            network, metadata = load_value_checkpoint(path)
+        except CheckpointError as exc:
+            logger.error("Skipping history checkpoint: %s", exc)
+            continue
+        yield path, network, metadata
+
+
 def _load_history_networks(history_dir: Path, *, limit: int) -> list[ValueNetwork]:
-    if limit <= 0 or not history_dir.exists():
+    if limit <= 0:
         return []
     networks: list[ValueNetwork] = []
-    for path in sorted(history_dir.glob("*.json"), reverse=True):
-        if not _checkpoint_matches_board_rules(path):
+    paths = sorted(history_dir.glob("*.json"), reverse=True)
+    for _, network, metadata in _verified_history_checkpoints(paths):
+        if metadata["training"].get("board_rule_version") != BOARD_RULE_VERSION:
             continue
-        network = load_value_network(path)
-        if network is not None:
-            networks.append(network)
+        networks.append(network)
         if len(networks) >= limit:
             break
     return networks
@@ -1229,9 +1174,9 @@ def _load_history_networks(history_dir: Path, *, limit: int) -> list[ValueNetwor
 def _checkpoint_matches_board_rules(path: Path) -> bool:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+    except (OSError, ValueError):
         return False
-    training = data.get("training", {})
+    training = data.get("training") if isinstance(data, dict) else None
     return isinstance(training, dict) and training.get("board_rule_version") == BOARD_RULE_VERSION
 
 
@@ -1436,7 +1381,6 @@ def main(argv: list[str] | None = None) -> int:
             branch_limit=settings["branch_limit"],
             max_turns=settings["max_turns"],
             workers=workers,
-            mirrored=True,
         )
         print(json.dumps(report, indent=2))
         return 0

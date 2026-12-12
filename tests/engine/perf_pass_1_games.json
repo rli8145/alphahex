@@ -1,0 +1,87 @@
+{
+  "version": 2,
+  "commit": "6445d85d5cc59c996e5a50b580e4db94402f9787",
+  "seeds": {
+    "0": {
+      "winner": 1,
+      "plies": 517,
+      "turns": 194,
+      "actions_sha256": "94dcbc8ff7c6be8162518326b807e27e40f1bbc26b0bc832cece19a92351cbd5",
+      "legal_actions_sha256": "bfd28bb5f02388d204f528844ef6dd9ae36f0b6593b66c1c334e6c53af70e467",
+      "checkpoints_sha256": "8632545f7fa0ccb9777a3414dd795273c8383bee658dedc9450245c446c02e6b",
+      "final_state_sha256": "e4dbc5db0d855a9649e1858c1651789814dab22f22076cc075f3c8d3c96cf5f9"
+    },
+    "1": {
+      "winner": 0,
+      "plies": 343,
+      "turns": 129,
+      "actions_sha256": "3e5f3a293cf91eeff9197d71fda4d259e34dec76e7c95e84d9ecf42a77c166f5",
+      "legal_actions_sha256": "8b69d0b5150bf6c6dad9de4185268e6a02f20ecf8250285f78fd1c922f993998",
+      "checkpoints_sha256": "02c6f8b4e65f099447063696e0722a4d83e74eac36e282193d517f5a7ddab130",
+      "final_state_sha256": "fd3f133c5eb8f5594893678ce115871295869332b4c1eec8334195131e66cbbc"
+    },
+    "2": {
+      "winner": 1,
+      "plies": 1697,
+      "turns": 682,
+      "actions_sha256": "12a03b4095e209736709107381d2ffdfdb7f5d57c997a88d6c05f189065f56c8",
+      "legal_actions_sha256": "a8049f69c63c7a4aceb3f5c017572ec4b218bf35c2f382f2d861a1884bb8af72",
+      "checkpoints_sha256": "15fafb2baaef2a837267bda968c2acb647539e9173f3eea8e2310437ead89ff9",
+      "final_state_sha256": "426d0f410f7e99ec39cf4b3a9b39a4ed64d6693e1f95deb3750fba31f77c3bc1"
+    },
+    "3": {
+      "winner": 0,
+      "plies": 294,
+      "turns": 105,
+      "actions_sha256": "d732f08d78460bd8b4f6d79514f2e572fb6ac5d60adcbe53bfe65eb5a31d0d1a",
+      "legal_actions_sha256": "fca706cafcaa5bd82a33f960ff0f8eede7d70768a875d4ab85abed2b9431b9ce",
+      "checkpoints_sha256": "d4731a9f0d1880ea546f1f192302821b7ff00cbfeb97e76d47d7e7d6a2ab0ee0",
+      "final_state_sha256": "1b517962ef30782cd1d8365b2e0e7da8ca45fd93934c883dc94f543a675462b4"
+    },
+    "4": {
+      "winner": 1,
+      "plies": 1053,
+      "turns": 402,
+      "actions_sha256": "1fb327df16182c222914d5ddb927e45b5b9a802bfb0dd80f6a79e10a007c4c5d",
+      "legal_actions_sha256": "b802cf2b6455ae1ec876377bc7be3a76a0ff00a17f70de660b77379a2aaa35d1",
+      "checkpoints_sha256": "75cd541b700e7f93be25be5902cb5a0c9bb0869884eef0c0ebb0868de48c982b",
+      "final_state_sha256": "deb010a9b8b4d304eff974278600bd1de0835325226ce35ec4a34d9660bb8da7"
+    },
+    "5": {
+      "winner": 0,
+      "plies": 455,
+      "turns": 181,
+      "actions_sha256": "ac9fa6859b929317ad855ebf3ea6a361d5d5e82ee8d49e9ab6f54637df326f1a",
+      "legal_actions_sha256": "894c14bf2a68a4340eb0502ec49803fc94f0c9d617600bf59317bf92a85f09bb",
+      "checkpoints_sha256": "53b7eaddc3f48a4bbe86a294e5d2dcdfc4fc1367f3a0d8522a98580a2b8599b6",
+      "final_state_sha256": "d8457dea131a0cf41fe3a20175e40aff3752d88f4773fb81b7dc0c0d67771b0e"
+    },
+    "6": {
+      "winner": 1,
+      "plies": 1002,
+      "turns": 386,
+      "actions_sha256": "78b8abc62892609bf504a7ac45f5a99a2e1bcf47ca59048f9ce4d7a01c74d5a5",
+      "legal_actions_sha256": "08e7005419cccf64868654698d48cba741bf68ffb19e8064cfc78e624a4d9a80",
+      "checkpoints_sha256": "2c960b8b976b027036ae5070f69e06cdf59339f6dbbc380d74f7532fbe127b52",
+      "final_state_sha256": "affd0173c761a298719be15a347ee94a55c2e3fd1fdc6eaec2aa0fa69ec30661"
+    },
+    "7": {
+      "winner": 0,
+      "plies": 813,
+      "turns": 307,
+      "actions_sha256": "6f93daf5f4e2ddac2ab312103c6711c17220172b36e97fdb9bbf3ee115cef6eb",
+      "legal_actions_sha256": "266fe2eb55527ada2cfb794467a951f3882969588ba5b59f595e6ee6fb0016d6",
+      "checkpoints_sha256": "541fd260f79a1a98ef0755b8a3c6020c5cf8846cd70dd559b99ec98a013c8347",
+      "final_state_sha256": "0846ac6759472d45467f33ac6f6feeff9c757e288d56fd140900b5a3350d156d"
+    },
+    "8": {
+      "winner": 1,
+      "plies": 475,
+      "turns": 184,
+      "actions_sha256": "1b3afe47e1f658c33309f8f2f816e887e7f612ccc48f6084dd82d90fd156ef32",
+      "legal_actions_sha256": "d92a8b51fa5fcca3341c604120c4977b1d1573b835635cd3762072db979718e8",
+      "checkpoints_sha256": "1231ecc19677924b79ffb0e8844d664f6b7f5597b398bba0087009048ee641dc",
+      "final_state_sha256": "fbc2c9ab4b6f97c5973212b4edec07188f4ea0727b845b06bd109aa6376d4443"
+    }
+  }
+}

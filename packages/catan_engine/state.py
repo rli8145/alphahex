@@ -1,12 +1,96 @@
 from __future__ import annotations
 
 import random
-from dataclasses import dataclass, field
+from collections.abc import Iterator
+from dataclasses import asdict, dataclass, field
 
-from catan_engine.actions import Phase
+from catan_engine.actions import ActionType, Phase
 from catan_engine.board import Board, create_standard_board
+from catan_engine.chance import ChanceCounters
 from catan_engine.dev_cards import DevCard, dev_cards_to_json, normalize_dev_cards, shuffled_dev_card_deck
-from catan_engine.resources import Resource, normalize_resources, resource_dict_from_json, resource_dict_to_json
+from catan_engine.resources import (
+    ALL_RESOURCES,
+    BANK_CARDS_PER_RESOURCE,
+    Resource,
+    normalize_resources,
+    resource_dict_from_json,
+    resource_dict_to_json,
+)
+
+# Version of the rules and chance schedule used by a persisted state.
+#   1: pre-T0.4/T0.5/T0.9. Longest Road could pass through a blocker after a loop and was
+#      never cleared below five; wins were checked for the chooser, not the turn owner.
+#   2: corrected Longest Road traversal and award rules, turn-owner win checks.
+#   3: independently seeded chance events with per-kind ordinals and resolved outcomes.
+#   4: 19-card bank, aggregate shortages, and stock limits on trades and development cards.
+# Serialized states without the key are treated as version 1. Their completed results
+# can be read for summaries. Active games require the current rules version.
+RULES_VERSION = 4
+LEGACY_RULES_VERSION = 1
+# Optional public history carried by a determinized snapshot.
+_PLAYED_DEV_BASELINE_VERSION = 1
+_PUBLIC_DEV_PLAYS = {
+    ActionType.PLAY_ROAD_BUILDING: DevCard.ROAD_BUILDING,
+    ActionType.PLAY_YEAR_OF_PLENTY: DevCard.YEAR_OF_PLENTY,
+    ActionType.PLAY_MONOPOLY: DevCard.MONOPOLY,
+}
+
+
+class UnsupportedStateVersion(ValueError):
+    """The saved state's rules version is unsupported for loading."""
+
+
+class InvalidSavedState(UnsupportedStateVersion):
+    """A saved state claims the current rules version but breaks a rules invariant.
+
+    It subclasses ``UnsupportedStateVersion`` so callers that reject unsupported saves also
+    reject this one, the same way as an old or newer save.
+    """
+
+
+def _load_played_dev_baseline(player: dict) -> dict[DevCard, int]:
+    if "played_dev_cards_before_log" not in player:
+        return {}
+    baseline = player["played_dev_cards_before_log"]
+    if (
+        not isinstance(baseline, dict)
+        or type(baseline.get("version")) is not int
+        or baseline["version"] != _PLAYED_DEV_BASELINE_VERSION
+    ):
+        raise InvalidSavedState("unsupported played_dev_cards_before_log version")
+    counts = baseline.get("counts")
+    if (
+        not isinstance(counts, dict)
+        or counts.keys() != DevCard.__members__.keys()
+        or any(type(count) is not int or count < 0 for count in counts.values())
+        or counts["KNIGHT"] != 0
+        or counts["VICTORY_POINT"] != 0
+    ):
+        raise InvalidSavedState("invalid played_dev_cards_before_log counts")
+    return normalize_dev_cards(counts)
+
+
+def _load_chance_counters(data: object, rules_version: int, action_log: list[dict]) -> ChanceCounters:
+    if rules_version >= 3:
+        if not isinstance(data, dict) or data.keys() != {"roll", "steal", "draw"} or any(
+            type(value) is not int or value < 0 for value in data.values()
+        ):
+            raise ValueError("invalid chance_counters: expected non-negative integers for roll, steal, and draw")
+        return ChanceCounters(**data)
+
+    counters = ChanceCounters()
+    if rules_version == 2:
+        for entry in action_log:
+            action_type = entry.get("action_type", entry.get("type"))
+            if action_type == ActionType.ROLL_DICE:
+                counters.roll += 1
+            elif action_type == ActionType.STEAL_RESOURCE or (
+                action_type == ActionType.PLAY_KNIGHT and entry.get("payload", {}).get("target_player") is not None
+            ):
+                counters.steal += 1
+            elif action_type == ActionType.BUY_DEV_CARD:
+                counters.draw += 1
+    return counters
 
 
 @dataclass
@@ -16,6 +100,7 @@ class GameConfig:
     friendly_robber: bool = True
     balanced_dice: bool = False
     starting_player: int = 0
+    year_of_plenty_single_on_shortage: bool = False
 
     def to_dict(self) -> dict:
         return {
@@ -24,6 +109,7 @@ class GameConfig:
             "friendly_robber": self.friendly_robber,
             "balanced_dice": self.balanced_dice,
             "starting_player": self.starting_player,
+            "year_of_plenty_single_on_shortage": self.year_of_plenty_single_on_shortage,
         }
 
     @classmethod
@@ -36,6 +122,7 @@ class GameConfig:
             friendly_robber=bool(data.get("friendly_robber", True)),
             balanced_dice=bool(data.get("balanced_dice", False)),
             starting_player=int(data.get("starting_player", 0)),
+            year_of_plenty_single_on_shortage=bool(data.get("year_of_plenty_single_on_shortage", False)),
         )
 
 
@@ -52,6 +139,9 @@ class PlayerState:
     roads_remaining: int = 15
     settlements_remaining: int = 5
     cities_remaining: int = 4
+    # Observed public plays from before a synthetic world's local action log.
+    # Knights already have a lifetime counter in played_knights.
+    played_dev_cards_before_log: dict[DevCard, int] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         self.resources = normalize_resources(self.resources)
@@ -60,6 +150,14 @@ class PlayerState:
         self.settlements = set(self.settlements)
         self.cities = set(self.cities)
         self.roads = set(self.roads)
+        if self.played_dev_cards_before_log:
+            played = normalize_dev_cards(self.played_dev_cards_before_log)
+            if any(count < 0 for count in played.values()):
+                raise ValueError("public dev-card play counts must be nonnegative")
+            self.played_dev_cards_before_log = {
+                card: count for card, count in played.items()
+                if count and card not in (DevCard.KNIGHT, DevCard.VICTORY_POINT)
+            }
 
     def has_resources(self, cost: dict[Resource, int]) -> bool:
         return all(self.resources.get(resource, 0) >= amount for resource, amount in cost.items())
@@ -78,18 +176,23 @@ class PlayerState:
         return sum(self.resources.values())
 
     def clone(self) -> PlayerState:
+        # Containers are passed uncopied on purpose: __post_init__ copies them
+        # (normalize_* builds a new dict, set() a new set). It skips an empty
+        # played_dev_cards_before_log, so `or {}` below supplies that fresh dict.
+        # If __post_init__ ever stops copying, copy here instead.
         return PlayerState(
-            resources=dict(self.resources),
-            dev_cards=dict(self.dev_cards),
-            new_dev_cards=dict(self.new_dev_cards),
+            resources=self.resources,
+            dev_cards=self.dev_cards,
+            new_dev_cards=self.new_dev_cards,
             played_dev_card_this_turn=self.played_dev_card_this_turn,
-            settlements=set(self.settlements),
-            cities=set(self.cities),
-            roads=set(self.roads),
+            settlements=self.settlements,
+            cities=self.cities,
+            roads=self.roads,
             played_knights=self.played_knights,
             roads_remaining=self.roads_remaining,
             settlements_remaining=self.settlements_remaining,
             cities_remaining=self.cities_remaining,
+            played_dev_cards_before_log=self.played_dev_cards_before_log or {},
         )
 
     def add_dev_card(self, card: DevCard, *, new: bool) -> None:
@@ -105,7 +208,7 @@ class PlayerState:
         return self.dev_cards[DevCard.VICTORY_POINT] + self.new_dev_cards[DevCard.VICTORY_POINT]
 
     def to_dict(self) -> dict:
-        return {
+        data = {
             "resources": resource_dict_to_json(self.resources),
             "dev_cards": dev_cards_to_json(self.dev_cards),
             "new_dev_cards": dev_cards_to_json(self.new_dev_cards),
@@ -118,6 +221,12 @@ class PlayerState:
             "settlements_remaining": self.settlements_remaining,
             "cities_remaining": self.cities_remaining,
         }
+        if self.played_dev_cards_before_log:
+            data["played_dev_cards_before_log"] = {
+                "version": _PLAYED_DEV_BASELINE_VERSION,
+                "counts": dev_cards_to_json(self.played_dev_cards_before_log),
+            }
+        return data
 
     @classmethod
     def from_dict(cls, data: dict) -> PlayerState:
@@ -133,6 +242,7 @@ class PlayerState:
             roads_remaining=int(data.get("roads_remaining", 15)),
             settlements_remaining=int(data.get("settlements_remaining", 5)),
             cities_remaining=int(data.get("cities_remaining", 4)),
+            played_dev_cards_before_log=_load_played_dev_baseline(data),
         )
 
 
@@ -158,16 +268,56 @@ class GameState:
     pending_setup_node: int | None = None
     pending_road_building: int = 0
     seven_roll_history: list[int] = field(default_factory=list)
+    chance_counters: ChanceCounters = field(default_factory=ChanceCounters)
+    # Per-seat road-length cache. Unannotated so it is not a dataclass field: it is
+    # derived data, outside equality, repr, serialization and field-wise transforms.
+    _road_lengths = (None, None)  # tuple[_RoadLength | None, _RoadLength | None]
+
+    def __getstate__(self) -> dict:
+        # Keep the transient road-length cache out of pickle as well as to_dict().
+        return {key: value for key, value in vars(self).items() if key != "_road_lengths"}
 
     def clone(self) -> GameState:
-        board = Board(
-            hexes=self.board.hexes,
-            nodes=self.board.nodes,
-            edges=self.board.edges,
-            robber_hex_id=self.board.robber_hex_id,
-        )
-        return GameState(
-            board=board,
+        return self._clone(list(self.action_log))
+
+    def clone_for_search(self) -> GameState:
+        """Copy the game position without the log or original game seed.
+
+        Retains the full chance context and public development-card totals.
+        Clone once at the search root and use history-free transitions to keep
+        hypothetical actions out of the log.
+        """
+        clone = self._clone([])
+        clone.rng_seed = 0
+        for player_id, card in self._logged_dev_card_plays():
+            baseline = clone.players[player_id].played_dev_cards_before_log
+            baseline[card] = baseline.get(card, 0) + 1
+        return clone
+
+    def _record_unlogged_dev_play(self, action_type: ActionType, player_id: int) -> None:
+        card = _PUBLIC_DEV_PLAYS.get(action_type)
+        if card is not None:
+            baseline = self.players[player_id].played_dev_cards_before_log
+            baseline[card] = baseline.get(card, 0) + 1
+
+    def public_dev_card_plays(self) -> list[dict[DevCard, int]]:
+        """Return lifetime public development-card counts by seat."""
+        played = [normalize_dev_cards(player.played_dev_cards_before_log) for player in self.players]
+        for counts, player in zip(played, self.players, strict=True):
+            counts[DevCard.KNIGHT] = player.played_knights
+        for player_id, card in self._logged_dev_card_plays():
+            played[player_id][card] += 1
+        return played
+
+    def _logged_dev_card_plays(self) -> Iterator[tuple[int, DevCard]]:
+        for entry in self.action_log:
+            card = _PUBLIC_DEV_PLAYS.get(entry.get("action_type", entry.get("type")))
+            if card is not None:
+                yield entry["player_id"], card
+
+    def _clone(self, action_log: list[dict]) -> GameState:
+        clone = GameState(
+            board=self.board.clone(),
             config=GameConfig.from_dict(self.config.to_dict()),
             players=[player.clone() for player in self.players],
             current_player=self.current_player,
@@ -182,12 +332,31 @@ class GameState:
             largest_army_owner=self.largest_army_owner,
             winner=self.winner,
             dev_card_deck=list(self.dev_card_deck),
-            action_log=list(self.action_log),
+            action_log=action_log,
             rng_seed=self.rng_seed,
             pending_setup_node=self.pending_setup_node,
             pending_road_building=self.pending_road_building,
             seven_roll_history=list(self.seven_roll_history),
+            chance_counters=ChanceCounters(self.chance_counters.roll, self.chance_counters.steal, self.chance_counters.draw),
         )
+        # Immutable entries: a branch replaces its own pair without touching the source.
+        clone._road_lengths = self._road_lengths
+        return clone
+
+    def turn_owner(self) -> int:
+        """The player whose turn it is, as distinct from the chooser (`current_player`).
+
+        They differ only during DISCARD, where `current_player` is the discarder and the
+        turn belongs to the player who rolled the 7 (`pending_robber_player`). In every
+        other phase, including setup, robber moves and steals, the chooser owns the turn.
+        In GAME_OVER it is the winner, since `current_player` may still point at a pending
+        discarder when the roller's win was recorded.
+        """
+        if self.phase == Phase.GAME_OVER and self.winner is not None:
+            return int(self.winner)
+        if self.phase == Phase.DISCARD and self.pending_robber_player is not None:
+            return int(self.pending_robber_player)
+        return self.current_player
 
     def current_player_state(self) -> PlayerState:
         return self.players[self.current_player]
@@ -197,6 +366,13 @@ class GameState:
 
     def hand_size(self, player_id: int) -> int:
         return self.players[player_id].total_resources()
+
+    def bank_counts(self) -> dict[Resource, int]:
+        """Derive bank stock from both hands. Historical summaries may exceed supply."""
+        return {
+            resource: BANK_CARDS_PER_RESOURCE - sum(player.resources[resource] for player in self.players)
+            for resource in ALL_RESOURCES
+        }
 
     def occupied_nodes(self) -> dict[int, int]:
         occupied: dict[int, int] = {}
@@ -213,7 +389,9 @@ class GameState:
         return occupied
 
     def to_dict(self) -> dict:
+        """Serialize the full private state, including the deck and archival action log."""
         return {
+            "rules_version": RULES_VERSION,
             "board": self.board.to_dict(),
             "config": self.config.to_dict(),
             "players": [player.to_dict() for player in self.players],
@@ -234,11 +412,21 @@ class GameState:
             "pending_setup_node": self.pending_setup_node,
             "pending_road_building": self.pending_road_building,
             "seven_roll_history": list(self.seven_roll_history),
+            "chance_counters": asdict(self.chance_counters),
         }
 
     @classmethod
     def from_dict(cls, data: dict) -> GameState:
-        return cls(
+        rules_version = int(data.get("rules_version", LEGACY_RULES_VERSION))
+        if rules_version > RULES_VERSION:
+            raise UnsupportedStateVersion(
+                f"state rules_version {rules_version} is newer than supported version {RULES_VERSION}"
+            )
+        if rules_version < RULES_VERSION and data.get("phase") != Phase.GAME_OVER.name:
+            minimum = 2 if rules_version < 2 else RULES_VERSION
+            raise UnsupportedStateVersion(f"saved game predates rules v{minimum}; start a new game")
+        action_log = list(data.get("action_log", []))
+        state = cls(
             board=Board.from_dict(data["board"]),
             config=GameConfig.from_dict(data.get("config")),
             players=[PlayerState.from_dict(player) for player in data["players"]],
@@ -254,12 +442,19 @@ class GameState:
             largest_army_owner=data.get("largest_army_owner"),
             winner=data.get("winner"),
             dev_card_deck=[DevCard[item] for item in data.get("dev_card_deck", [])],
-            action_log=list(data.get("action_log", [])),
+            action_log=action_log,
             rng_seed=int(data.get("rng_seed", 0)),
             pending_setup_node=data.get("pending_setup_node"),
             pending_road_building=int(data.get("pending_road_building", 0)),
             seven_roll_history=[int(item) for item in data.get("seven_roll_history", [])],
+            chance_counters=_load_chance_counters(data.get("chance_counters"), rules_version, action_log),
         )
+        if state.phase != Phase.GAME_OVER and (
+            any(count < 0 for player in state.players for count in player.resources.values())
+            or any(count < 0 for count in state.bank_counts().values())
+        ):
+            raise InvalidSavedState("active game resource holdings violate the 19-card bank")
+        return state
 
 
 def initialize_game(config: GameConfig | None = None, seed: int = 0) -> GameState:

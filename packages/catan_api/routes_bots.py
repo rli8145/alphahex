@@ -1,13 +1,14 @@
 from __future__ import annotations
 
 import hashlib
-import json
+import os
 from datetime import datetime, timezone
 
 from fastapi import APIRouter
 
 from catan_bots import available_bots
-from catan_bots.value_network import DEFAULT_VALUE_NETWORK_PATH, checkpoint_serving_ready
+from catan_bots.value_network import DEFAULT_VALUE_NETWORK_PATH, checkpoint_action_schema, checkpoint_feature_schema
+from catan_ml.checkpoint import CheckpointError, decode_checkpoint
 
 router = APIRouter()
 
@@ -20,29 +21,33 @@ def bots() -> dict:
 @router.get("/bots/version")
 def bot_version() -> dict:
     checkpoint = DEFAULT_VALUE_NETWORK_PATH
-    if not checkpoint.exists():
+    try:
+        with checkpoint.open("rb") as stream:
+            raw = stream.read()
+            mtime = os.fstat(stream.fileno()).st_mtime
+    except FileNotFoundError:
         return {
             "bot": "mcts",
             "active_model": "heuristic",
             "version": "heuristic-baseline",
             "serving_ready": False,
             "checkpoint": None,
+            "checkpoint_error": None,
             "updated_at": None,
             "training": {},
         }
 
-    raw = checkpoint.read_bytes()
     digest = hashlib.sha256(raw).hexdigest()[:12]
     try:
-        payload = json.loads(raw.decode("utf-8"))
-        training = payload.get("training", {}) if isinstance(payload, dict) else {}
-        if not isinstance(training, dict):
-            training = {}
-    except (UnicodeDecodeError, json.JSONDecodeError):
-        training = {}
+        metadata, _ = decode_checkpoint(
+            raw, source=checkpoint, features=checkpoint_feature_schema(), actions=checkpoint_action_schema()
+        )
+        training, error = metadata["training"], None
+    except CheckpointError as exc:
+        training, error = {}, str(exc)
 
-    serving_ready = checkpoint_serving_ready(checkpoint)
-    updated_at = datetime.fromtimestamp(checkpoint.stat().st_mtime, timezone.utc).isoformat()
+    serving_ready = training.get("serving_ready") is True
+    updated_at = datetime.fromtimestamp(mtime, timezone.utc).isoformat()
     return {
         "bot": "mcts",
         "active_model": "neural" if serving_ready else "heuristic",
@@ -50,6 +55,7 @@ def bot_version() -> dict:
         "checkpoint_version": digest,
         "serving_ready": serving_ready,
         "checkpoint": str(checkpoint),
+        "checkpoint_error": error,
         "updated_at": updated_at,
         "training": {
             "accepted": training.get("accepted"),

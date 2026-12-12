@@ -22,24 +22,31 @@ async function post(path, body) {
     body: JSON.stringify(body ?? {}),
   });
   if (!res.ok) {
-    const text = await res.text();
-    throw new Error(`${path} failed (${res.status}): ${text}`);
+    const error = await res.json().catch(() => null);
+    const message = typeof error?.detail === "string" ? error.detail : `${path} failed (${res.status})`;
+    throw new Error(message);
   }
   return res.json();
 }
 
-async function get(path) {
-  const res = await fetch(`${BASE}${path}`, { headers: authHeaders() });
+async function get(path, signal) {
+  const res = await fetch(`${BASE}${path}`, { headers: authHeaders(), signal });
   if (!res.ok) {
     const text = await res.text();
-    throw new Error(`${path} failed (${res.status}): ${text}`);
+    throw Object.assign(new Error(`${path} failed (${res.status}): ${text}`), { status: res.status });
   }
   return res.json();
 }
 
-export const newGame = (seed = 0) => post("/games/new", { seed });
-export const applyAction = (state, action) => post("/games/action", { state, action });
-export const botStep = (state) => post("/games/bot-step", { state });
+export const newGame = () => post("/games/new");
+export const listAgents = (signal) => get("/games/agents", signal);
+export const newWatch = (agents, deadline_s) => post("/games/new", { spectator: true, agents, deadline_s });
+export const applyAction = ({ game_id, ply }, action) => post("/games/action", { game_id, ply, action });
+export const botStep = ({ game_id, ply }) => post("/games/bot-step", { game_id, ply });
+export const listReplays = (signal) => get("/replays", signal);
+export const getReplay = (id, signal) => get(`/replays/${encodeURIComponent(id)}`, signal);
+export const getReplayStates = (id, from, to, signal) =>
+  get(`/replays/${encodeURIComponent(id)}/states?from=${from}&to=${to}`, signal);
 
 // Recent completed games for the signed-in user (requires an auth token, see
 // setAuthToken above); returns { games: [] } if signed out or unconfigured.

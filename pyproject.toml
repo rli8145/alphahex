@@ -19,7 +19,15 @@ dependencies = [
 training = [
   "torch>=2.2",
 ]
+dev = [
+  "httpx>=0.27",
+  "pytest>=8",
+]
 
 [tool.setuptools.packages.find]
 where = ["packages"]
-include = ["catan_engine*", "catan_bots*", "catan_api*"]
+include = ["catan_engine*", "catan_bots*", "catan_api*", "catan_eval*", "catan_ml*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = ["slow: long-running checks; skip with -m \"not slow\""]
