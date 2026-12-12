@@ -147,10 +147,21 @@ record the task and inclusive range here.
 | T3.4 | 25040–25059 | `lookahead1` vs `mcts`, fixed work |
 | T3.4 | 25060–25079 | `lookahead2` vs `mcts`, fixed work |
 | T3.4 | 25080–25099 | `lookahead2` vs `mcts`, `--deadline-s 0.1` |
+| T3.3 | 25100–25101 | Self-play telemetry probes (`mcts:widen=1`, `mcts:widen=0`), not arenas. 25102–25199 unused |
+| T3.3 | 25200–25219 | `mcts:widen=1` vs `mcts:widen=0`, fixed work |
+| T3.3 | 25220–25239 | `mcts:widen=1` vs `legacy` and `mcts:widen=0` vs `legacy`, fixed work |
+| T3.3 | 25240–25259 | `mcts:widen=1` vs `lookahead1` and `mcts:widen=0` vs `lookahead1`, fixed work |
+| T3.3 | 25260–25279 | `mcts:widen=1` vs `mcts:widen=0`, `--deadline-s 0.1` |
+| T3.3 | 25280–25299 | `mcts:widen=1` vs `lookahead1` and `mcts:widen=0` vs `lookahead1`, `--deadline-s 0.1` |
+| T3.3 | 25300–25319 | `mcts:widen=1` vs `mcts:widen=0`, `--deadline-s 0.5` |
+| T3.3 | 25320–25359 | Two uncommitted tuning variants vs `mcts:widen=0`, `--deadline-s 0.5` |
+| T3.3 | 25360–25379 | `mcts:widen=1,chance=1` vs `mcts:widen=0`, `--deadline-s 0.5` |
+| T3.3 | 25380–25409 | `mcts:widen=1` vs `mcts:widen=0`, fixed work (extends 25200–25219) |
 | T2.10 | 26000–26009 | T1.8 round robin, fixed work and `--deadline-s 1.5` |
 | T2.10 | 26010–26019 | `mcts`, `lookahead1` and `lookahead2` vs `greedy`, fixed work and `--deadline-s 1.5` |
 
-T2.10 holds 26000–26999; its next free seed is 26020. The next free block starts at 25100.
+The next free block starts at 25410 (T3.3 is done, so 25410–25999 is free). T2.10 holds
+26000–26999; its next free seed is 26020.
 
 The T1.8 pilot's `greedy` and `heuristic`
 results came from agent registry v1 and do not reproduce at registry v2 (T2.5b), which
@@ -161,8 +172,77 @@ nodes, default 0); default play is unchanged from v3, but identities and digests
 Registry v5 (T3.4) adds `lookahead1` and `lookahead2` (`b=` branch limit, default 4):
 one- and two-ply chance-aware lookahead from the seat observation. The arena's
 `--deadline-s` gives both seats the same per-move deadline and is recorded in the run.
+Registry v6 (T3.3) adds the `widen` flag to `heuristic`/`mcts` specs, default 0. `widen=1`
+turns on progressive widening in merit order, first-play urgency for unvisited moves, and
+MAIN priors from candidate scores. It stays opt-in until T3.5 shows a gain at equal time.
+Default play is unchanged from v5: at fixed work the default makes the same decisions as
+the v5 search (the v5 decision goldens). Identities and digests differ because `widen` is
+always listed. Decision telemetry v2 adds `root_child_visits`, `root_coverage`,
+`max_depth` and `mean_depth` for decisions that ran a search.
 [T1.8 pilot report](baselines/pilot-post-bank.md)
 · [T2.10 final-rules pilot report](baselines/pilot-final-rules.md)
+
+### T3.3 expansion and selection
+
+`mcts:widen=1` (progressive widening by merit, first-play urgency, MAIN score priors) is
+compared with `mcts:widen=0`, the default and v5 search. When these runs were made,
+`widen=1` was the branch default and the arena specs read plain `mcts`. They are relabelled
+here. After the runs, `widen=0` was kept as the default pending T3.5. Every block has 20 or
+30 seed pairs with both seat orders and is **exploratory**. Intervals are 95% paired
+bootstrap intervals. Latency is MAIN p50 / p95 in milliseconds (A / B). Runs marked *
+shared the 12-CPU machine with another arena or the test suite, so their latency is
+inflated. Under a deadline that load also causes extra fallbacks.
+
+| Agent A vs agent B | Seeds | Budget | Pairs | A score | 95% interval | W-D-L | A latency | B latency | Deadline fallbacks |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `mcts:widen=1` vs `mcts:widen=0` | 25200–25219 | fixed work | 20 | 57.5% | 45.0%–70.0% | 23-0-17 | 40 / 383 | 34 / 356 | 0 |
+| `mcts:widen=1` vs `mcts:widen=0` | 25380–25409 | fixed work | 30 | 46.7% | 33.3%–60.0% | 28-0-32 | 48 / 493 | 44 / 448 | 0 |
+| `mcts:widen=1` vs `legacy` * | 25220–25239 | fixed work | 20 | 70.0% | 57.5%–82.5% | 28-0-12 | 43 / 436 | 35 / 1112 | 0 |
+| `mcts:widen=0` vs `legacy` * | 25220–25239 | fixed work | 20 | 65.0% | 50.0%–80.0% | 26-0-14 | 27 / 267 | 26 / 638 | 0 |
+| `mcts:widen=1` vs `lookahead1` * | 25240–25259 | fixed work | 20 | 42.5% | 30.0%–57.5% | 17-0-23 | 37 / 429 | 3 / 31 | 0 |
+| `mcts:widen=0` vs `lookahead1` * | 25240–25259 | fixed work | 20 | 37.5% | 25.0%–52.5% | 15-0-25 | 34 / 410 | 4 / 45 | 0 |
+| `mcts:widen=1` vs `mcts:widen=0` * | 25260–25279 | `--deadline-s 0.1` | 20 | 47.5% | 31.2%–63.7% | 18-2-20 | 90 / 97 | 90 / 93 | 409 |
+| `mcts:widen=1` vs `lookahead1` * | 25280–25299 | `--deadline-s 0.1` | 20 | 20.0% | 10.0%–30.0% | 8-0-32 | 90 / 109 | 3 / 34 | 370 |
+| `mcts:widen=0` vs `lookahead1` | 25280–25299 | `--deadline-s 0.1` | 20 | 47.5% | 37.5%–55.0% | 19-0-21 | 90 / 91 | 3 / 24 | 50 |
+| `mcts:widen=1` vs `mcts:widen=0` | 25300–25319 | `--deadline-s 0.5` | 20 | 40.0% | 27.5%–52.5% | 16-0-24 | 450 / 451 | 450 / 452 | 41 |
+| `mcts:widen=1,chance=1` vs `mcts:widen=0` | 25360–25379 | `--deadline-s 0.5` | 20 | 32.5% | 17.5%–47.5% | 13-0-27 | 450 / 452 | 450 / 452 | 44 |
+
+Pooled over the 50 fixed-work pairs, `mcts:widen=1` scores 51.0% against `mcts:widen=0` (95%
+interval 41.0%–60.0%), so no difference is measured at the served fixed budget. Against
+`legacy` and `lookahead1` the new search scores 5 points above the old on the same
+seeds, which is within noise. At equal time the evidence leans against the change:
+47.5% at 0.1 s and 40.0% at 0.5 s. Neither interval excludes 50%.
+
+The 0.1 s `lookahead1` comparisons are not comparable with each other. The `widen=1` run
+shared the machine with another arena and fell back to the first legal action 370
+times, against 50 for the `mcts:widen=0` run. That includes 21 of 80 setup settlements.
+Under shared load at 0.1 s (25260–25279), both MCTS variants miss the deadline on
+3–4% of MAIN moves and 13 of 80 setup settlements each. The new search's rate is 4.4%,
+against 3.3% for the old. Without load, `mcts:widen=0` misses about 1% of MAIN moves at
+0.1 s. Small-budget deadline margins under load are a T2.9 follow-up.
+
+Two variants were tried at 0.5 s and not adopted. Uniform priors at the MAIN root scored
+45.0% (seeds 25320–25339). Playing the most-visited root child once the root has
+2 × children visits scored 40.0% (seeds 25340–25359). Enabling chance nodes with
+widening also lowered the score (32.5%, above). A likely cause, not yet confirmed: at
+0.5 s the new search plays a MAIN root child other than its most visited in 54% of
+decisions, against 6% for `widen=0`. The final choice compares Q values that mix one
+static preview with very unequal rollout counts.
+
+Search-shape telemetry from the arena replays, for decisions that ran a search. The
+depth > 1 result at the default budget is for `widen=1`, which is opt-in and off by default
+pending T3.5. The default search is the `widen=0` rows:
+
+| Budget | Search | Phase | Decisions | Iterations | Max depth | Max depth > 1 | Mean depth | Root coverage |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| fixed work (25200–25219) | `widen=1` | MAIN | 2576 | 5.9 | 2.79 | 87% | 1.77 | 0.48 |
+| fixed work (25200–25219) | `widen=0` | MAIN | 2308 | 5.6 | 1.48 | 37% | 1.17 | 0.77 |
+| fixed work (25200–25219) | `widen=1` | setup and robber | 513 | 12.6 | 3.56 | 100% | 1.95 | 0.57 |
+| fixed work (25200–25219) | `widen=0` | setup and robber | 520 | 12.6 | 2.12 | 100% | 1.28 | 1.00 |
+| 0.1 s (25260–25279) | `widen=1` | MAIN | 2156 | 9.9 | 3.91 | 88% | 2.26 | 0.61 |
+| 0.1 s (25260–25279) | `widen=0` | MAIN | 2172 | 10.2 | 2.45 | 67% | 1.61 | 0.85 |
+| 0.5 s (25300–25319) | `widen=1` | MAIN | 2133 | 54.9 | 9.11 | 100% | 4.55 | 0.92 |
+| 0.5 s (25300–25319) | `widen=0` | MAIN | 2343 | 47.5 | 5.04 | 96% | 2.98 | 0.99 |
 
 ### T2.5b observation-based agents
 

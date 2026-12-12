@@ -272,7 +272,7 @@ def test_agent_identity_is_stable_and_json_serializable():
     assert json.loads(json.dumps(identity)) == identity
     assert identity["registry_version"] == AGENT_REGISTRY_VERSION
     assert identity["name"] == agent.name == "heuristic"
-    assert identity["spec"] == "heuristic:b=3,chance=0,d=6,discard=1,it=8,roads=0"
+    assert identity["spec"] == "heuristic:b=3,chance=0,d=6,discard=1,it=8,roads=0,widen=0"
     assert agent.requested_spec == "Heuristic:it=8,b=3,discard=1,roads=0"
     assert identity["config"] == agent.config
     assert identity["config"]["iterations"] == 8
@@ -293,7 +293,7 @@ def test_greedy_model_digest_distinguishes_registry_versions():
 def test_heuristic_specs_normalize_defaults_and_leading_zeroes():
     default = create_agent("heuristic").describe()
     discard = int(mcts_bot.DEFAULT_HEURISTIC_OPTIONS.discard)
-    assert default["spec"] == f"heuristic:b=6,chance=0,d=6,discard={discard},it=4,roads=1"
+    assert default["spec"] == f"heuristic:b=6,chance=0,d=6,discard={discard},it=4,roads=1,widen=0"
     assert create_agent(" Heuristic:it=004 , d=06,b=006 ").describe() == default
 
 
@@ -522,3 +522,22 @@ def test_chance_flag_is_pinned_in_spec_and_digest(name):
     assert on["config"]["heuristic_options"]["chance"] is True
     with pytest.raises(ValueError, match="must be 0 or 1"):
         create_agent(f"{name}:chance=2")
+
+
+@pytest.mark.usefixtures("no_live_checkpoint")
+@pytest.mark.parametrize("name", ["heuristic", "mcts", "optimal"])
+def test_widen_flag_is_pinned_in_spec_and_digest(name):
+    # Registry v6: T3.3 expansion and selection is opt-in (widen=0 by default, the v5
+    # search) and always listed, so widened identities and digests are distinct.
+    default = create_agent(name).describe()
+    on = create_agent(f"{name}:widen=1").describe()
+    off = create_agent(f"{name}:widen=0").describe()
+    assert default == off
+    assert "widen=1" in on["spec"] and "widen=0" in off["spec"]
+    assert on["model_digest"] != off["model_digest"]
+    for identity in (off, on):
+        assert create_agent(identity["spec"]).describe() == identity  # round-trips
+    assert off["config"]["heuristic_options"]["widen"] is False
+    assert on["config"]["heuristic_options"]["widen"] is True
+    with pytest.raises(ValueError, match="must be 0 or 1"):
+        create_agent(f"{name}:widen=2")

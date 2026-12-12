@@ -9,6 +9,19 @@ expectations over small branches. By default tree expansion stores one resolved 
 per chance action and only dev-card buys are previewed by expectation. Simulated opponents score their own candidates from their own information (buyer
 pools, VP-masked evaluation and NN features).
 
+Expansion and selection (T3.3, ``HeuristicOptions.widen``, opt-in with spec flag ``widen=1``
+until T3.5 shows a gain at equal time): a node's lazily expanded decision children are
+added best merit first (prior; MAIN heuristic priors become a softmax of the candidate
+scores) and only while progressive widening allows (``ceil(k * sqrt(n + 1))`` children
+after n visits). The next candidate competes in PUCT selection with revisits of the existing
+children, valued at a first-play urgency (the parent's mean for its chooser, minus a small
+reduction), so the tree deepens on good lines instead of giving every candidate one rollout
+first. The MAIN root is still expanded eagerly (every candidate gets a child with a static
+evaluation), and chance outcomes still follow their sampling law. By default (``widen=0``)
+the search is the earlier expand-all-first search with uniform MAIN priors: identical
+decisions at fixed work (the v5 decision goldens). Every searched decision reports root
+visits, root coverage and tree depth (decision telemetry v2).
+
 Known limitation (opponent omniscience / strategy fusion): the search is perfect-
 information MCTS on one determinized world. Simulated opponents choose by 1 - Q, and Q is
 the searching seat's reward in that world, which includes the searcher's exact hidden
@@ -28,6 +41,7 @@ Re-determinizing the hidden part on every traversal is part of the ISMCTS follow
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import heapq
 import itertools
@@ -148,6 +162,23 @@ _DEADLINE_MARGIN_MAX_S = 0.1
 # Iteration ceiling in deadline mode (the clock, not this, normally ends the search).
 _DEADLINE_MODE_MAX_ITERATIONS = 100_000
 
+# --- Expansion and selection (T3.3) ---------------------------------------------------------
+# Progressive widening: a node visited n times may hold up to ceil(k * sqrt(n + 1)) children.
+# The next unexpanded candidate (best merit first) competes in selection with the existing
+# children, valued at the first-play urgency (FPU) below, instead of every candidate being
+# expanded before any revisit. The root widens faster: its first choice matters most.
+_ROOT_WIDENING = 2.0
+_INNER_WIDENING = 1.0
+_WIDENING_EXPONENT = 0.5
+# FPU: an unvisited child is valued at its parent's mean (from the chooser's side) minus this
+# reduction times sqrt(prior mass already visited), so unexplored moves look slightly worse
+# than the line being played (Leela-style).
+_FPU_REDUCTION = 0.1
+# MAIN-phase heuristic priors (no policy network): softmax of the candidate scores at this
+# temperature (score units: a VP is worth ~18), mixed with a uniform floor.
+_MAIN_PRIOR_TEMPERATURE = 2.0
+_MAIN_PRIOR_UNIFORM = 0.25
+
 
 class _DeadlineReached(BaseException):
     """Raised inside search once the soft per-move deadline has passed.
@@ -231,6 +262,30 @@ class _Decision:
     policy: dict[str, float] | None = None
     root_evaluations: dict[Any, dict[str, Any]] | None = None
     search_root: _Node | None = None
+    # Tree-shape telemetry (T3.3): the root's candidates and, per completed iteration, the
+    # decision depth of the node its rollout started from.
+    root_candidates: list[tuple[Action, float]] | None = None
+    depth_total: int = 0
+    depth_max: int = 0
+
+    def search_shape(self) -> dict[str, Any]:
+        """root_child_visits, root_coverage, max_depth and mean_depth (telemetry v2); empty when
+        no tree search ran."""
+        root = self.root
+        if root is None or not self.root_candidates:
+            return {}
+        visits = {action_key(child.action): child.visits for child in root.children if child.action is not None}
+        root_visits = [
+            {"action": action.to_dict(), "visits": int(visits.get(action_key(action), 0))}
+            for action, _prior in self.root_candidates
+        ]
+        visited = sum(1 for item in root_visits if item["visits"] > 0)
+        return {
+            "root_child_visits": root_visits,
+            "root_coverage": visited / len(root_visits),
+            "max_depth": self.depth_max,
+            "mean_depth": self.depth_total / self.iterations if self.iterations else 0.0,
+        }
 
     def record_policy(self, distribution: dict[str, float] | None) -> None:
         self.policy = distribution or None
@@ -367,15 +422,16 @@ class MCTSBot(Bot):
         iterations, stopped_by_deadline, proven_win (the action wins on the spot, so a
         runner may accept it even past the deadline), determinize_fallback (the search
         could not determinize the seat's observation; should never be true),
-        policy_target and policy_distribution. Times are ``time.perf_counter()`` seconds.
+        policy_target and policy_distribution. Decisions that ran a tree search also report
+        root_child_visits, root_coverage, max_depth and mean_depth (decision telemetry v2).
+        Times are ``time.perf_counter()`` seconds.
         """
         snapshot = self._last_decision_info
         if snapshot is None:
             return None
-        info = dict(snapshot)
-        if info.get("policy_distribution") is not None:
-            info["policy_distribution"] = dict(info["policy_distribution"])
-        return info
+        # A deep copy: callers may mutate what they get (nested root_child_visits included)
+        # without changing the published snapshot.
+        return copy.deepcopy(snapshot)
 
     def reset_deadline_stats(self) -> None:
         with self._stats_lock:
@@ -389,27 +445,30 @@ class MCTSBot(Bot):
         start: float,
         deadline: float | None,
     ) -> None:
-        end = time.perf_counter()
         phase = decision.phase or observation.get("phase")
         if phase is None:
             seat_observation = _seat_observation(observation)
             phase = seat_observation["phase"] if seat_observation is not None else "UNKNOWN"
         phase = str(phase)
-        overshoot = None if deadline is None else max(0.0, end - deadline)
         info: dict[str, Any] = {
             "phase": phase,
             "mode": "fixed" if deadline is None else "deadline",
             "legal_actions": len(legal_actions),
-            "elapsed_s": end - start,
-            "budget_s": None if deadline is None else deadline - start,
-            "overshoot_s": overshoot,
             "iterations": decision.iterations,
             "stopped_by_deadline": decision.stopped_by_deadline,
             "proven_win": decision.proven_win,
             "determinize_fallback": decision.determinize_fallback,
             "policy_target": max(decision.policy.items(), key=lambda item: item[1])[0] if decision.policy else None,
             "policy_distribution": dict(decision.policy) if decision.policy else None,
+            **decision.search_shape(),
         }
+        # Read the clock only once the payload (including search_shape) is built, so the
+        # reported elapsed time and overshoot cover all of the decision's work.
+        end = time.perf_counter()
+        overshoot = None if deadline is None else max(0.0, end - deadline)
+        info["elapsed_s"] = end - start
+        info["budget_s"] = None if deadline is None else deadline - start
+        info["overshoot_s"] = overshoot
         self._record_policy(decision.policy)
         self.last_root_evaluations = decision.root_evaluations
         self.last_search_root = decision.search_root
@@ -516,31 +575,60 @@ class MCTSBot(Bot):
         # Candidates come best heuristic score first: the fallback if time runs out now.
         decision.fallback = root_candidates[0][0]
 
+        decision.root_candidates = root_candidates
         if state.phase == Phase.MAIN:
             root = self._evaluated_root(decision, state, player_id, root_candidates, rng)
         else:
-            # Setup and robber roots keep the original lazy, list-order expansion.
-            root = _Node(state=state.clone(), player_id=player_id, untried_actions=list(root_candidates), chooser=player_id)
+            # Setup and robber roots expand lazily, best merit first (progressive widening
+            # with ``widen``; otherwise every candidate is expanded before any revisit).
+            root = _Node(state=state.clone(), player_id=player_id, untried_actions=_by_merit(root_candidates), chooser=player_id)
             decision.root = root
         iterations = _DEADLINE_MODE_MAX_ITERATIONS if deadline_mode else max(0, budget.iterations)
+        widen = self.heuristic_options.widen
         for _ in range(iterations):
             _check_deadline()
             node = root
             search_state = state.clone_for_search()
-            fresh = False
+            depth = 0  # decision plies below the root; a chance outcome is not a ply
 
             while True:
+                # Every descent step may select, sample or expand: stop at the soft deadline
+                # here too, not only between iterations.
+                _check_deadline()
                 if node.chance_law is not None:
                     # Chance node: draw this visit's outcome (no frozen outcomes).
                     node, created = self._chance_step(node, player_id, rng)
                     search_state = node.state.clone_for_search()
                     if created:
-                        fresh = True
                         break
                     continue
-                if node.untried_actions or not node.children:
+                if search_state.phase == Phase.GAME_OVER or not (node.untried_actions or node.children):
                     break
-                node = node.select_child(self.exploration, rng)
+                if not widen and node.untried_actions:
+                    child = None  # widen=0: expand every candidate before any revisit
+                else:
+                    child = node.select_child(
+                        self.exploration,
+                        rng,
+                        widening=(_ROOT_WIDENING if node is root else _INNER_WIDENING) if widen else None,
+                        fpu=widen,
+                    )
+                depth += 1
+                if child is None:
+                    # Expansion won the selection: add the best-merit untried candidate and
+                    # roll out from it.
+                    action, prior = node.untried_actions.pop(0)
+                    law = _chance_law(search_state, action) if _chance_nodes() else None
+                    if law is None:
+                        search_state = _apply(search_state, action, rng)
+                        child_candidates, child_chooser = self._expansion_candidates(search_state, player_id, rng)
+                        node = node.add_child(action, prior, search_state, child_candidates, child_chooser)
+                    else:
+                        chance_node = node.add_chance_child(action, prior, search_state, law)
+                        node, _created = self._chance_step(chance_node, player_id, rng)
+                        search_state = node.state.clone_for_search()
+                    break
+                node = child
                 if node.chance_law is not None:
                     continue
                 search_state = node.state.clone_for_search()
@@ -549,22 +637,9 @@ class MCTSBot(Bot):
                     # now and roll out from it, like a newly expanded child.
                     node.pending_expansion = False
                     if search_state.phase != Phase.GAME_OVER:
-                        node.untried_actions, node.chooser = self._expansion_candidates(search_state, player_id, rng)
-                    fresh = True
+                        candidates, node.chooser = self._expansion_candidates(search_state, player_id, rng)
+                        node.untried_actions = _by_merit(candidates)
                     break
-
-            if not fresh and node.untried_actions and search_state.phase != Phase.GAME_OVER:
-                index = max(range(len(node.untried_actions)), key=lambda i: node.untried_actions[i][1])
-                action, prior = node.untried_actions.pop(index)
-                law = _chance_law(search_state, action) if _chance_nodes() else None
-                if law is None:
-                    search_state = _apply(search_state, action, rng)
-                    child_candidates, child_chooser = self._expansion_candidates(search_state, player_id, rng)
-                    node = node.add_child(action, prior, search_state, child_candidates, child_chooser)
-                else:
-                    chance_node = node.add_chance_child(action, prior, search_state, law)
-                    node, _created = self._chance_step(chance_node, player_id, rng)
-                    search_state = node.state.clone_for_search()
 
             reward = _rollout(
                 search_state,
@@ -580,6 +655,8 @@ class MCTSBot(Bot):
                 node.value += reward
                 node = node.parent
             decision.iterations += 1
+            decision.depth_total += depth
+            decision.depth_max = max(decision.depth_max, depth)
 
         decision.search_root = root
         decision.root_evaluations = {
@@ -678,6 +755,7 @@ class MCTSBot(Bot):
         winner). Visit frequencies then follow the joint draw x re-deal law. Hidden cards
         have no other public effect until a win reveals them.
         """
+        _check_deadline()
         outcome = _sample_outcome(chance_node.chance_law, rng)
         child_state = _apply_outcome(chance_node.state, chance_node.action, outcome, rng)
         key = (outcome, child_state.winner)
@@ -818,7 +896,7 @@ class _Node:
             action=action,
             prior=prior,
             parent=self,
-            untried_actions=list(candidates),
+            untried_actions=_by_merit(candidates),
             chooser=chooser,
         )
         self.children.append(child)
@@ -839,23 +917,40 @@ class _Node:
             player_id=self.player_id,
             action=self.action,
             parent=self,
-            untried_actions=list(candidates),
+            untried_actions=_by_merit(candidates),
             chooser=chooser,
         )
         self.outcome_children[outcome] = child
         self.children.append(child)
         return child
 
-    def select_child(self, exploration: float, rng: random.Random) -> _Node:
-        # PUCT-style selection: the policy prior steers exploration instead of
-        # only ordering candidate moves. Q is root-relative, so a node whose chooser is
-        # the opponent selects on 1 - Q (the opponent maximizes its own value).
+    def select_child(
+        self, exploration: float, rng: random.Random, *, widening: float | None = None, fpu: bool = True
+    ) -> _Node | None:
+        """PUCT selection among the children and, while widening allows, the next untried
+        candidate. Returns the chosen child, or None when expanding that candidate wins.
+
+        The policy prior steers exploration instead of only ordering candidate moves. Q is
+        root-relative, so a node whose chooser is the opponent selects on 1 - Q (the
+        opponent maximizes its own value). A child without any visit or static evaluation,
+        and the untried candidate, are valued at the first-play urgency (``_fpu``); with
+        ``fpu=False`` (pre-T3.3 search) such a child keeps the dormant ``q()`` of 0.5.
+
+        ``widening`` (None: no untried candidate is considered) caps the children at
+        ``ceil(widening * sqrt(visits + 1))``: revisits and expansion compete, instead of
+        every candidate being expanded once before any revisit.
+        """
         sqrt_parent = math.sqrt(max(1, self.visits))
         opponent_chooses = self.chooser is not None and self.chooser != self.player_id
+        urgency: float | None = None
         best_score = -float("inf")
-        best_children: list[_Node] = []
+        best_children: list[_Node | None] = []
         for child in self.children:
-            exploit = 1.0 - child.q() if opponent_chooses else child.q()
+            if fpu and child.visits == 0 and child.initial_value is None:
+                urgency = self._fpu(opponent_chooses) if urgency is None else urgency
+                exploit = urgency
+            else:
+                exploit = 1.0 - child.q() if opponent_chooses else child.q()
             explore = exploration * child.prior * sqrt_parent / (1 + child.visits)
             score = exploit + explore
             if score > best_score:
@@ -863,7 +958,39 @@ class _Node:
                 best_children = [child]
             elif score == best_score:
                 best_children.append(child)
+        if (
+            widening is not None
+            and self.untried_actions
+            and len(self.children) < _widening_limit(self.visits, widening)
+        ):
+            urgency = self._fpu(opponent_chooses) if urgency is None else urgency
+            score = urgency + exploration * self.untried_actions[0][1] * sqrt_parent
+            if score > best_score:
+                return None
+            if score == best_score:
+                best_children.append(None)
+        if not best_children:
+            return None
         return rng.choice(best_children)
+
+    def _fpu(self, opponent_chooses: bool) -> float:
+        """First-play urgency: this node's mean value for its chooser, reduced by the share
+        of prior already explored (unexplored moves are assumed slightly worse)."""
+        mean = self.q()
+        if opponent_chooses:
+            mean = 1.0 - mean
+        visited_prior = sum(child.prior for child in self.children if child.visits > 0)
+        return mean - _FPU_REDUCTION * math.sqrt(max(0.0, visited_prior))
+
+
+def _widening_limit(visits: int, widening: float) -> int:
+    """How many children a node visited ``visits`` times may hold (progressive widening)."""
+    return max(1, math.ceil(widening * (visits + 1) ** _WIDENING_EXPONENT))
+
+
+def _by_merit(candidates: list[tuple[Action, float]]) -> list[tuple[Action, float]]:
+    """Candidates in expansion order: highest prior first, ties in candidate (score) order."""
+    return sorted(candidates, key=lambda item: -item[1])
 
 
 def _final_root_choice(children: list[_Node]) -> _Node:
@@ -1504,8 +1631,27 @@ def _candidates_with_priors(
     # Rank and weigh actions for whoever actually chooses here, not the searching player.
     chooser = _chooser(state, legal_actions, default=player_id)
     policy_probs = _policy_probs(state, value_network, chooser) if len(legal_actions) > 1 else None
-    actions = _candidate_actions(state, chooser, legal_actions, branch_limit, weights, value_network, rng, policy_probs)
-    return _priors_for(state, chooser, actions, value_network, len(legal_actions) > 1, policy_probs=policy_probs)
+    merit = None
+    if state.phase == Phase.MAIN and _HEURISTIC_OPTIONS.get().widen:
+        # Same candidates as _candidate_actions; keep their scores as the heuristic merit.
+        scored = _scored_main_candidates(state, chooser, legal_actions, branch_limit, weights, value_network, rng, policy_probs)
+        actions = [item.action for item in scored]
+        merit = _score_priors([item.score for item in scored])
+    else:
+        actions = _candidate_actions(state, chooser, legal_actions, branch_limit, weights, value_network, rng, policy_probs)
+    return _priors_for(state, chooser, actions, value_network, len(legal_actions) > 1, policy_probs=policy_probs, merit=merit)
+
+
+def _score_priors(scores: list[float]) -> list[float]:
+    """MAIN-phase heuristic priors (T3.3): a softmax of the candidates' preview scores mixed
+    with a uniform floor, so widening and PUCT follow merit instead of uniform priors."""
+    if not scores:
+        return []
+    top = max(scores)
+    weights = [math.exp((score - top) / _MAIN_PRIOR_TEMPERATURE) for score in scores]
+    total = sum(weights)
+    uniform = 1.0 / len(scores)
+    return [(1.0 - _MAIN_PRIOR_UNIFORM) * weight / total + _MAIN_PRIOR_UNIFORM * uniform for weight in weights]
 
 
 def _priors_for(
@@ -1516,16 +1662,24 @@ def _priors_for(
     use_policy: bool = True,
     *,
     policy_probs: dict[str, float] | None = None,
+    merit: list[float] | None = None,
 ) -> list[tuple[Action, float]]:
-    """Priors for already-chosen candidates: NN policy when available, else heuristic."""
+    """Priors for already-chosen candidates: NN policy when available, else heuristic
+    (``merit``, the MAIN score priors, when given)."""
+
+    def heuristic() -> list[tuple[Action, float]]:
+        if merit is not None:
+            return list(zip(actions, merit, strict=True))
+        return _heuristic_priors(state, chooser, actions)
+
     if policy_probs is None and use_policy and value_network is not None:
         policy_probs = _policy_probs(state, value_network, chooser)
     if policy_probs is None:
-        return _heuristic_priors(state, chooser, actions)
+        return heuristic()
     raw = [_action_prior(action, policy_probs) for action in actions]
     total = sum(raw)
     if total <= 0.0:
-        return _heuristic_priors(state, chooser, actions)
+        return heuristic()
     return [(action, prior / total) for action, prior in zip(actions, raw, strict=True)]
 
 
