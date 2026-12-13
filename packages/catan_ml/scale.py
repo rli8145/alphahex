@@ -43,7 +43,7 @@ def protocol_for(plan):
 
 def make_plan(cycle, history, gen_workers, panel_workers, sha, started_ns, *, first=None):
     i = cycle - 2
-    if not 0 <= i < 24 or i != len(history):
+    if not 0 <= i < 10 or i != len(history):
         raise ValueError("nonconsecutive cycle or exhausted seed allocation")
     if not 1 <= gen_workers <= 12 or not 1 <= panel_workers <= 8:
         raise ValueError("use 1-12 generation and 1-8 panel workers")

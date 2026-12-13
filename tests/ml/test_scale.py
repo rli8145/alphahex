@@ -21,7 +21,7 @@ def plan(n=2, history=None):
 
 def test_blocks_and_window():
     history, used = [], set()
-    for n in range(2, 26):
+    for n in range(2, 12):
         p = plan(n, history)
         assert p["replay_cycles"] == list(range(max(n-1, 2), n+1))
         for stage in p["blocks"]:
@@ -32,14 +32,14 @@ def test_blocks_and_window():
             assert not used.intersection(block)
             used.update(block)
             if stage in ("train", "eval", "val", "probe"):
-                assert all(s in ML_SCALE_SEEDS for s in block)
+                assert all(s in ML_SCALE_SEEDS and s < 1100000 for s in block)
             elif stage == "confirmation":
                 assert block <= set(SUITES["heldout2"]) and max(block) < 24000
             else:
                 assert block <= set(SUITES["dev2"])
         history.append({"lineage": {"promotions": []}, "confirmation": {}})
     with pytest.raises(ValueError):
-        plan(26, history)
+        plan(12, history)
     assert scale.make_plan(2, [], 12, 6, "abc", 1)["gen_workers"] == 12
     with pytest.raises(ValueError):
         scale.make_plan(2, [], 13, 6, "abc", 1)
