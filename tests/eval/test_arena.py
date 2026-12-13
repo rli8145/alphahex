@@ -397,6 +397,11 @@ def test_arena_suites_are_pairwise_disjoint_and_clear_of_pilot_training_seeds():
     assert all(set(seeds).isdisjoint(range(50_000, 70_000)) for seeds in suites)
 
 
+def test_scale_training_block_excluded_from_every_suite():
+    assert arena.ML_SCALE_SEEDS == range(1_000_000, 2_000_000)
+    assert all(seed not in arena.ML_SCALE_SEEDS for suite in arena.SUITES.values() for seed in suite)
+
+
 def test_dev2_cli_writes_paired_games_and_versioned_summary(tmp_path):
     output = tmp_path / "dev2"
     assert arena.SUITES["dev"] == tuple(range(10_000, 10_500))
