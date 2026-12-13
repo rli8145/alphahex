@@ -13,7 +13,7 @@ from ._validation import load_json
 from .cycle_arena import healthy
 from .cycle_fit import supported
 from .diagnostic_games import ROOT, collect, config
-from .heldout import FINAL, FIRST, PAIRS, claim_for, next_confirmation
+from .heldout import FINAL, FIRST, PAIRS, claim_for, ensure_ledger, next_confirmation
 from .leaf import digest, load_models
 from .phase2_fit import fit_cycle
 from .scale import (
@@ -69,7 +69,7 @@ def verify_report(root, report, history):
             if stage in ("confirmation", "final"):
                 # The ledger must outlive every summary that depends on it.
                 first = plan["blocks"][stage][0]
-                path = root.parent.parent / "heldout" / f"{first}.json"
+                path = ensure_ledger(root.parent.parent) / f"{first}.json"
                 claim = claim_for(plan, stage, row["specs"], row["agents"])
                 if not path.exists() or path.read_bytes() != encode(claim):
                     raise ValueError("held-out reservation missing or changed")
@@ -122,6 +122,7 @@ def run(n):
     sha, dirty = _engine_git_info()
     if not sha or dirty is not False:
         raise ValueError("run from a clean committed checkout")
+    ensure_ledger(ROOT.parent)
     path = root / "plan.json"
     if path.exists():
         prior = checked(path, CyclePlan, PHASE2_PLAN_VERSION)

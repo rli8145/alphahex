@@ -5,12 +5,27 @@ import os
 from uuid import uuid4
 
 from ._validation import load_json
-from .scale_contract import RESERVATION_VERSION, Reservation
+from .scale_contract import GENESIS_VERSION, RESERVATION_VERSION, LedgerGenesis, Reservation
 from .self_play import atomic, encode
 
 FIRST = 20992
 FINAL = 24000
 PAIRS = 123
+GENESIS = LedgerGenesis(version=GENESIS_VERSION, first=FIRST, final=FINAL, pairs=PAIRS)
+
+
+def ensure_ledger(base):
+    """Only a fresh series may initialize a ledger. Never rebuild it from cycle reports."""
+    ledger = base / "heldout"
+    header = ledger / "genesis.json"
+    if not ledger.exists():
+        if any(p.is_dir() for p in (base / "phase2").glob("cycle*")):
+            raise ValueError("missing held-out ledger for existing phase 2 cycles")
+        ledger.mkdir(parents=True)
+        atomic(header, encode(GENESIS))
+    if not header.is_file() or header.read_bytes() != encode(GENESIS):
+        raise ValueError("missing or changed held-out genesis")
+    return ledger
 
 
 def _check(doc):
@@ -31,7 +46,10 @@ def _check(doc):
 def next_confirmation(base):
     """Never fill a gap in the ledger, even after an archived or abandoned cycle."""
     start = FIRST
-    for path in (base / "heldout").glob("*.json"):
+    ledger = ensure_ledger(base)
+    for path in ledger.glob("*.json"):
+        if path.name == "genesis.json":
+            continue
         doc = _check(load_json(path.read_bytes()))
         if path.stem != str(doc["first"]):
             raise ValueError("misplaced reservation")
@@ -58,7 +76,7 @@ def reserve(base, plan, stage, specs, identities):
     """
     claim = claim_for(plan, stage, specs, identities)
     first = claim["first"]
-    ledger = base / "heldout"
+    ledger = ensure_ledger(base)
     path = ledger / f"{first}.json"
     if not path.exists():
         if stage == "confirmation" and first != next_confirmation(base):

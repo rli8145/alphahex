@@ -272,3 +272,35 @@ def test_phase_two_infrastructure_fault_does_not_count(tmp_path, monkeypatch):
     monkeypatch.setattr(scale, "play", lambda *args: dict(fake_play(*args), verified=0))
     with pytest.raises(ValueError, match="pause"):
         scale.evaluate(tmp_path, p, {}, [])
+
+
+@pytest.mark.parametrize("damage", ["ledger", "header", "changed"])
+def test_missing_genesis_blocks_planning_resume_and_claim(tmp_path, monkeypatch, damage):
+    from catan_ml import heldout, phase2
+
+    base = tmp_path / "phase2"
+    monkeypatch.setattr(phase2, "ROOT", base)
+    monkeypatch.setattr(phase2, "_engine_git_info", lambda: ("abc", False))
+    assert heldout.next_confirmation(tmp_path) == 20992
+    ledger = tmp_path / "heldout"
+    header = ledger / "genesis.json"
+    assert header.read_bytes() == encode(heldout.GENESIS)
+    p = phase2.make_plan(4, "abc", 1, 20992)
+    atomic(base / "cycle4" / "plan.json", encode(p))
+    heldout.reserve(tmp_path, p, "confirmation", ["a", "b"], [{}, {}])
+    if damage == "ledger":
+        ledger.rename(tmp_path / "not-copied")
+    elif damage == "header":
+        header.unlink()
+    else:
+        atomic(header, encode(dict(heldout.GENESIS, first=123)))
+    with pytest.raises(ValueError, match="held-out"):
+        heldout.next_confirmation(tmp_path)
+    with pytest.raises(ValueError, match="held-out"):
+        phase2.run(4)
+    for stage in ("confirmation", "final"):
+        with pytest.raises(ValueError, match="held-out"):
+            heldout.reserve(tmp_path, p, stage, ["a", "b"], [{}, {}])
+    assert not (ledger / "24000.json").exists()
+    if damage == "ledger":
+        assert not ledger.exists()
