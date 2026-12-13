@@ -85,7 +85,7 @@ def _game(job):
     recorder = _recorder(seed)
     actors = [_NeuralActor(settings) if _hooks else Actor() for _ in range(2)]
     game, result = _collect(recorder, actors, turns)
-    _validate(game, recorder.game, actors[0].describe())
+    _validate(game, _recorder(seed).game, actors[0].describe())
     atomic(root / f"{seed}.json.gz", gzip.compress(encode(game), compresslevel=2, mtime=0))
     return result.truncated, [d.latency_s for d in result.decisions]
 

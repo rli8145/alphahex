@@ -90,6 +90,19 @@ def test_profile_seeds_and_inference_guards(tmp_path):
         compute._recorder(65000)
 
 
+def test_profile_rejects_mutated_recorder_metadata_before_write(tmp_path, monkeypatch):
+    collect = compute._collect
+
+    def corrupt_game_id(recorder, actors, turns):
+        recorder.game["game_id"] = "wrong-game"
+        return collect(recorder, actors, turns)
+
+    monkeypatch.setattr(compute, "_collect", corrupt_game_id)
+    with pytest.raises(ValueError, match="mismatched game"):
+        compute._game((tmp_path, 64999, {}, 1))
+    assert not (tmp_path / "64999.json.gz").exists()
+
+
 def test_profile_shard_and_neural_provenance(tmp_path, monkeypatch):
     job = tmp_path, 64999, {}, 1
     capped, seconds = compute._game(job)
