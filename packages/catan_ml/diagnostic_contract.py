@@ -55,3 +55,15 @@ class FitRecord(TypedDict):
     seconds: float
     curve: list[dict]
     metrics: dict
+
+
+PROBE_VERSION = 1
+
+
+class ProbeRecord(TypedDict):
+    """One board of matched fixed-work decisions, pinned to shard and policy."""
+
+    version: int
+    seed: int
+    source_sha256: str
+    decisions: list[dict]

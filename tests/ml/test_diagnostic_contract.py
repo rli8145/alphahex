@@ -22,3 +22,9 @@ def test_fit_record():
                       file_sha256="b"*64, seconds=1., curve=[], metrics={})
     assert doc.keys() == c.FitRecord.__required_keys__
     assert json.loads(json.dumps(doc))["version"] == c.FIT_VERSION
+
+
+def test_probe_record():
+    doc = c.ProbeRecord(version=1, seed=1200000, source_sha256="b"*64, decisions=[])
+    assert doc.keys() == c.ProbeRecord.__required_keys__
+    assert json.loads(json.dumps(doc))["version"] == c.PROBE_VERSION
