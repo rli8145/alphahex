@@ -11,12 +11,25 @@ concurrently:
 | Panel (final code) | Decisions | Overruns | Max ms | Paired score change | 95% CI |
 | --- | ---: | --- | --- | ---: | --- |
 | `mcts` vs `greedy`, 1.5 s, 40 pairs | 12,604 | 3 → **0** | 1,552 → 1,498 | −5.0 pp | −13.8 to +5.0 |
+| `mcts` vs frozen `legacy`, 1.5 s, 30 pairs | 11,048 | 8 → **1** | 1,543 → 1,523 | −10.0 pp | −21.7 to +1.7 |
 | `mcts` vs `greedy`, 0.1 s, 30 pairs | 9,408 | 56 → **15** (0.58% → 0.16%) | 177 → 167 | +10.0 pp | −3.3 to +23.3 |
 
-The decision count is from the after arm. p95 is unchanged, at 1,401 ms and 91 ms.
+The decision count is from the after arm. At 1.5 s, overruns went from 11 to 1 over
+23,652 decisions. p95 is unchanged, at 1,401 ms and 91 ms.
 
-**The strength intervals allow a loss.** At 1.5 s the interval reaches −13.8 pp, and
-at 0.1 s it reaches −3.3 pp. No panel shows a significant change in either direction.
+**The strength intervals allow a loss, and at 1.5 s the data lean toward one.** Both
+final-code 1.5 s panels are negative. Pooled over their 70 pairs, the difference is
+−7.1 pp, with an interval of −14.3 to 0.0. No single panel's interval excludes zero.
+
+No mechanism for a loss has been found:
+- Given the same work, the search is unchanged. With fixed work, the old and final
+  code choose identical actions on 60 of 60 positions from these boards at 150
+  iterations, and the decision goldens are byte-identical.
+- In timed play, the final code reaches 2–5% more iterations per decision.
+
+What remains is timing. Timed games diverge after the first decision, so these panels
+compare different games on the same boards. A panel several times larger would be
+needed to tell a few points of loss from noise.
 
 Fixed-work play is unchanged:
 - The fixed-seed decision goldens pass byte-identical.
@@ -26,7 +39,8 @@ Fixed-work play is unchanged:
 **Residual risk.** Full collections still happen inside timed decisions. They now
 have nothing to free and run less often, but each still walks the whole process heap
 ([Final-code GC benchmark](#final-code-gc-benchmark)). On this machine they took
-70–100 ms, which the 100 ms soft margin absorbs at 1.5 s. They remain the main overrun
+70–145 ms. The 100 ms soft margin at 1.5 s absorbs most of them, but not one that
+lands late in a search and runs past the margin. They remain the main overrun
 risk:
 - **At 0.1 s.** The margin is 10 ms.
 - **In a host with a larger heap.** The cost of a full collection scales with live
@@ -82,6 +96,14 @@ is a pure refactor, and the oracle and award tests pass.
   decision's clock starts. Its cost therefore counts against `time_budget_s` and
   appears in the elapsed telemetry, and it happens before the search, not after the
   deadline.
+- **Telemetry covers concurrent releases.** `_publish` stores the debug views
+  (`last_search_root`, `last_root_evaluations`) before reading its end clock.
+  Another call on the same bot may have stored a tree in the meantime, and freeing
+  it is then also inside this call's elapsed time and overshoot.
+- **Weak-parent lifetime.** A node holds its parent only weakly, so the root must
+  outlive every use of `parent` (documented on `_Node`). The search keeps its root
+  for the whole decision. A caller that keeps only a detached subtree sees
+  `parent` return None once the root is freed.
 
 ### Why the GC pause was removed
 
@@ -104,15 +126,26 @@ The orchestrator dropped the design. The bot now contains no `gc` calls.
 **`tests/engine/test_longest_road_garbage.py`.** A Longest Road recomputation creates
 no reference cycles.
 
-**`tests/search/test_search_garbage.py`.** With the collector off for the whole test:
+**`tests/search/test_search_garbage.py`.** Timed decisions run on a stepping fake
+clock (1 ms per read), so a scheduling stall cannot cut a search short. With the
+collector off for the whole test:
 - a timed decision and the release of its tree leave no cyclic garbage, for every
   phase (MAIN, a large MAIN position, MOVE_ROBBER, SETUP_SETTLEMENT) × {default,
   `widen=1`, `chance=1`};
 - a fixed-work decision leaves none either;
 - the tree is freed by refcounting alone;
 - weak parents stay readable;
-- the previous tree is released before the next search;
-- with a fake clock, a slow release is counted in `elapsed_s` and the budget.
+- the previous tree is released before the next search.
+
+The release-timing tests use a forced move on a clock that only the release advances:
+- elapsed time equals the release cost exactly;
+- a release that takes longer than the budget is reported as overshoot;
+- a tree stored by a concurrent publish is freed inside the call that replaces it.
+
+On 113214a, 17 of these 18 tests fail; only the weak-parent readability check passes.
+On f860902, the concurrent-publish test fails.
+
+**`tests/search/test_gc_benchmark.py`.** A smoke test for the benchmark script.
 
 ## Measurements
 
@@ -134,21 +167,33 @@ and every overrun triggered the runner's fallback.
 | r1 | Cycle fixes + GC pause with a young collection on resume | c618381 | 702bdfa |
 | r2 | r1 + starvation guard, lock and interrupt fixes | 945b8b8 | 4da7438 |
 | **final** | **Cycle fixes only, no GC calls** | **d6a269b** | **a0dd595** |
+| **final + telemetry** | **final + publish-before-clock and tests (review 3)** | — | **77bd66e** |
 
-The final code was measured at d6a269b and later rebased onto `dev` 3ea07fd. The
-rebase adds T4.7's opt-in `leaf_value` hook, which is off by default, so registered
+The `greedy` panels and the first benchmark ran on d6a269b. The rebase onto `dev`
+3ea07fd adds T4.7's opt-in `leaf_value` hook, which is off by default, so registered
 `mcts` play is the same.
+
+The `legacy` panel and the committed-script benchmark ran on 77bd66e. That revision
+changes only when the debug views are stored relative to the end clock, which affects
+telemetry, not play.
 
 ### Final-code arena panels
 
 These panels give the headline.
 
-| Panel | Seeds | Arm | Decisions | p95 ms | Max ms | Overruns = fallbacks |
-| --- | --- | --- | ---: | ---: | ---: | --- |
-| `mcts` vs `greedy`, 1.5 s | 27130–27169 | before | 12,542 | 1,400.9 | 1,552.2 | 3 (MAIN 2, MOVE_ROBBER 1) |
-| | | final | 12,604 | 1,400.8 | 1,497.7 | **0** |
-| `mcts` vs `greedy`, 0.1 s | 27170–27199 | before | 9,604 | 90.8 | 177.1 | 56 (MAIN 37, MOVE_ROBBER 15, SETUP_SETTLEMENT 3, SETUP_ROAD 1) |
-| | | final | 9,408 | 90.8 | 166.9 | **15** (MAIN 11, MOVE_ROBBER 4) |
+| Panel | Seeds | Revision | Arm | Decisions | p95 ms | Max ms | Overruns = fallbacks |
+| --- | --- | --- | --- | ---: | ---: | ---: | --- |
+| `mcts` vs `greedy`, 1.5 s | 27130–27169 | d6a269b | before | 12,542 | 1,400.9 | 1,552.2 | 3 (MAIN 2, MOVE_ROBBER 1) |
+| | | | final | 12,604 | 1,400.8 | 1,497.7 | **0** |
+| `mcts` vs frozen `legacy`, 1.5 s | 27200–27229 | 77bd66e | before | 11,039 | 1,400.9 | 1,543.5 | 8 (MAIN 8) |
+| | | | final | 11,048 | 1,400.9 | 1,523.1 | **1** (MAIN 1) |
+| `mcts` vs `greedy`, 0.1 s | 27170–27199 | d6a269b | before | 9,604 | 90.8 | 177.1 | 56 (MAIN 37, MOVE_ROBBER 15, SETUP_SETTLEMENT 3, SETUP_ROAD 1) |
+| | | | final | 9,408 | 90.8 | 166.9 | **15** (MAIN 11, MOVE_ROBBER 4) |
+
+The one final-code overrun at 1.5 s (1,523 ms, MAIN) is in the `legacy` panel. On
+the benchmark evidence below, it is most likely a full collection landing late in the
+search: one took 144 ms at 1.5 s there. The runner records no GC data, so this was
+not traced.
 
 By phase, p95 / max in ms:
 
@@ -172,20 +217,29 @@ using the arena's paired bootstrap (seed 0):
 | Panel | Pairs | Before | Final | Final − before | 95% CI | Pairs better / worse / tied |
 | --- | ---: | --- | --- | ---: | --- | --- |
 | vs `greedy`, 1.5 s | 40 | 46.3% (37–0–43) | 41.3% (33–0–47) | −5.0 pp | −13.8 to +5.0 | 5 / 9 / 26 |
+| vs frozen `legacy`, 1.5 s (rule 7) | 30 | 70.0% (42–0–18) | 60.0% (36–0–24) | −10.0 pp | −21.7 to +1.7 | 5 / 11 / 14 |
+| Both 1.5 s panels pooled | 70 | | | −7.1 pp | −14.3 to 0.0 | 10 / 20 / 40 |
 | vs `greedy`, 0.1 s | 30 | 33.3% (20–0–40) | 43.3% (26–0–34) | +10.0 pp | −3.3 to +23.3 | 10 / 5 / 15 |
 
-Both intervals include zero and allow a loss. The search logic is unchanged (the
-fixed-work goldens are byte-identical), so the score could only move through
-latency: fewer fallback moves, and slightly more search time
-([Final-code GC benchmark](#final-code-gc-benchmark)).
+Every interval includes zero and allows a loss. At 1.5 s the point estimates are
+negative, and the pooled interval reaches zero only at its upper end; see
+[Result](#result) for what was checked.
+
+The frozen `legacy` adapter has no in-search deadline. It overran on 55 and 53 of its
+own moves, with maxima of 8.7 s and 12.0 s, and the runner replaced each of those
+moves equally in both arms.
 
 ### Final-code GC benchmark
+
+The benchmark is `packages/catan_bots/search/gc_benchmark.py`, committed; the
+commands are under [Reproduction](#reproduction).
 
 The positions came from the before arm's 0.1 s and 1.5 s replays (panels 25524–25537
 and 25478–25507). They are every `mcts`-seat decision with a real choice outside
 ROLL, STEAL and DISCARD, sampled at a fixed stride. Each was decided once by 113214a
-and once by the final code, through the arena adapter, in two concurrent processes,
-with the collector running normally. The process held about 200k tracked objects.
+and once by the final code (77bd66e), through the arena adapter, in two concurrent
+processes, with the collector running normally. The process held about 200k tracked
+objects.
 
 A second pass repeated the first positions with the collector off. It released the
 tree and counted what `gc.collect()` found: the cyclic objects that the decision left
@@ -194,30 +248,36 @@ behind.
 | | 0.1 s before | 0.1 s final | 1.5 s before | 1.5 s final |
 | --- | ---: | ---: | ---: | ---: |
 | Positions | 400 | 400 | 150 | 150 |
-| Mean iterations | 14.36 | 14.94 | 223.65 | 228.90 |
-| p95 / max ms | 91.0 / 162.8 | 90.9 / 121.7 | 1,400.9 / 1,499.3 | 1,401.0 / 1,462.1 |
-| Overruns | 6 | 1 | 0 | 0 |
-| **Cyclic objects left per decision** (100 / 30 positions) | mean 6,179, max 28,678 | **0** | mean 72,750, max 173,187 | **0** |
-| Objects freed by the collector per decision | 5,184 | 0 | 66,900 | 0 |
-| Collections per decision, gen 0 / 1 / 2 | 5.74 / 0.52 / 0.025 | 2.35 / 0.21 / 0.007 | 70.97 / 6.45 / 0.200 | 31.46 / 2.86 / 0.153 |
-| **Decisions with a full collection inside** | 10 (2.5%) | **3 (0.75%)** | 30 (20%) | **23 (15%)** |
-| Full collection, median / max ms | 83.2 / 117.9 | 70.3 / 72.7 | 106.0 / 144.4 | 77.7 / 96.9 |
+| Mean iterations | 13.51 | 13.99 | 211.2 | 221.6 |
+| p95 / max ms | 91.3 / 270.9 | 91.1 / 154.3 | 1,401.1 / 1,453.0 | 1,401.0 / 1,479.8 |
+| Overruns | 8 | 3 | 0 | 0 |
+| **Cyclic objects left per decision** (100 / 30 positions) | mean 6,140, max 26,630 | **0** | mean 71,858, max 164,113 | **0** |
+| Objects freed by the collector per decision | 4,917 | 0 | 64,122 | 0 |
+| Collections per decision, gen 0 / 1 / 2 | 5.43 / 0.50 / 0.025 | 2.22 / 0.20 / 0.007 | 67.97 / 6.18 / 0.193 | 30.63 / 2.78 / 0.153 |
+| **Decisions with a full collection inside** | 10 (2.5%) | **3 (0.75%)** | 29 (19%) | **23 (15%)** |
+| Full collection, median / max ms | 88.4 / 223.1 | 78.2 / 78.4 | 108.0 / 157.0 | 81.1 / 143.7 |
 
-**The cycle sources are gone.** The final code leaves no cyclic objects and the
+An earlier uncommitted run of the same procedure on d6a269b agreed. It found 0 cyclic
+objects, 3 and 23 decisions with a full collection, and 6 → 1 overruns at 0.1 s.
+
+**The cycle sources are gone.** The final code leaves no cyclic objects, and the
 collector frees nothing during a decision.
 
 **The full collections that remain are not cycles.** They are CPython's normal
 promotion schedule: live tree objects survive young collections, and once enough
-reach the old generation, a full pass runs. These passes are cheaper (median
-78–70 ms, against 106–83 ms before) and less frequent per decision.
+reach the old generation, a full pass runs. These passes are cheaper (median 78–81 ms,
+against 88–108 ms before) and less frequent per decision.
 
-Each overrun in the 0.1 s benchmark contained a full collection: all 6 before and the
-1 after. At 1.5 s, the largest remaining full collection (97 ms) fit inside the 100 ms
-margin, so no 1.5 s decision overran.
+They can still exceed the 100 ms margin: one took 144 ms at 1.5 s. It landed early
+enough that the decision did not overrun, but one landing late would.
 
-**The cause of the remaining 0.1 s arena overruns was not traced.** The arena runner
-records no per-decision GC data. On the benchmark evidence, a full collection that
-lands late in a 0.1 s search is the likely cause, compounded by CPU contention.
+In the 0.1 s benchmark, all 8 overruns before contained a full collection. After,
+2 of the 3 did, and the third (104 ms) had none, so CPU contention is the likely
+cause there.
+
+**The cause of the remaining arena overruns was not traced.** The arena runner
+records no per-decision GC data. On the benchmark evidence, the likely cause is a
+full collection that lands late in the search, compounded by CPU contention.
 
 ### Earlier panels (r1 and r2, superseded)
 
@@ -240,10 +300,7 @@ fresh seeds did not reproduce the loss.
 The frozen `legacy` adapter has no in-search deadline. It overran on about 1% of its
 own moves in both arms (116 and 98), which applies equally to both.
 
-No `legacy` panel was run on the final code: T2.9b's seed block is used up. For rule
-7, the final code differs from 113214a only in timed play, and the fixed-work goldens
-are byte-identical. The r2 `legacy` panel is the closest timed evidence, but it ran a
-different GC policy.
+The final-code `legacy` panel (27200–27229) is in the [strength table](#final-code-arena-panels).
 
 ### Opponent
 
@@ -285,9 +342,12 @@ pauses as telemetry.
 
 ## Reproduction
 
-The tracer, benchmark and pairing scripts are not committed. `$code` is a detached
-worktree at 113214a for the before arm, and this branch for the after arm. Run both
-arms of each block concurrently.
+The arena commands are below. The GC benchmark is committed as
+`packages/catan_bots/search/gc_benchmark.py`; the profiling tracer and the pairing
+helper were one-off scratch scripts and are not committed.
+
+`$code` is a detached worktree at 113214a for the before arm, and this branch for the
+after arm. Run both arms of each block concurrently.
 
 ```bash
 export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1
@@ -299,8 +359,30 @@ while read -r name a b start pairs deadline; do
 done <<'RUNS'
 final-mcts-greedy-1.5 mcts greedy 27130 40 1.5
 final-mcts-greedy-0.1 mcts greedy 27170 30 0.1
+final-mcts-legacy-1.5 mcts legacy 27200 30 1.5
 RUNS
 ```
+
+The GC benchmark replays the before arm's games from the first panels. The script is
+standalone, so it can run against the 113214a checkout from this tree:
+
+```bash
+for budget in "0.1 400 100 mcts-greedy-0.1" "1.5 150 30 mcts-greedy-1.5"; do
+  set -- $budget
+  for arm in before after; do   # concurrently, one process per arm
+    PYTHONPATH="$code/packages" python packages/catan_bots/search/gc_benchmark.py run \
+      "gc-$1-$arm.jsonl" --deadline-s "$1" --positions "$2" --cycle-sample "$3" \
+      --replays "data/eval/T2.9b/before/$4/replays" &
+  done
+  wait
+done
+python packages/catan_bots/search/gc_benchmark.py compare gc-*.jsonl
+```
+
+The paired differences use the arena's own bootstrap. Each seed pair's score is the
+mean of its two seat-swapped games, and the difference is after minus before on the
+same seed, resampled 2,000 times with `random.Random(0)` and percentile bounds, as
+in `catan_eval.arena._paired_analysis`.
 
 The earlier panels used the same command with the seeds in their table, run on r1 or
 r2. The first r1 1.5 s attempt was killed partway when the machine shut down

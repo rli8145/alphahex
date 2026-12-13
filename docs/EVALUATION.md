@@ -189,8 +189,9 @@ record the task and inclusive range here.
 | T2.9b | 27100–27129 | `mcts` vs frozen `legacy`, 30 pairs, `--deadline-s 1.5`, before and after (rule 7; r2 GC-pause revision) |
 | T2.9b | 27130–27169 | `mcts` vs `greedy`, 40 pairs, `--deadline-s 1.5`, before and after (final code) |
 | T2.9b | 27170–27199 | `mcts` vs `greedy`, 30 pairs, `--deadline-s 0.1`, before and after (final code) |
+| T2.9b | 27200–27229 | `mcts` vs frozen `legacy`, 30 pairs, `--deadline-s 1.5`, before and after (final code, rule 7) |
 
-T4.7 holds 25538–25999. T2.9b holds 27000–27199; its next free seed is 27200 (the block is fully used). T2.10 holds
+T4.7 holds 25538–25999. T2.9b holds 27000–27229; its next free seed is 27230. T2.10 holds
 26000–26999; its next free seed is 26020.
 
 The T1.8 pilot's `greedy` and `heuristic`
