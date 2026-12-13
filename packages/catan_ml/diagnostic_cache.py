@@ -190,3 +190,33 @@ class ScorerData(Sequence):
                             components=c["dictionary"][c["codes"][parts]], flat=np.empty(0),
                             candidates=c["candidates"][actions], labels=c["labels"][actions],
                             target=c["target"][actions])
+
+
+def follow_generation():
+    """Encode sealed chunks alongside generation. Leave any backlog to prepare()."""
+    import time
+    from itertools import islice
+
+    torch.set_num_threads(1)
+    done = set()
+    while True:
+        doc = read_corpus("scale", complete=False)
+        if len(doc["games"]) >= 6400:
+            return  # keep the cost comparisons uncontended
+        available = len(doc["games"])
+        for split in config("scale")["blocks"]:
+            size = min(available, len(seeds(config("scale"), split)))
+            for job in islice(jobs("scale", split, doc), size // CHUNK):
+                if job[0] not in done:
+                    _encode(job)
+                    done.add(job[0])
+                    if len(done) % 20 == 0:
+                        print("cached", len(done) * CHUNK, flush=True)
+                    if len(read_corpus("scale", complete=False)["games"]) >= 6400:
+                        return
+            available -= size
+        time.sleep(15)
+
+
+if __name__ == "__main__":
+    follow_generation()
