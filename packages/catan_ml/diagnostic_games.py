@@ -1,0 +1,99 @@
+"""Collect or resume T4.9 phase 2 diagnostic blocks, never an arena."""
+
+import argparse
+import os
+import subprocess
+from concurrent.futures import ProcessPoolExecutor
+from pathlib import Path
+from time import perf_counter
+
+from catan_engine.replay import _engine_git_info
+
+from .diagnostic_contract import CORPUS_VERSION, Corpus
+from .leaf import digest
+from .scale import checked
+from .scale_contract import Teacher
+from .scale_data import _generate, seeds
+from .self_play import atomic, encode
+
+ROOT = Path("data/training/t49/phase2")
+BLOCKS = {
+    "scale": {"val": [1120000, 240], "eval": [1130000, 240], "train": [1100000, 6000]},
+    "extra": {"train": [1106000, 6000]},
+    "prior": {"eval": [1200000, 96]},
+    "teacher24": {"eval": [1300000, 48]},
+    "teacher96": {"eval": [1300000, 48]},
+}
+
+
+def config(name):
+    teacher = Teacher(spec="heuristic", manifest_sha256=None, full=96 if name == "teacher96" else 24,
+                      cheap=1, depth=1, breadth=4)
+    return dict(cycle=f"p2-{name}", blocks=BLOCKS[name], teacher=teacher)
+
+
+def read_corpus(name, *, complete=True):
+    root = ROOT / name
+    doc = checked(root / "corpus.json", Corpus, CORPUS_VERSION)
+    plan = config(name)
+    expected = [str(seed) for split in plan["blocks"] for seed in seeds(plan, split)]
+    if (doc["name"] != name or doc["teacher"] != plan["teacher"] or doc["blocks"] != plan["blocks"]
+            or set(doc["games"]) != set(expected[:len(doc["games"])])
+            or (complete and len(doc["games"]) != len(expected))):
+        raise ValueError("mismatched or incomplete diagnostic corpus")
+    return doc
+
+
+def collect(name, workers):
+    if not 1 <= workers <= 10:
+        raise ValueError("use 1-10 generation workers")
+    root, plan = ROOT / name, config(name)
+    path = root / "corpus.json"
+    if name == "extra" and read_corpus("scale")["seconds"] >= 7200:
+        raise ValueError("optional point exceeds preregistered time allowance")
+    sha, dirty = _engine_git_info()
+    if not sha or dirty is not False:
+        raise ValueError("start from a clean committed checkout")
+    if path.exists():
+        doc = read_corpus(name, complete=False)
+        if workers != doc["workers"]:
+            raise ValueError("changed generation workers")
+        # Later diagnostic commits may add analysis, never mix generator revisions.
+        if doc["revision"] != sha:
+            subprocess.run(["git", "diff", "--exit-code", "--quiet", doc["revision"], sha, "--",
+                            "packages/catan_bots", "packages/catan_engine", "packages/catan_eval",
+                            *(f"packages/catan_ml/{f}.py" for f in (
+                                "scale_data", "self_play", "diagnostic_games", "recording", "_validation"))],
+                           check=True)
+        for seed, pin in doc["games"].items():
+            if digest(root / "games" / f"{seed}.json.gz") != pin:
+                raise ValueError("saved game changed")
+    else:
+        doc = Corpus(version=CORPUS_VERSION, name=name, revision=sha, workers=workers, teacher=plan["teacher"],
+                     blocks=plan["blocks"], seconds=0., games={})
+        atomic(path, encode(doc))
+    jobs = [(root, plan, split, seed) for split in plan["blocks"] for seed in seeds(plan, split)
+            if str(seed) not in doc["games"]]
+    if not jobs:
+        return doc
+    before, start = doc["seconds"], perf_counter()
+    with ProcessPoolExecutor(workers) as pool:
+        for i, seed in enumerate(pool.map(_generate, jobs), 1):
+            doc["games"][str(seed)] = digest(root / "games" / f"{seed}.json.gz")
+            if i % 32 == 0 or i == len(jobs):
+                doc["seconds"] = before + perf_counter() - start
+                atomic(path, encode(doc))
+                if i % 160 == 0 or i == len(jobs):
+                    print(name, len(doc["games"]), seed, round(doc["seconds"], 1), flush=True)
+    return doc
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("names", nargs="+", choices=BLOCKS)
+    parser.add_argument("--workers", type=int, default=10)
+    args = parser.parse_args()
+    for key in ("OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "OMP_NUM_THREADS"):
+        os.environ[key] = "1"
+    for name in args.names:
+        collect(name, args.workers)
