@@ -62,11 +62,15 @@ def source_hash(schedules):
     return hashlib.sha256(encode([[pin for _, pin in schedule] for schedule in schedules])).hexdigest()
 
 
-def fit_head(n, head):
+def fit_head(n, head, *, folder=None, schedules=None):
     torch.set_num_threads(1)
-    path, record = paths(n, head)
     settings = SETTINGS[head]
-    train, val, test = blocks("train", n), blocks("val", 240), blocks("eval", 240)
+    if folder is None:
+        path, record = paths(n, head)
+        train, val, test = blocks("train", n), blocks("val", 240), blocks("eval", 240)
+    else:
+        path, record = folder / f"{head}.json", folder / f"{head}.fit.json"
+        train, val, test = schedules
     source = source_hash((train, val, test))
     if record.exists():
         saved = checked(record, FitRecord, FIT_VERSION)

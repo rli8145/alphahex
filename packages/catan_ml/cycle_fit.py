@@ -108,11 +108,11 @@ def rankings(model, probes, support):
     return report
 
 
-def _probe_game(job):
+def _probe_game(job, *, variant="cycle-pure"):
     """Sample rollout endpoints and play independent continuations for outcome labels."""
     root, seed, reader, trial_start = job
     torch.set_num_threads(1)
-    bot, _ = load_search("cycle-pure", root / "manifest.json")
+    bot, _ = load_search(variant, root / "manifest.json")
     evaluate = bot.leaf_value
     endpoints = []
 

@@ -16,7 +16,7 @@ from catan_engine.rules import get_legal_actions
 
 from .diagnostic_contract import PROBE_VERSION, ProbeRecord
 from .diagnostic_games import ROOT, config, read_corpus
-from .leaf import digest
+from .leaf import digest, mixed
 from .pilot_agents import _priors
 from .policy_model import load_policy_model
 from .scale import checked
@@ -24,10 +24,6 @@ from .scale_data import ScaleActor, read_game, seeds
 from .schema import canonical_action_id
 from .self_play import atomic, encode
 from .value_metrics import _game_bootstrap_intervals
-
-
-def mixed(policy, obs, actions):
-    return [.75 * value + .25 / len(actions) for value in _priors(policy, obs, actions)]
 
 
 def positions(game):

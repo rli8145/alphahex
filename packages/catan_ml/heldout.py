@@ -43,16 +43,21 @@ def next_confirmation(base):
     return start
 
 
+def claim_for(plan, stage, specs, identities):
+    first, count = plan["blocks"][stage]
+    proof = hashlib.sha256(encode([plan, stage, specs, identities])).hexdigest()
+    return _check(Reservation(version=RESERVATION_VERSION, stage=stage, cycle=plan["cycle"],
+                              first=first, count=count, experiment_sha256=proof))
+
+
 def reserve(base, plan, stage, specs, identities):
     """Publish a fully written claim without overwriting a concurrent reservation.
 
     Keep the arena journal here too. An unchanged experiment can resume even
     if a worker died after one seat. A new plan can never reuse the claim.
     """
-    first, count = plan["blocks"][stage]
-    proof = hashlib.sha256(encode([plan, stage, specs, identities])).hexdigest()
-    claim = _check(Reservation(version=RESERVATION_VERSION, stage=stage, cycle=plan["cycle"],
-                               first=first, count=count, experiment_sha256=proof))
+    claim = claim_for(plan, stage, specs, identities)
+    first = claim["first"]
     ledger = base / "heldout"
     path = ledger / f"{first}.json"
     if not path.exists():

@@ -10,7 +10,7 @@ from pathlib import Path
 import torch
 
 from catan_engine.replay import _engine_git_info
-from catan_eval.agents import CYCLE_AGENTS, create_agent
+from catan_eval.agents import CYCLE_AGENTS, TEMPERED_AGENTS, create_agent
 from catan_eval.arena import ARENA_REPORT_VERSION, SUITE_VERSION
 
 from ._validation import load_json
@@ -20,7 +20,8 @@ from .cycle_fit import fit, supported
 from .heldout import FIRST, PAIRS, next_confirmation, reserve
 from .leaf import digest, load_models
 from .scale_contract import (
-    LINEAGE_VERSION, PLAN_VERSION, REPORT_VERSION, CyclePlan, Lineage, Promotion, ScaleReport, Teacher,
+    LINEAGE_VERSION, PHASE2_PLAN_VERSION, PHASE2_REPORT_VERSION, PLAN_VERSION, REPORT_VERSION,
+    CyclePlan, Lineage, Promotion, ScaleReport, Teacher,
 )
 from .scale_data import ScaleActor, directory, generate, seeds
 from .self_play import atomic, encode
@@ -29,6 +30,15 @@ PROTOCOL = dict(version=PLAN_VERSION, margin=.025, pairs=123, deadline_s=1.5, ma
                 max_actions=60000, target_vp=15, max_caps=0, suite_version=SUITE_VERSION,
                 arena=ARENA_REPORT_VERSION)
 ROOT = Path("data/training/t49")
+
+
+def variants_for(plan):
+    return TEMPERED_AGENTS if plan["version"] == PHASE2_PLAN_VERSION else CYCLE_AGENTS
+
+
+def protocol_for(plan):
+    return dict(PROTOCOL, version=plan["version"])
+
 
 
 def make_plan(cycle, history, gen_workers, panel_workers, sha, started_ns, *, first=None):
@@ -66,7 +76,7 @@ def checked(path, schema, version):
 
 
 def spec_for(root, name):
-    if name not in CYCLE_AGENTS:
+    if name not in CYCLE_AGENTS + TEMPERED_AGENTS:
         raise ValueError("expected a cycle variant")
     return f"{name}:ckpt={(root / 'manifest.json').as_posix()}"
 
@@ -75,7 +85,7 @@ def resolve(spec, pins):
     identity = create_agent(spec, allow_local_checkpoints=True).describe()
     if spec == "mcts" and identity["config"]["use_value_network"]:
         raise ValueError("model-free mcts required")
-    if identity["name"] in CYCLE_AGENTS:
+    if identity["name"] in CYCLE_AGENTS + TEMPERED_AGENTS:
         manifest = Path(spec.split(":ckpt=", 1)[1])
         if digest(manifest) != pins[spec] or identity["config"]["manifest"] != load_json(manifest.read_bytes()):
             raise ValueError("changed cycle manifest")
@@ -86,11 +96,16 @@ def play(root, plan, stage, label, a, b, pins):
     specs = (a, b)
     identities = tuple(resolve(spec, pins) for spec in specs)
     suite = "heldout2" if stage in ("confirmation", "final") else "dev2"
-    deadline = None if stage in ("screen", "tracking") else PROTOCOL["deadline_s"]
+    protocol = protocol_for(plan)
+    deadline = None if stage in ("screen", "tracking") else protocol["deadline_s"]
     if suite == "heldout2":
-        root = reserve(root.parent, plan, stage, specs, identities)
-    return paired_match(root, plan["panel_workers"], label, specs, identities, list(seeds(plan, stage)),
-                        suite, deadline, PROTOCOL, revision=plan["sha"])
+        base = root.parent.parent if plan["version"] == PHASE2_PLAN_VERSION else root.parent
+        root = reserve(base, plan, stage, specs, identities)
+    row = paired_match(root, plan["panel_workers"], label, specs, identities, list(seeds(plan, stage)),
+                       suite, deadline, protocol, revision=plan["sha"])
+    if plan["version"] == PHASE2_PLAN_VERSION and not healthy(row):
+        raise ValueError(f"infrastructure fault in {label}, pause for review")
+    return row
 
 
 def gate(run, plan, stage, candidate):
@@ -100,17 +115,18 @@ def gate(run, plan, stage, candidate):
     qualify = stage == "qualifier"
     opponent = "mcts" if stage == "final" else plan["incumbent"]
     block = list(seeds(plan, stage))
-    if (not healthy(run) or run["protocol"] != PROTOCOL or run["sha"] != plan["sha"]
+    protocol = protocol_for(plan)
+    if (not healthy(run) or run["protocol"] != protocol or run["sha"] != plan["sha"]
             or run["suite"] != ("dev2" if qualify else "heldout2")
             or run["seeds"] != block or run["paired"]["complete_pairs"] != len(block)
             or run["games"] != run["finished_games"] or run["games"] != 2*len(block)
             or run["workers"] != plan["panel_workers"] or run["deadline_s"] != 1.5
             or list(run["specs"]) != [candidate, opponent]
-            or run["agents"][0]["name"] not in CYCLE_AGENTS
+            or run["agents"][0]["name"] not in variants_for(plan)
             or [a["name"] for a in run["agents"]] != [s.split(":")[0] for s in (candidate, opponent)]
             or (opponent == "mcts" and run["agents"][1]["config"]["use_value_network"])):
         return [f"incomplete or invalid {stage}"]
-    return performance_reasons(run, protocol=PROTOCOL, qualify=qualify)
+    return performance_reasons(run, protocol=protocol, qualify=qualify)
 
 
 def promotion(plan, candidate, pin, confirmation):
@@ -119,14 +135,17 @@ def promotion(plan, candidate, pin, confirmation):
 
 
 def stopped(report):
-    return report["consecutive_retains"] >= 2 or report["final"] is not None
+    limit = 3 if report["version"] == PHASE2_REPORT_VERSION else 2
+    return report["consecutive_retains"] >= limit or report["final"] is not None
 
 
 def evaluate(root, plan, result, history):
     previous = history[-1] if history else None
     promotions = list(previous["lineage"]["promotions"]) if previous else []
     pin = digest(root / "manifest.json")
-    variants = [spec_for(root, name) for name in CYCLE_AGENTS]
+    phase2 = plan["version"] == PHASE2_PLAN_VERSION
+    names = variants_for(plan)
+    variants = [spec_for(root, name) for name in names]
     pins = {p["spec"]: p["manifest_sha256"] for p in promotions}
     pins.update(dict.fromkeys(variants, pin))
     incumbent = plan["incumbent"]
@@ -134,11 +153,15 @@ def evaluate(root, plan, result, history):
     qualifier = confirmation = None
     candidate = ""
     reasons = ["offline support gate failed"]
+    if phase2 and not supported(result):
+        raise ValueError("offline support failure, pause for review")
     if supported(result):
-        for name, spec in zip(CYCLE_AGENTS, variants, strict=True):
+        for name, spec in zip(names, variants, strict=True):
             screens.append(play(root, plan, "screen", name, spec, "greedy", pins))
         winner = select(screens)
         reasons = ["screen errors"]
+        if phase2 and winner is None:
+            raise ValueError("screen failure, pause for review")
         if winner:
             candidate = spec_for(root, winner)
             qualifier = play(root, plan, "qualifier", "qualifier", candidate, incumbent, pins)
@@ -154,12 +177,13 @@ def evaluate(root, plan, result, history):
     streak = (previous["consecutive_retains"] if previous else 0) + 1 if reasons else 0
     if not reasons:
         promotions.append(promotion(plan, candidate, pin, confirmation))
-    report = ScaleReport(version=REPORT_VERSION, plan=plan, fit=result, manifest_sha256=pin,
+    version = PHASE2_REPORT_VERSION if phase2 else REPORT_VERSION
+    report = ScaleReport(version=version, plan=plan, fit=result, manifest_sha256=pin,
                          candidate=candidate, screens=screens, qualifier=qualifier, tracking=tracking,
                          confirmation=confirmation, decision="retain" if reasons else "promote", reasons=reasons,
                          lineage=Lineage(version=LINEAGE_VERSION, promotions=promotions),
                          consecutive_retains=streak, final=None, accepted=False, wall_seconds=0.)
-    if promotions and (streak >= 2 or len(promotions) >= 2):
+    if promotions and (phase2 or streak >= 2 or len(promotions) >= 2):
         champion = promotions[-1]["spec"]
         report["final"] = play(root, plan, "final", "final", champion, "mcts", pins)
         report["accepted"] = not gate(report["final"], plan, "final", champion)
@@ -195,7 +219,7 @@ def replay_decision(root, report, pins):
         if screens or report["qualifier"] or report["confirmation"] or report["candidate"]:
             raise ValueError("unexpected arena after support failure")
         return ["offline support gate failed"]
-    if [m["agents"][0]["name"] for m in screens] != list(CYCLE_AGENTS):
+    if [m["agents"][0]["name"] for m in screens] != list(variants_for(plan)):
         raise ValueError("missing variant screen")
     winner = select(screens)
     if winner is None:

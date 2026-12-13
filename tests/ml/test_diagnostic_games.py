@@ -24,7 +24,7 @@ def test_restored_probe_uses_original_as_reference(monkeypatch):
     from catan_ml import diagnostic_probes as probes
     from catan_ml.self_play import encode
 
-    monkeypatch.setattr(probes, "_priors", lambda *_: [1., 0.])
+    monkeypatch.setattr("catan_ml.leaf._priors", lambda *_: [1., 0.])
     assert probes.mixed(None, {}, [0, 1]) == [.875, .125]
     miss = dict(action="x", coverage=.5, shortlist=["x", "y"])
     hit = dict(action="y", coverage=1., shortlist=["x", "y"])

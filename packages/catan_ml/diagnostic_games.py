@@ -12,7 +12,7 @@ from catan_engine.replay import _engine_git_info
 from .diagnostic_contract import CORPUS_VERSION, Corpus
 from .leaf import digest
 from .scale import checked
-from .scale_contract import Teacher
+from .scale_contract import PhaseTeacher, Teacher
 from .scale_data import _generate, seeds
 from .self_play import atomic, encode
 
@@ -23,12 +23,17 @@ BLOCKS = {
     "prior": {"eval": [1200000, 96]},
     "teacher24": {"eval": [1300000, 48]},
     "teacher96": {"eval": [1300000, 48]},
+    **{f"cycle{n}": {"train": [base, 2004], "val": [base + 20000, 240], "eval": [base + 30000, 240]}
+       for n, base in enumerate((1500000, 1600000, 1700000), 4)},
 }
 
 
 def config(name):
     teacher = Teacher(spec="heuristic", manifest_sha256=None, full=96 if name == "teacher96" else 24,
                       cheap=1, depth=1, breadth=4)
+    if name.startswith("cycle"):
+        teacher = PhaseTeacher(spec="heuristic", manifest_sha256=None, full=24, cheap=1, depth=6, breadth=6,
+                               cheap_depth=1, cheap_breadth=4)
     return dict(cycle=f"p2-{name}", blocks=BLOCKS[name], teacher=teacher)
 
 
