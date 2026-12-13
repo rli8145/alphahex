@@ -15,3 +15,9 @@ def test_cycle_plan():
                        blocks={"train": [1000000, 192]}, replay_cycles=[2], gen_workers=8,
                        panel_workers=6, incumbent="mcts")
     check(plan, c.CyclePlan, c.PLAN_VERSION)
+
+
+def test_lineage():
+    promotion = c.Promotion(cycle=2, spec="cycle-prior:ckpt=cycle2/manifest.json",
+                            manifest_sha256="a"*64, confirmation_sha256="b"*64)
+    check(c.Lineage(version=1, promotions=[promotion]), c.Lineage, c.LINEAGE_VERSION)

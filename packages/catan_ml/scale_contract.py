@@ -29,3 +29,22 @@ class CyclePlan(TypedDict):
     replay_cycles: list[int]
     gen_workers: int
     panel_workers: int
+
+
+LINEAGE_VERSION = 1
+
+
+class Promotion(TypedDict):
+    """A promoted variant and the digest of its complete confirmation evidence."""
+
+    cycle: int
+    spec: str
+    manifest_sha256: str
+    confirmation_sha256: str
+
+
+class Lineage(TypedDict):
+    """Chronological promotions, starting from the implicit model-free mcts."""
+
+    version: int
+    promotions: list[Promotion]
