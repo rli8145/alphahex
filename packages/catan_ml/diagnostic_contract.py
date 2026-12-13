@@ -38,3 +38,20 @@ class EncodedChunk(TypedDict):
     capped: int
     values: int
     policies: int
+
+
+FIT_VERSION = 1
+
+
+class FitRecord(TypedDict):
+    """One independently resumable fit with its restored checkpoint and test diagnostics."""
+
+    version: int
+    head: str
+    games: int
+    settings: dict
+    source_sha256: str
+    file_sha256: str
+    seconds: float
+    curve: list[dict]
+    metrics: dict

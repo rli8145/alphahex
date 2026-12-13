@@ -15,3 +15,10 @@ def test_encoded_chunk():
                          games=12, capped=0, values=8000, policies=500)
     assert doc.keys() == c.EncodedChunk.__required_keys__
     assert json.loads(json.dumps(doc))["version"] == c.CHUNK_VERSION
+
+
+def test_fit_record():
+    doc = c.FitRecord(version=1, head="value", games=384, settings={}, source_sha256="a"*64,
+                      file_sha256="b"*64, seconds=1., curve=[], metrics={})
+    assert doc.keys() == c.FitRecord.__required_keys__
+    assert json.loads(json.dumps(doc))["version"] == c.FIT_VERSION
