@@ -21,6 +21,7 @@ def corpus_card(name):
     folder = ROOT / name
     doc = read_corpus(name)
     finished = 0
+    splits = {}
     for seed, pin in doc["games"].items():
         path = folder / "games" / f"{seed}.json.gz"
         if digest(path) != pin:
@@ -32,11 +33,17 @@ def corpus_card(name):
         from .diagnostic_cache import jobs, unpack
 
         for split in doc["blocks"]:
+            counts = dict.fromkeys(("games", "capped", "values", "policies"), 0)
             for path, source, *_ in jobs(name, split, doc):
                 meta = unpack(path, source)[0]
                 finished += meta["games"] - meta["capped"]
+                for key in counts:
+                    counts[key] += meta[key]
+                if split == "train" and counts["games"] in (384, 1500, 6000):
+                    splits[f"train_{counts['games']}"] = counts.copy()
+            splits[split] = counts
     return dict(revision=doc["revision"], workers=doc["workers"], seconds=doc["seconds"],
-                manifest_sha256=digest(folder / "corpus.json"), blocks=doc["blocks"],
+                manifest_sha256=digest(folder / "corpus.json"), blocks=doc["blocks"], splits=splits,
                 games=len(doc["games"]), finished=finished, seconds_per_finish=doc["seconds"] / finished)
 
 
