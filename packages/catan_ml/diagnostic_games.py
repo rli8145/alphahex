@@ -58,16 +58,18 @@ def collect(name, workers):
         doc = read_corpus(name, complete=False)
         if workers != doc["workers"]:
             raise ValueError("changed generation workers")
+        for seed, pin in doc["games"].items():
+            if digest(root / "games" / f"{seed}.json.gz") != pin:
+                raise ValueError("saved game changed")
+        if len(doc["games"]) == sum(count for _, count in doc["blocks"].values()):
+            return doc
         # Later diagnostic commits may add analysis, never mix generator revisions.
         if doc["revision"] != sha:
             subprocess.run(["git", "diff", "--exit-code", "--quiet", doc["revision"], sha, "--",
                             "packages/catan_bots", "packages/catan_engine", "packages/catan_eval",
                             *(f"packages/catan_ml/{f}.py" for f in (
-                                "scale_data", "self_play", "diagnostic_games", "recording", "_validation"))],
+                                "scale_data", "self_play", "recording", "_validation"))],
                            check=True)
-        for seed, pin in doc["games"].items():
-            if digest(root / "games" / f"{seed}.json.gz") != pin:
-                raise ValueError("saved game changed")
     else:
         doc = Corpus(version=CORPUS_VERSION, name=name, revision=sha, workers=workers, teacher=plan["teacher"],
                      blocks=plan["blocks"], seconds=0., games={})

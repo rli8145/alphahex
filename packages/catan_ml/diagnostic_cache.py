@@ -5,7 +5,7 @@ import io
 from bisect import bisect_right
 from collections.abc import Sequence
 from concurrent.futures import ProcessPoolExecutor
-from itertools import accumulate
+from itertools import accumulate, chain, islice
 
 import numpy as np
 import torch
@@ -140,8 +140,10 @@ def blocks(split, count):
     if count % CHUNK:
         raise ValueError("prefix does not end at a chunk boundary")
     names = ["scale", "extra"] if count > 6000 else ["scale"]
-    schedule = [job[:2] for name in names for job in jobs(name, split, read_corpus(name))]
-    selected = schedule[:count // CHUNK]
+    # Earlier fits may start as soon as their entire prefix and fixed splits
+    # are sealed, without waiting for unrelated later games.
+    schedule = chain.from_iterable(jobs(name, split, read_corpus(name, complete=False)) for name in names)
+    selected = [job[:2] for job in islice(schedule, count // CHUNK)]
     if len(selected) * CHUNK != count:
         raise ValueError("short split")
     return selected
@@ -195,7 +197,6 @@ class ScorerData(Sequence):
 def follow_generation():
     """Encode sealed chunks alongside generation. Leave any backlog to prepare()."""
     import time
-    from itertools import islice
 
     torch.set_num_threads(1)
     done = set()
