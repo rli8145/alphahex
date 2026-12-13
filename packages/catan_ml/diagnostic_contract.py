@@ -83,3 +83,15 @@ class DiagnosticReport(TypedDict):
     differences: dict
     probes: dict
     continuing_gain: list[str]
+
+SHORTLIST_VERSION = 1
+
+
+class ShortlistReport(TypedDict):
+    """Matched teacher breadth result and provenance for the new and reference searches."""
+
+    version: int
+    revision: str
+    reference_revision: str
+    probe_version: int
+    results: dict

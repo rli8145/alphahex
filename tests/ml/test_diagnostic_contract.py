@@ -35,3 +35,9 @@ def test_diagnostic_report():
                                 differences={}, probes={}, continuing_gain=[])
     assert report.keys() == c.DiagnosticReport.__required_keys__
     assert json.loads(json.dumps(report))["version"] == c.DIAGNOSTIC_VERSION
+
+
+def test_shortlist_report():
+    doc = c.ShortlistReport(version=1, revision="abc", reference_revision="def", probe_version=1, results={})
+    assert doc.keys() == c.ShortlistReport.__required_keys__
+    assert json.loads(json.dumps(doc))["version"] == c.SHORTLIST_VERSION
