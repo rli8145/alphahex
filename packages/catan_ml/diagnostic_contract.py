@@ -57,13 +57,14 @@ class FitRecord(TypedDict):
     metrics: dict
 
 
-PROBE_VERSION = 1
+PROBE_VERSION = 2
 
 
 class ProbeRecord(TypedDict):
-    """One board of matched fixed-work decisions, pinned to shard and policy."""
+    """One board pinned to code, shard and policy. Reject unpinned v1 on resume."""
 
     version: int
+    revision: str
     seed: int
     source_sha256: str
     decisions: list[dict]

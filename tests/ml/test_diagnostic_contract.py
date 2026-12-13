@@ -25,7 +25,7 @@ def test_fit_record():
 
 
 def test_probe_record():
-    doc = c.ProbeRecord(version=1, seed=1200000, source_sha256="b"*64, decisions=[])
+    doc = c.ProbeRecord(version=2, revision="abc", seed=1200000, source_sha256="b"*64, decisions=[])
     assert doc.keys() == c.ProbeRecord.__required_keys__
     assert json.loads(json.dumps(doc))["version"] == c.PROBE_VERSION
 
