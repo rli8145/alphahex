@@ -74,23 +74,30 @@ def _recompute_longest_road(board: Board, state: GameState, player_id: int) -> i
         for node_id in opponent.settlements | opponent.cities
     }
 
-    # A route is an edge-simple trail. It may *start* at a node holding an opponent
-    # building, but every later arrival at such a node ends the route, including a
-    # return to the start node after going around a loop.
-    def extend(node_id: int, used_edges: set[int]) -> int:
-        best = 0
-        for next_node, edge_id in graph[node_id]:
-            if edge_id in used_edges:
-                continue
-            if next_node in blocked_nodes:
-                best = max(best, 1)
-                continue
-            used_edges.add(edge_id)
-            best = max(best, 1 + extend(next_node, used_edges))
-            used_edges.remove(edge_id)
-        return best
+    return max((_extend_trail(graph, blocked_nodes, node_id, set()) for node_id in graph), default=0)
 
-    return max((extend(node_id, set()) for node_id in graph), default=0)
+
+def _extend_trail(
+    graph: dict[int, list[tuple[int, int]]], blocked_nodes: set[int], node_id: int, used_edges: set[int]
+) -> int:
+    """Longest edge-simple trail from ``node_id`` that avoids ``used_edges``.
+
+    A route may *start* at a node holding an opponent building, but every later arrival
+    at such a node ends the route, including a return to the start node after going
+    around a loop. Module level on purpose: a self-recursive closure is a reference cycle,
+    so every call would leave its graph for the cyclic garbage collector (search T2.9b).
+    """
+    best = 0
+    for next_node, edge_id in graph[node_id]:
+        if edge_id in used_edges:
+            continue
+        if next_node in blocked_nodes:
+            best = max(best, 1)
+            continue
+        used_edges.add(edge_id)
+        best = max(best, 1 + _extend_trail(graph, blocked_nodes, next_node, used_edges))
+        used_edges.remove(edge_id)
+    return best
 
 
 LONGEST_ROAD_MIN = 5

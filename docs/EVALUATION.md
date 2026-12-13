@@ -128,13 +128,20 @@ seed list. The Markdown report shows the inclusive range.
 | --- | --- | --- |
 | `dev` | 10000–10499 | Exhausted by exploratory runs through 2026-12-09. Use for reproduction. |
 | `dev2` | 25000–29999 | Use for new exploratory and paired development arenas. |
-| `heldout` | 20000–20499 | Reserved for held-out benchmarks. Seeds 20000–20127 and 20498–20499 are used. T4.6 starts at 20128. |
-| `heldout2` | 20500–24999 | T3.5 and its follow-up cover 20500–20868. The next free seed is 20869. |
+| `heldout` | 20000–20499 | Seeds 20000–20373 and 20498–20499 are allocated. Next free block is 20374–20497. |
+| `heldout2` | 20500–24999 | T3.5 and its follow-up cover 20500–20868. T4.7 reserves through 20991. The next free seed is 20992. |
 
 Suite version 3 adds `dev2` and version 4 adds `heldout2`. The pilot reader accepts
 suite versions 2 through 4. Existing seed ranges remain selectable. All arena
 suites end before the value pilot's training seeds starting at 30000 and the
 policy pilot's training and validation seeds starting at 40000 and 41000.
+
+**`heldout` seed log.** T4.3 and T4.4 used 20000–20127 and 20498–20499.
+
+| Task | Seeds | Use |
+| --- | --- | --- |
+| T4.6 | 20128–20250 | `blend` vs `lookahead1`, 123 pairs, `--deadline-s 1.5` |
+| T4.6 | 20251–20373 | `blend` vs `greedy`, 123 pairs, `--deadline-s 1.5` |
 
 **`heldout2` seed log.** Record the inclusive range and matchup before running
 each new held-out comparison.
@@ -144,6 +151,7 @@ each new held-out comparison.
 | T3.5 | 20500–20622 | `lookahead1` vs `mcts`, `lookahead1` vs `greedy` and `greedy` vs `mcts` on the same 123 boards, `--deadline-s 1.5` |
 | T3.5 follow-up | 20623–20745 | `lookahead1` vs `mcts`, 123 pairs, `--deadline-s 1.5` |
 | T3.5 follow-up | 20746–20868 | `lookahead1` vs `greedy`, 123 pairs, `--deadline-s 1.5` |
+| T4.7 | 20869–20991 | Cycle one selected NN-MCTS vs model-free mcts, 123 pairs, `--deadline-s 1.5` |
 
 **`dev2` seed log.** Allocate a contiguous, non-overlapping block per task and
 record the task and inclusive range here.
@@ -166,10 +174,24 @@ record the task and inclusive range here.
 | T3.3 | 25360–25379 | `mcts:widen=1,chance=1` vs `mcts:widen=0`, `--deadline-s 0.5` |
 | T3.3 | 25380–25409 | `mcts:widen=1` vs `mcts:widen=0`, fixed work (extends 25200–25219) |
 | T3.5 | 25410–25433 | `lookahead1`, `lookahead2`, `mcts:widen=1` and `mcts:chance=1` each vs both `greedy` and `mcts`, plus `mcts` vs `greedy`, `--deadline-s 1.5` |
+| T4.6 | 25434–25457 | `policy`, `value`, `blend`, `prior-mcts`, `lookahead1` and `mcts` vs `greedy`, 24 pairs each, `--deadline-s 1.5` |
+| T4.6 | 25458–25477 | Pilot finalist vs frozen `legacy`, 20 pairs fixed work |
+| T2.9b | 25478–25507 | `mcts` vs `greedy`, 30 pairs, `--deadline-s 1.5`, before (113214a) and after (r1 GC-pause revision) |
+| T2.9b | 25508–25515 | `mcts:widen=1` vs `greedy`, 8 pairs, `--deadline-s 1.5`, before and after (r1 GC-pause revision) |
+| T2.9b | 25516–25523 | `mcts:chance=1` vs `greedy`, 8 pairs, `--deadline-s 1.5`, before and after (r1 GC-pause revision) |
+| T2.9b | 25524–25537 | `mcts` vs `greedy`, 14 pairs, `--deadline-s 0.1`, before and after (r1 GC-pause revision) |
+| T4.7 | 25538–25543 | cycle-pure, cycle-blend and cycle-prior vs greedy, 6 pairs each, 1.5 s |
+| T4.7 | 25544–25549 | Finalist vs lookahead1, 6 pairs, 1.5 s |
+| T4.7 | 25550–25555 | Finalist vs legacy, 6 pairs, fixed work |
 | T2.10 | 26000–26009 | T1.8 round robin, fixed work and `--deadline-s 1.5` |
 | T2.10 | 26010–26019 | `mcts`, `lookahead1` and `lookahead2` vs `greedy`, fixed work and `--deadline-s 1.5` |
+| T2.9b | 27000–27099 | `mcts` vs `greedy`, 100 pairs, `--deadline-s 0.1`, before and after (r2 GC-pause revision) |
+| T2.9b | 27100–27129 | `mcts` vs frozen `legacy`, 30 pairs, `--deadline-s 1.5`, before and after (rule 7; r2 GC-pause revision) |
+| T2.9b | 27130–27169 | `mcts` vs `greedy`, 40 pairs, `--deadline-s 1.5`, before and after (final code) |
+| T2.9b | 27170–27199 | `mcts` vs `greedy`, 30 pairs, `--deadline-s 0.1`, before and after (final code) |
+| T2.9b | 27200–27229 | `mcts` vs frozen `legacy`, 30 pairs, `--deadline-s 1.5`, before and after (final code, rule 7) |
 
-The next free block starts at 25434 (25434–25999 is free). T2.10 holds
+T4.7 holds 25538–25999. T2.9b holds 27000–27229; its next free seed is 27230. T2.10 holds
 26000–26999; its next free seed is 26020.
 
 The T1.8 pilot's `greedy` and `heuristic`
@@ -193,6 +215,33 @@ Decision telemetry v3 (T3.6) gives each `root_child_visits` entry its canonical 
 root `prior` and `search_estimate` (the uncalibrated mean value for the acting seat, not a
 win probability), and lists `stopped_by_deadline`. The change is additive: v2 replay
 telemetry lacks these keys and stays readable.
+
+Registry v7 (T4.6) reserves `policy:ckpt=PATH` and `prior-mcts:ckpt=PATH`
+for a T4.4 scorer and `value:ckpt=PATH` and `blend:ckpt=PATH` for a T4.3
+observation MLP. Each pins verified weights and effective settings at creation.
+Only the trusted local arena opts into file paths via
+`create_agent(spec, allow_local_checkpoints=True)`. The web catalog and
+default factory exclude them. The recorded pilot predates this caller
+restriction and used the same pinned agents.
+Default play stays unchanged. Registry-dependent digests change. The ML
+pilot reserves 50000–59999 outside all arena suites, using 50000–50255 to
+train, 51000–51047 to validate and 52000–52063 for offline testing.
+
+Registry v8 adds local-only `cycle-pure`, `cycle-blend` and `cycle-prior`
+with `:ckpt=PATH` pointing to a two-head JSON manifest. The identity pins
+both file and tensor digests and the leaf weight. Defaults play as before.
+T4.7 reserves 60000–69999 outside the suites. Cycle one uses 60000–60095
+for training, 61000–61015 for validation, 62000–62019 for offline tests
+and 63000–63059 for rollout continuation randomness. The initial v7
+recorder trial reused the same self-play boards and supplied no fit rows.
+See the [cycle protocol](ml/T4.7-cycle1.md).
+
+Within that ML block, [T4.8](ml/T4.8-compute.md) used 64000–64071 for
+matched self-play and fit timing, including 64000–64017 for one-action
+latency probes. Smoke runs used 64960–64961, warm-up used 64980–64991
+and the capped unit fixture uses 64999. Repeats across configurations
+reuse boards. No arena seeds were consumed.
+
 [T1.8 pilot report](baselines/pilot-post-bank.md)
 · [T2.10 final-rules pilot report](baselines/pilot-final-rules.md)
 · [T3.5 equal-time comparison](baselines/search-comparison-T3.5.md)

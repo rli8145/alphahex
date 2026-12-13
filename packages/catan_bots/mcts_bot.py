@@ -53,8 +53,9 @@ import random
 import threading
 import time
 import warnings
+import weakref
 from contextvars import ContextVar
-from dataclasses import asdict, dataclass, field
+from dataclasses import InitVar, asdict, dataclass, field
 from pathlib import Path
 from time import monotonic
 from collections import Counter
@@ -85,7 +86,7 @@ from catan_engine.chance import (
     steal_distribution,
 )
 from catan_engine.dev_cards import DevCard, normalize_dev_cards
-from catan_engine.observation import _sample_bounded_vp, determinize
+from catan_engine.observation import _sample_bounded_vp, create_observation, determinize
 from catan_engine.resources import Resource
 from catan_engine.rules import (
     CITY_COST,
@@ -329,7 +330,20 @@ class MCTSBot(Bot):
         root_dirichlet_epsilon: float = 0.0,
         time_budget_s: float | None = None,
         heuristic_options: HeuristicOptions = DEFAULT_HEURISTIC_OPTIONS,
+        root_policy: Callable[[dict, list[Action]], list[float]] | None = None,
+        leaf_value: Callable[[dict], float] | None = None,
+        leaf_weight: float = 1.0,
     ) -> None:
+        # Optional registry-v7 adapter. Given the seat observation and ordered
+        # root candidates, return nonnegative weights in the same order.
+        self.root_policy = root_policy
+        # Opt-in seat-only evaluator for both eager root values and rollout leaves.
+        # When set it replaces any value network at leaves: a weight below 1 blends
+        # it with the formula heuristic only, never with value_network.
+        if not 0 <= leaf_weight <= 1:
+            raise ValueError("leaf weight outside [0, 1]")
+        self.leaf_value = leaf_value
+        self.leaf_weight = leaf_weight
         self.iterations = iterations
         self.heuristic_options = heuristic_options
         # Per-move time budget. None (default) keeps fixed-iteration mode for regression
@@ -399,6 +413,9 @@ class MCTSBot(Bot):
             # calls keep the model pinned, so a reload can never eat into a deadline.
             self._refresh_value_network()
         start = time.perf_counter()
+        # Drop the previous decision's tree now, inside this decision's budget and timing but
+        # before the search, rather than when the new one replaces it after the clock is read.
+        self.last_search_root = self.last_root_evaluations = None
         decision = _Decision(fallback=legal_actions[0])  # a legal answer from the start
         if deadline is None and self.time_budget_s is not None:
             deadline = start + self.time_budget_s
@@ -488,6 +505,14 @@ class MCTSBot(Bot):
             "policy_distribution": dict(decision.policy) if decision.policy else None,
             **decision.search_shape(),
         }
+        # Publish the debug views first: replacing them may free a tree another call stored
+        # meanwhile (T2.9b), and that release must count in this call's time.
+        self.last_root_evaluations = decision.root_evaluations
+        self.last_search_root = decision.search_root
+        # Drop this decision's own references too: if another call replaces the published
+        # views before this one returns, the tree is then freed here, inside this call's time,
+        # not after the clock is read.
+        decision.root = decision.search_root = decision.root_evaluations = None
         # Read the clock only once the payload (including search_shape) is built, so the
         # reported elapsed time and overshoot cover all of the decision's work.
         end = time.perf_counter()
@@ -496,8 +521,6 @@ class MCTSBot(Bot):
         # An already-expired deadline reports a zero budget, never a negative one.
         info["budget_s"] = None if deadline is None else max(0.0, deadline - start)
         info["overshoot_s"] = overshoot
-        self.last_root_evaluations = decision.root_evaluations
-        self.last_search_root = decision.search_root
         # Single assignment: timing and policy together, in this thread's slot.
         self._decision_slot.info, self._decision_slot.error = info, None
         self.last_determinize_fallback = decision.determinize_fallback
@@ -590,6 +613,13 @@ class MCTSBot(Bot):
             self.value_network,
             rng,
         )
+        if self.root_policy is not None and len(root_candidates) > 1:
+            actions = [action for action, _ in root_candidates]
+            weights = self.root_policy(seat_observation, actions)
+            total = sum(weights)
+            if not math.isfinite(total) or total <= 0 or any(w < 0 for w in weights):
+                raise ValueError("invalid root policy weights")
+            root_candidates = [(a, w / total) for a, w in zip(actions, weights, strict=True)]
         root_candidates = _with_dirichlet_noise(
             root_candidates,
             self._active_root_dirichlet_epsilon(state),
@@ -676,6 +706,7 @@ class MCTSBot(Bot):
                 self.weights,
                 self.value_network,
                 rng,
+                self.leaf_value, self.leaf_weight,
             )
             while node is not None:
                 node.visits += 1
@@ -735,7 +766,9 @@ class MCTSBot(Bot):
                 # its outcomes (exact when the branch is small).
                 outcomes = _chance_successors(state, action, rng)
                 initial_value = sum(
-                    weight * _reward(outcome, player_id, self.weights, self.value_network) for weight, outcome in outcomes
+                    weight * _reward(outcome, player_id, self.weights, self.value_network,
+                                     self.leaf_value, self.leaf_weight)
+                    for weight, outcome in outcomes
                 )
                 root.children.append(
                     _Node(
@@ -755,10 +788,13 @@ class MCTSBot(Bot):
             outcomes = _dev_card_outcomes(state, action)
             if outcomes:
                 initial_value = sum(
-                    weight * _reward(outcome, player_id, self.weights, self.value_network) for weight, outcome in outcomes
+                    weight * _reward(outcome, player_id, self.weights, self.value_network,
+                                     self.leaf_value, self.leaf_weight)
+                    for weight, outcome in outcomes
                 )
             else:
-                initial_value = _reward(child_state, player_id, self.weights, self.value_network)
+                initial_value = _reward(child_state, player_id, self.weights, self.value_network,
+                                        self.leaf_value, self.leaf_weight)
             root.children.append(
                 _Node(
                     state=child_state,
@@ -875,11 +911,23 @@ class MCTSBot(Bot):
 
 @dataclass
 class _Node:
+    """A search-tree node.
+
+    Lifetime: a node holds its parent only weakly (see ``parent``), so the root must outlive
+    every use of ``parent`` on its descendants. The search keeps its root for the whole
+    decision, and ``last_search_root`` keeps the last tree; a caller that keeps only a
+    detached subtree finds ``parent`` returning None once the root is freed.
+    """
+
     state: GameState
     player_id: int
     action: Action | None = None
     prior: float = 1.0
-    parent: _Node | None = None
+    # Only a weak back-reference is kept (``parent`` reads it): a strong one would make every
+    # tree a reference cycle that only the cyclic garbage collector can free, and those
+    # collections are long pauses inside timed decisions (T2.9b). The root, held by the
+    # caller, keeps the whole tree alive.
+    parent: InitVar[_Node | None] = None
     untried_actions: list[tuple[Action, float]] = field(default_factory=list)
     children: list[_Node] = field(default_factory=list)
     visits: int = 0
@@ -895,6 +943,11 @@ class _Node:
     # an outcome from ``chance_law`` and descends into that outcome's child.
     chance_law: list[tuple[float, Any]] | None = None
     outcome_children: dict[Any, _Node] = field(default_factory=dict)
+    _parent_ref: weakref.ReferenceType[_Node] | None = field(default=None, init=False, repr=False, compare=False)
+
+    def __post_init__(self, parent: _Node | None) -> None:
+        if parent is not None:
+            self._parent_ref = weakref.ref(parent)
 
     def q(self) -> float:
         if self.initial_value is not None:
@@ -1000,6 +1053,13 @@ class _Node:
             mean = 1.0 - mean
         visited_prior = sum(child.prior for child in self.children if child.visits > 0)
         return mean - _FPU_REDUCTION * math.sqrt(max(0.0, visited_prior))
+
+
+# Set after the dataclass is built, so the ``parent`` init argument keeps its None default.
+_Node.parent = property(  # type: ignore[assignment]
+    lambda self: None if self._parent_ref is None else self._parent_ref(),
+    doc="The parent node, or None at the root (weakly referenced).",
+)
 
 
 def _widening_limit(visits: int, widening: float) -> int:
@@ -1739,6 +1799,8 @@ def _rollout(
     weights: EvaluationWeights,
     value_network: ValueNetwork | None,
     rng: random.Random,
+    leaf_value: Callable[[dict], float] | None = None,
+    leaf_weight: float = 1.0,
 ) -> float:
     current = state
     for _ in range(depth):
@@ -1772,7 +1834,7 @@ def _rollout(
                 action_scores = _action_values(current, mover, candidates, weights, value_network, rng, policy_probs)
                 action = max(zip(candidates, action_scores, strict=True), key=lambda item: item[1])[0]
         current = _rollout_step(current, action, rng)
-    return _reward(current, player_id, weights, value_network)
+    return _reward(current, player_id, weights, value_network, leaf_value, leaf_weight)
 
 
 def _rollout_step(state: GameState, action: Action, rng: random.Random) -> GameState:
@@ -1791,12 +1853,21 @@ def _reward(
     player_id: int,
     weights: EvaluationWeights,
     value_network: ValueNetwork | None,
+    leaf_value: Callable[[dict], float] | None = None,
+    leaf_weight: float = 1.0,
 ) -> float:
     opponent_id = state.opponent_id(player_id)
     if state.winner == player_id:
         return 1.0
     if state.winner == opponent_id:
         return 0.0
+    if leaf_value is not None:
+        score = leaf_value(create_observation(state, player_id))
+        if not 0 <= score <= 1:
+            raise ValueError("invalid leaf value")
+        if leaf_weight == 1:
+            return score
+        return leaf_weight * score + (1 - leaf_weight) * _reward(state, player_id, weights, None)
     delta = _evaluate_state(state, player_id, weights) - _evaluate_state(state, opponent_id, weights)
     heuristic_reward = 1.0 / (1.0 + math.exp(-delta / 25.0))
     if value_network is None:

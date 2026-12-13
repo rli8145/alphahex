@@ -26,7 +26,7 @@ packages/
     base.py            Bot ABC, create_bot("mcts")
     mcts_bot.py        MCTSBot: PUCT search + heuristic evaluator + optional NN
     value_network.py   95-feature encoder, 1-hidden-layer value/policy net, JSON (de)serialization
-    train_mcts_nn.py   self-play -> replay buffer -> SGD -> gated acceptance
+    train_mcts_nn.py   retired; exits and points to catan_ml.cycle
     train_mcts.py      evolutionary tuning of the heuristic EvaluationWeights
   catan_api/         FastAPI backend (stateless; client round-trips full GameState)
     routes_games.py    /games/new, /games/action, /games/bot-step, /games/bot-match, /games/history
@@ -196,22 +196,20 @@ older reports with the recorded code revision and configuration.
 - Checkpoints are JSON (~650 KB at H = 128) with a `training` metadata block. The
   `serving_ready` flag gates loading.
 
-## Training (train_mcts_nn.py), one cycle
+## Training (catan_ml.cycle)
 
-1. Self-play `games` games in a process pool. Both seats use the same NN, or
-   with 25% probability one seat uses a historical checkpoint. Sampling uses
-   temperature 1 for the first 60 half-turns plus Dirichlet noise at the root.
-2. Record (features, value target, argmax policy label) for SETUP / ROBBER /
-   MAIN decisions. Value target = final outcome blended with a VP-margin
-   pseudo-label, more margin-weighted the further a position is from the end.
-3. Append the games to `data/training/selfplay.jsonl` (compacted to 4,000
-   games). Sample 3,000 prioritized examples from it as replay.
-4. Train a copy of the incumbent for 4 epochs (AdamW, lr 0.015 with 0.995 decay
-   per cycle).
-5. Gate: up to 20 mirrored games vs the incumbent and 20 vs heuristic-only
-   MCTS, with early stopping. Accept if the candidate wins more than it loses
-   in both. Accepted checkpoints are marked `serving_ready` and copied to the
-   history pool (last 12 kept).
+The old self-play trainer (`train_mcts_nn.py`) is retired: it trained on the true
+state, including hidden cards. Training now runs as one preregistered cycle,
+`python -m catan_ml.cycle`, from a clean git checkout:
+
+1. Self-play with a search teacher. Both seats record their own observation at
+   every ply, with validated outcomes and the root visit counts of full searches.
+2. Fit a value head and a policy head on separate seed ranges for train,
+   validation and test.
+3. Gate offline, screen leaf modes on `dev2`, then run a paired confirmation
+   against `mcts` on `heldout2` under the preregistered rules.
+
+See [ml/T4.7-cycle1.md](ml/T4.7-cycle1.md) for the first cycle's protocol and result.
 
 ## Known structural weaknesses (summary)
 

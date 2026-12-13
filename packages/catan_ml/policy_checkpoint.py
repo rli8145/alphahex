@@ -3,7 +3,7 @@
 Policy checkpoints use the format-2 envelope of ``catan_ml.checkpoint`` with
 their own ``kind``, so the MCTS value loader rejects them and these loaders
 reject MCTS and observation-value files. They are offline artifacts: saving
-forces ``training.serving_ready`` to false and no agent loads them.
+forces ``training.serving_ready`` to false. T4.6 can opt into a scorer by path.
 
 Every model here is a two-hidden-layer ReLU MLP. ``features.names`` lists its
 inputs and ``features.source`` is ``"observation"``. The action schema says
