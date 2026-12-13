@@ -21,3 +21,12 @@ def test_lineage():
     promotion = c.Promotion(cycle=2, spec="cycle-prior:ckpt=cycle2/manifest.json",
                             manifest_sha256="a"*64, confirmation_sha256="b"*64)
     check(c.Lineage(version=1, promotions=[promotion]), c.Lineage, c.LINEAGE_VERSION)
+
+
+def test_report():
+    report = c.ScaleReport(version=1, plan={}, fit={}, manifest_sha256="a"*64,
+                           candidate="cycle-prior", screens=[], qualifier=None, tracking=[],
+                           confirmation=None, decision="retain", reasons=["unsupported"],
+                           lineage={"version": 1, "promotions": []}, consecutive_retains=1,
+                           final=None, accepted=False, wall_seconds=42.)
+    check(report, c.ScaleReport, c.REPORT_VERSION)

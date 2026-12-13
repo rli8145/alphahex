@@ -48,3 +48,27 @@ class Lineage(TypedDict):
 
     version: int
     promotions: list[Promotion]
+
+
+REPORT_VERSION = 1
+
+
+class ScaleReport(TypedDict):
+    """One cycle. Tracking is descriptive only. Final replication is independent."""
+
+    version: int
+    plan: CyclePlan
+    fit: dict
+    manifest_sha256: str
+    candidate: str
+    screens: list[dict]
+    qualifier: dict | None
+    tracking: list[dict]
+    confirmation: dict | None
+    decision: Literal["promote", "retain"]
+    reasons: list[str]
+    lineage: Lineage
+    consecutive_retains: int
+    final: dict | None
+    accepted: bool
+    wall_seconds: float
