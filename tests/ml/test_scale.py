@@ -164,3 +164,58 @@ def test_resume_rechecks_promotion_and_replication(tmp_path, monkeypatch):
     atomic(root / "summary.json", encode(report))
     with pytest.raises(ValueError, match="identity mismatch"):
         scale.read_history(tmp_path, 4)
+
+
+def test_crash_after_reservation_forfeits_block_even_if_cycle_deleted(tmp_path):
+    from catan_ml.heldout import next_confirmation, reserve
+
+    p = plan()
+    root = scale.directory(tmp_path, 2)
+    atomic(root / "plan.json", encode(p))
+    journal = reserve(tmp_path, p, "confirmation", ["a", "b"], [{}, {}])
+    atomic(journal / "arena" / "confirmation" / "20992.json", b"complete pair")
+    assert reserve(tmp_path, p, "confirmation", ["a", "b"], [{}, {}]) == journal
+    (root / "plan.json").unlink()
+    root.rmdir()
+    assert (journal / "arena" / "confirmation" / "20992.json").read_bytes() == b"complete pair"
+    with pytest.raises(ValueError, match="already consumed"):
+        reserve(tmp_path, dict(p, sha="fix"), "confirmation", ["a", "b"], [{}, {}])
+    fresh = scale.make_plan(2, [], 8, 6, "fix", 42, first=next_confirmation(tmp_path))
+    assert fresh["blocks"]["confirmation"] == [21115, 123]
+    reserve(tmp_path, fresh, "confirmation", ["a", "b"], [{}, {}])
+    reserve(tmp_path, fresh, "final", ["a", "mcts"], [{}, {}])
+    with pytest.raises(ValueError, match="final block"):
+        next_confirmation(tmp_path)
+
+
+def test_resume_recomputes_retention(tmp_path, monkeypatch):
+    monkeypatch.setattr(scale, "supported", lambda _: True)
+    monkeypatch.setattr(scale, "digest", lambda _: "pin")
+    monkeypatch.setattr(scale, "resolve", lambda spec, pins: dict(
+        name=spec.split(":")[0], config={"use_value_network": False}))
+
+    def lose(root, p, stage, *args):
+        result = fake_play(root, p, stage, *args)
+        if stage == "qualifier":
+            result["paired"]["score"] = .5
+        return result
+
+    monkeypatch.setattr(scale, "play", lose)
+    root = scale.directory(tmp_path, 2)
+    p = plan()
+    report = scale.evaluate(root, p, {}, [])
+    atomic(root / "plan.json", encode(p))
+    atomic(root / "fit.json", b"{}")
+    atomic(root / "summary.json", encode(report))
+    assert scale.read_history(tmp_path, 3) == [report]
+    atomic(root / "summary.json", encode(dict(report, reasons=["not evidence"])))
+    with pytest.raises(ValueError, match="decision reasons"):
+        scale.read_history(tmp_path, 3)
+
+
+def test_protocol_specific_limits():
+    row = fake_play(None, plan(), "confirmation", "", "cycle-pure", "mcts", {})
+    row["truncated_games"] = 1
+    assert scale.performance_reasons(row, protocol=dict(scale.PROTOCOL, max_caps=1)) == []
+    assert scale.performance_reasons(row, protocol=dict(scale.PROTOCOL, margin=.04)) == [
+        "paired lower bound did not clear 54%", "turn or action cap"]

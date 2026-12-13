@@ -17,6 +17,7 @@ from ._validation import load_json
 from .cycle_arena import healthy, paired_match, performance_reasons, select
 from .cycle_contract import CYCLE_VERSION
 from .cycle_fit import fit, supported
+from .heldout import FIRST, PAIRS, next_confirmation, reserve
 from .leaf import digest, load_models
 from .scale_contract import (
     LINEAGE_VERSION, PLAN_VERSION, REPORT_VERSION, CyclePlan, Lineage, Promotion, ScaleReport, Teacher,
@@ -30,7 +31,7 @@ PROTOCOL = dict(version=PLAN_VERSION, margin=.025, pairs=123, deadline_s=1.5, ma
 ROOT = Path("data/training/t49")
 
 
-def make_plan(cycle, history, gen_workers, panel_workers, sha, started_ns):
+def make_plan(cycle, history, gen_workers, panel_workers, sha, started_ns, *, first=None):
     i = cycle - 2
     if not 0 <= i < 24 or i != len(history):
         raise ValueError("nonconsecutive cycle or exhausted seed allocation")
@@ -41,11 +42,15 @@ def make_plan(cycle, history, gen_workers, panel_workers, sha, started_ns):
     teacher = Teacher(spec=incumbent if promotions else "heuristic",
                       manifest_sha256=promotions[-1]["manifest_sha256"] if promotions else None,
                       full=24, cheap=1, depth=1, breadth=4)
-    k = sum(r["confirmation"] is not None for r in history)
+    minimum = FIRST + PAIRS * sum(r["confirmation"] is not None for r in history)
+    if first is None:
+        first = minimum
+    if first < minimum or (first - FIRST) % PAIRS or first + PAIRS > 24000:
+        raise ValueError("invalid confirmation allocation")
     base = 1_000_000 + 10_000 * i
     blocks = dict(train=[base, 192], val=[base + 1000, 24], eval=[base + 2000, 20],
                   probe=[base + 3000, 60], screen=[25556 + 18*i, 6], qualifier=[25562 + 18*i, 12],
-                  tracking=[28000 + 6*i, 6], confirmation=[20992 + 123*k, 123], final=[24000, 123])
+                  tracking=[28000 + 6*i, 6], confirmation=[first, PAIRS], final=[24000, 123])
     return CyclePlan(version=PLAN_VERSION, cycle=cycle, sha=sha, started_ns=started_ns,
                      teacher=teacher, incumbent=incumbent, blocks=blocks,
                      replay_cycles=list(range(max(2, cycle-1), cycle+1)),
@@ -82,6 +87,8 @@ def play(root, plan, stage, label, a, b, pins):
     identities = tuple(resolve(spec, pins) for spec in specs)
     suite = "heldout2" if stage in ("confirmation", "final") else "dev2"
     deadline = None if stage in ("screen", "tracking") else PROTOCOL["deadline_s"]
+    if suite == "heldout2":
+        root = reserve(root.parent, plan, stage, specs, identities)
     return paired_match(root, plan["panel_workers"], label, specs, identities, list(seeds(plan, stage)),
                         suite, deadline, PROTOCOL, revision=plan["sha"])
 
@@ -103,13 +110,12 @@ def gate(run, plan, stage, candidate):
             or [a["name"] for a in run["agents"]] != [s.split(":")[0] for s in (candidate, opponent)]
             or (opponent == "mcts" and run["agents"][1]["config"]["use_value_network"])):
         return [f"incomplete or invalid {stage}"]
-    return performance_reasons(run, qualify=qualify)
+    return performance_reasons(run, protocol=PROTOCOL, qualify=qualify)
 
 
-def promotion(report):
-    return Promotion(cycle=report["plan"]["cycle"], spec=report["candidate"],
-                     manifest_sha256=report["manifest_sha256"],
-                     confirmation_sha256=hashlib.sha256(encode(report["confirmation"])).hexdigest())
+def promotion(plan, candidate, pin, confirmation):
+    return Promotion(cycle=plan["cycle"], spec=candidate, manifest_sha256=pin,
+                     confirmation_sha256=hashlib.sha256(encode(confirmation)).hexdigest())
 
 
 def stopped(report):
@@ -146,13 +152,13 @@ def evaluate(root, plan, result, history):
                 reasons = gate(confirmation, plan, "confirmation", candidate)
 
     streak = (previous["consecutive_retains"] if previous else 0) + 1 if reasons else 0
+    if not reasons:
+        promotions.append(promotion(plan, candidate, pin, confirmation))
     report = ScaleReport(version=REPORT_VERSION, plan=plan, fit=result, manifest_sha256=pin,
                          candidate=candidate, screens=screens, qualifier=qualifier, tracking=tracking,
                          confirmation=confirmation, decision="retain" if reasons else "promote", reasons=reasons,
                          lineage=Lineage(version=LINEAGE_VERSION, promotions=promotions),
                          consecutive_retains=streak, final=None, accepted=False, wall_seconds=0.)
-    if not reasons:
-        promotions.append(promotion(report))
     if promotions and (streak >= 2 or len(promotions) >= 2):
         champion = promotions[-1]["spec"]
         report["final"] = play(root, plan, "final", "final", champion, "mcts", pins)
@@ -181,6 +187,37 @@ def verify_evidence(row, pins):
         raise ValueError("promotion identity mismatch")
 
 
+def replay_decision(root, report, pins):
+    """Recompute the path to a retention or promotion from the saved evidence."""
+    plan = report["plan"]
+    screens = report["screens"]
+    if not supported(report["fit"]):
+        if screens or report["qualifier"] or report["confirmation"] or report["candidate"]:
+            raise ValueError("unexpected arena after support failure")
+        return ["offline support gate failed"]
+    if [m["agents"][0]["name"] for m in screens] != list(CYCLE_AGENTS):
+        raise ValueError("missing variant screen")
+    winner = select(screens)
+    if winner is None:
+        if report["qualifier"] or report["confirmation"] or report["candidate"]:
+            raise ValueError("unexpected arena after screen failure")
+        return ["screen errors"]
+    candidate = spec_for(root, winner)
+    if report["candidate"] != candidate or not report["qualifier"]:
+        raise ValueError("missing or mismatched finalist")
+    pins[candidate] = report["manifest_sha256"]
+    verify_evidence(report["qualifier"], pins)
+    reasons = gate(report["qualifier"], plan, "qualifier", candidate)
+    if reasons:
+        if report["confirmation"] is not None:
+            raise ValueError("unexpected confirmation")
+        return reasons
+    if not report["confirmation"]:
+        raise ValueError("missing confirmation")
+    verify_evidence(report["confirmation"], pins)
+    return gate(report["confirmation"], plan, "confirmation", candidate)
+
+
 def read_history(base, cycle):
     history, promotions = [], []
     streak = 0
@@ -190,23 +227,18 @@ def read_history(base, cycle):
         root = directory(base, n)
         report = checked(root / "summary.json", ScaleReport, REPORT_VERSION)
         plan = checked(root / "plan.json", CyclePlan, PLAN_VERSION)
-        expected = make_plan(n, history, plan["gen_workers"], plan["panel_workers"], plan["sha"], plan["started_ns"])
+        expected = make_plan(n, history, plan["gen_workers"], plan["panel_workers"], plan["sha"],
+                             plan["started_ns"], first=plan["blocks"]["confirmation"][0])
         if (encode(plan) != encode(expected) or plan != report["plan"]
                 or report["manifest_sha256"] != digest(root / "manifest.json")
                 or report["fit"] != load_json((root / "fit.json").read_bytes())):
             raise ValueError("changed history")
         pins = {p["spec"]: p["manifest_sha256"] for p in promotions}
-        if report["decision"] == "promote":
-            candidate = report["candidate"]
-            if (not supported(report["fit"]) or candidate != spec_for(root, select(report["screens"]))
-                    or not report["qualifier"] or gate(report["qualifier"], plan, "qualifier", candidate)
-                    or not report["confirmation"] or gate(report["confirmation"], plan, "confirmation", candidate)
-                    or report["reasons"]):
-                raise ValueError("unverified promotion")
-            pins[candidate] = report["manifest_sha256"]
-            for row in (report["qualifier"], report["confirmation"]):
-                verify_evidence(row, pins)
-            promotions.append(promotion(report))
+        reasons = replay_decision(root, report, pins)
+        if reasons != report["reasons"]:
+            raise ValueError("unverified decision reasons")
+        if report["decision"] == "promote" and not reasons:
+            promotions.append(promotion(plan, report["candidate"], report["manifest_sha256"], report["confirmation"]))
             streak = 0
         elif report["decision"] == "retain" and report["reasons"]:
             streak += 1
@@ -243,7 +275,9 @@ def run(base, cycle, gen_workers, panel_workers):
         raise ValueError("run from a clean committed checkout")
     path = root / "plan.json"
     prior = checked(path, CyclePlan, PLAN_VERSION) if path.exists() else None
-    plan = make_plan(cycle, history, gen_workers, panel_workers, sha, prior["started_ns"] if prior else time.time_ns())
+    first = prior["blocks"]["confirmation"][0] if prior else next_confirmation(base)
+    plan = make_plan(cycle, history, gen_workers, panel_workers, sha,
+                     prior["started_ns"] if prior else time.time_ns(), first=first)
     if prior and encode(prior) != encode(plan):
         raise ValueError("cannot resume a different cycle plan")
     if not prior and root.exists() and any(p.is_dir() or p.suffix != ".tmp" for p in root.iterdir()):
