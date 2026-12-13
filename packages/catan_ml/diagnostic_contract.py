@@ -18,3 +18,23 @@ class Corpus(TypedDict):
     blocks: dict[str, list[int]]
     seconds: float
     games: dict[str, str]
+
+
+CHUNK_VERSION = 1
+
+
+class EncodedChunk(TypedDict):
+    """NPZ metadata with source and array hashes. No object arrays or pickle.
+
+    Values are float32 in chooser/other order with outcomes, seeds and
+    END_TURN row indices. Policy arrays use row offsets for components
+    and legal candidates, preserving full-mask order and visit shares.
+    """
+
+    version: int
+    source_sha256: str
+    arrays_sha256: str
+    games: int
+    capped: int
+    values: int
+    policies: int
