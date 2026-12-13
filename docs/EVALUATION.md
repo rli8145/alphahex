@@ -176,19 +176,21 @@ record the task and inclusive range here.
 | T3.5 | 25410–25433 | `lookahead1`, `lookahead2`, `mcts:widen=1` and `mcts:chance=1` each vs both `greedy` and `mcts`, plus `mcts` vs `greedy`, `--deadline-s 1.5` |
 | T4.6 | 25434–25457 | `policy`, `value`, `blend`, `prior-mcts`, `lookahead1` and `mcts` vs `greedy`, 24 pairs each, `--deadline-s 1.5` |
 | T4.6 | 25458–25477 | Pilot finalist vs frozen `legacy`, 20 pairs fixed work |
-| T2.9b | 25478–25507 | `mcts` vs `greedy`, 30 pairs, `--deadline-s 1.5`, before (113214a) and after the deadline fix |
-| T2.9b | 25508–25515 | `mcts:widen=1` vs `greedy`, 8 pairs, `--deadline-s 1.5`, before and after |
-| T2.9b | 25516–25523 | `mcts:chance=1` vs `greedy`, 8 pairs, `--deadline-s 1.5`, before and after |
-| T2.9b | 25524–25537 | `mcts` vs `greedy`, 14 pairs, `--deadline-s 0.1`, before and after |
+| T2.9b | 25478–25507 | `mcts` vs `greedy`, 30 pairs, `--deadline-s 1.5`, before (113214a) and after (r1 GC-pause revision) |
+| T2.9b | 25508–25515 | `mcts:widen=1` vs `greedy`, 8 pairs, `--deadline-s 1.5`, before and after (r1 GC-pause revision) |
+| T2.9b | 25516–25523 | `mcts:chance=1` vs `greedy`, 8 pairs, `--deadline-s 1.5`, before and after (r1 GC-pause revision) |
+| T2.9b | 25524–25537 | `mcts` vs `greedy`, 14 pairs, `--deadline-s 0.1`, before and after (r1 GC-pause revision) |
 | T4.7 | 25538–25543 | cycle-pure, cycle-blend and cycle-prior vs greedy, 6 pairs each, 1.5 s |
 | T4.7 | 25544–25549 | Finalist vs lookahead1, 6 pairs, 1.5 s |
 | T4.7 | 25550–25555 | Finalist vs legacy, 6 pairs, fixed work |
 | T2.10 | 26000–26009 | T1.8 round robin, fixed work and `--deadline-s 1.5` |
 | T2.10 | 26010–26019 | `mcts`, `lookahead1` and `lookahead2` vs `greedy`, fixed work and `--deadline-s 1.5` |
-| T2.9b | 27000–27099 | `mcts` vs `greedy`, 100 pairs, `--deadline-s 0.1`, before and after (review confirmation panel) |
-| T2.9b | 27100–27129 | `mcts` vs frozen `legacy`, 30 pairs, `--deadline-s 1.5`, before and after (rule 7) |
+| T2.9b | 27000–27099 | `mcts` vs `greedy`, 100 pairs, `--deadline-s 0.1`, before and after (r2 GC-pause revision) |
+| T2.9b | 27100–27129 | `mcts` vs frozen `legacy`, 30 pairs, `--deadline-s 1.5`, before and after (rule 7; r2 GC-pause revision) |
+| T2.9b | 27130–27169 | `mcts` vs `greedy`, 40 pairs, `--deadline-s 1.5`, before and after (final code) |
+| T2.9b | 27170–27199 | `mcts` vs `greedy`, 30 pairs, `--deadline-s 0.1`, before and after (final code) |
 
-T4.7 holds 25538–25999. T2.9b holds 27000–27199; its next free seed is 27130. T2.10 holds
+T4.7 holds 25538–25999. T2.9b holds 27000–27199; its next free seed is 27200 (the block is fully used). T2.10 holds
 26000–26999; its next free seed is 26020.
 
 The T1.8 pilot's `greedy` and `heuristic`
