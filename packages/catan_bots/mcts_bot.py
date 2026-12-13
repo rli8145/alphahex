@@ -509,6 +509,10 @@ class MCTSBot(Bot):
         # meanwhile (T2.9b), and that release must count in this call's time.
         self.last_root_evaluations = decision.root_evaluations
         self.last_search_root = decision.search_root
+        # Drop this decision's own references too: if another call replaces the published
+        # views before this one returns, the tree is then freed here, inside this call's time,
+        # not after the clock is read.
+        decision.root = decision.search_root = decision.root_evaluations = None
         # Read the clock only once the payload (including search_shape) is built, so the
         # reported elapsed time and overshoot cover all of the decision's work.
         end = time.perf_counter()

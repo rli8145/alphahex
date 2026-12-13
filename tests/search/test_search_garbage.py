@@ -227,3 +227,35 @@ def test_a_tree_stored_by_a_concurrent_call_is_freed_inside_this_calls_time(stil
     info = bot.last_decision_info()
     assert info["elapsed_s"] == pytest.approx(0.003, abs=1e-9)
     assert info["overshoot_s"] == pytest.approx(0.001, abs=1e-9)
+
+
+class _ClearedByAnotherCall(MCTSBot):
+    """Another call on the same bot replaces the published tree right after this call publishes it."""
+
+    def __setattr__(self, name, value) -> None:
+        if name == "last_search_root" and isinstance(value, _SlowToFree):
+            value = None
+        super().__setattr__(name, value)
+
+
+def test_this_calls_tree_cleared_by_a_concurrent_call_is_freed_inside_its_time(still_clock) -> None:
+    # This call publishes its own tree, another call replaces it before this one returns:
+    # the tree must not survive in this call's own references past the clock read.
+    original = MCTSBot._decide
+
+    def decide(self, decision, *args, **kwargs):
+        action = original(self, decision, *args, **kwargs)
+        decision.search_root = _SlowToFree(still_clock, 0.003)  # this call's (large) tree
+        return action
+
+    bot = _ClearedByAnotherCall(
+        use_value_network=False, weights=DEFAULT_WEIGHTS, heuristic_options=DEFAULT_HEURISTIC_OPTIONS
+    )
+    MCTSBot._decide = decide
+    try:
+        _timed(bot, _forced_state(), still_clock, budget=0.002)
+    finally:
+        MCTSBot._decide = original
+    info = bot.last_decision_info()
+    assert info["elapsed_s"] == pytest.approx(0.003, abs=1e-9)
+    assert info["overshoot_s"] == pytest.approx(0.001, abs=1e-9)

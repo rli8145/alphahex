@@ -91,6 +91,8 @@ def run(out: Path, deadline_s: float, count: int, replay_dir: Path, cycle_sample
     for index, state in enumerate(positions[:cycle_sample]):
         observation, legal = create_observation(state, state.current_player), get_legal_actions(state)
         enabled = gc.isenabled()
+        # Drop the previous decision's tree first, so this sample counts only its own cycles.
+        bot.last_search_root = bot.last_root_evaluations = None
         gc.collect()
         gc.disable()
         try:

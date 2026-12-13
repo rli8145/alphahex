@@ -257,6 +257,11 @@ behind.
 | **Decisions with a full collection inside** | 10 (2.5%) | **3 (0.75%)** | 29 (19%) | **23 (15%)** |
 | Full collection, median / max ms | 88.4 / 223.1 | 78.2 / 78.4 | 108.0 / 157.0 | 81.1 / 143.7 |
 
+In this run, the before arm's first cycle sample also counted the previous timed
+decision's tree, so its cyclic mean is slightly high. On 113214a, an identical
+33-iteration decision left 12,657 cyclic objects as the first sample and 10,990 after.
+The script now clears that tree first, which doesn't change the final code's zero.
+
 An earlier uncommitted run of the same procedure on d6a269b agreed. It found 0 cyclic
 objects, 3 and 23 decisions with a full collection, and 6 → 1 overruns at 0.1 s.
 
@@ -346,11 +351,12 @@ The arena commands are below. The GC benchmark is committed as
 `packages/catan_bots/search/gc_benchmark.py`; the profiling tracer and the pairing
 helper were one-off scratch scripts and are not committed.
 
-`$code` is a detached worktree at 113214a for the before arm, and this branch for the
-after arm. Run both arms of each block concurrently.
+`$before` is a detached worktree at 113214a and `$after` is this branch. Run each
+block once per arm, with `code` and `arm` set as shown, and run both arms concurrently.
 
 ```bash
 export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1
+# once with: code=$before arm=before   and once with: code=$after arm=after
 while read -r name a b start pairs deadline; do
   PYTHONPATH="$code/packages" python -m catan_eval.arena --agent-a "$a" --agent-b "$b" \
     --suite dev2 --seed-start "$start" --pairs "$pairs" --workers 3 --deadline-s "$deadline" \
@@ -363,13 +369,21 @@ final-mcts-legacy-1.5 mcts legacy 27200 30 1.5
 RUNS
 ```
 
-The GC benchmark replays the before arm's games from the first panels. The script is
-standalone, so it can run against the 113214a checkout from this tree:
+The GC benchmark replays the before arm's games from the first r1 panels. Generate
+those replays with the same loop, before arm only (`code=$before arm=before`), on:
+
+```
+mcts-greedy-1.5 mcts greedy 25478 30 1.5
+mcts-greedy-0.1 mcts greedy 25524 14 0.1
+```
+
+The script is standalone, so it can run against the 113214a checkout from this tree:
 
 ```bash
 for budget in "0.1 400 100 mcts-greedy-0.1" "1.5 150 30 mcts-greedy-1.5"; do
   set -- $budget
   for arm in before after; do   # concurrently, one process per arm
+    if [ "$arm" = before ]; then code=$before; else code=$after; fi
     PYTHONPATH="$code/packages" python packages/catan_bots/search/gc_benchmark.py run \
       "gc-$1-$arm.jsonl" --deadline-s "$1" --positions "$2" --cycle-sample "$3" \
       --replays "data/eval/T2.9b/before/$4/replays" &
