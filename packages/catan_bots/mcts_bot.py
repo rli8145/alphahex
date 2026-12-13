@@ -668,7 +668,11 @@ class MCTSBot(Bot):
                     continue
                 if search_state.phase == Phase.GAME_OVER or not (node.untried_actions or node.children):
                     break
-                if not widen and node.untried_actions:
+                if (self.first_visit_main and node is root and state.phase == Phase.MAIN
+                        and root.visits < len(root.children)):
+                    # Eager MAIN children are in shortlist order and start at zero real visits.
+                    child = root.children[root.visits]
+                elif not widen and node.untried_actions:
                     child = None  # widen=0: expand every candidate before any revisit
                 else:
                     child = node.select_child(

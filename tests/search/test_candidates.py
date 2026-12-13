@@ -235,6 +235,15 @@ def test_first_visit_main_is_opt_in() -> None:
     assert _bot(first_visit_main=True).first_visit_main is True
 
 
+def test_first_visit_main_covers_even_zero_prior_moves() -> None:
+    def concentrated(obs, actions):
+        return [1.] + [0.] * (len(actions) - 1)
+
+    bot = _bot(iterations=6, branch_limit=6, root_policy=concentrated, first_visit_main=True)
+    _choose(bot, trade_only_state())
+    assert [item["visits"] for item in bot.last_root_evaluations.values()] == [1] * 6
+
+
 def test_root_evaluates_every_candidate_including_end_turn() -> None:
     state = trade_only_state()
     bot = _bot(iterations=1, branch_limit=6)
