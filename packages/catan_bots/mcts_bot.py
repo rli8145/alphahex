@@ -505,6 +505,10 @@ class MCTSBot(Bot):
             "policy_distribution": dict(decision.policy) if decision.policy else None,
             **decision.search_shape(),
         }
+        # Publish the debug views first: replacing them may free a tree another call stored
+        # meanwhile (T2.9b), and that release must count in this call's time.
+        self.last_root_evaluations = decision.root_evaluations
+        self.last_search_root = decision.search_root
         # Read the clock only once the payload (including search_shape) is built, so the
         # reported elapsed time and overshoot cover all of the decision's work.
         end = time.perf_counter()
@@ -513,8 +517,6 @@ class MCTSBot(Bot):
         # An already-expired deadline reports a zero budget, never a negative one.
         info["budget_s"] = None if deadline is None else max(0.0, deadline - start)
         info["overshoot_s"] = overshoot
-        self.last_root_evaluations = decision.root_evaluations
-        self.last_search_root = decision.search_root
         # Single assignment: timing and policy together, in this thread's slot.
         self._decision_slot.info, self._decision_slot.error = info, None
         self.last_determinize_fallback = decision.determinize_fallback
@@ -905,6 +907,14 @@ class MCTSBot(Bot):
 
 @dataclass
 class _Node:
+    """A search-tree node.
+
+    Lifetime: a node holds its parent only weakly (see ``parent``), so the root must outlive
+    every use of ``parent`` on its descendants. The search keeps its root for the whole
+    decision, and ``last_search_root`` keeps the last tree; a caller that keeps only a
+    detached subtree finds ``parent`` returning None once the root is freed.
+    """
+
     state: GameState
     player_id: int
     action: Action | None = None
