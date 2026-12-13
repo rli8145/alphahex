@@ -53,8 +53,9 @@ import random
 import threading
 import time
 import warnings
+import weakref
 from contextvars import ContextVar
-from dataclasses import asdict, dataclass, field
+from dataclasses import InitVar, asdict, dataclass, field
 from pathlib import Path
 from time import monotonic
 from collections import Counter
@@ -412,6 +413,9 @@ class MCTSBot(Bot):
             # calls keep the model pinned, so a reload can never eat into a deadline.
             self._refresh_value_network()
         start = time.perf_counter()
+        # Drop the previous decision's tree now, inside this decision's budget and timing but
+        # before the search, rather than when the new one replaces it after the clock is read.
+        self.last_search_root = self.last_root_evaluations = None
         decision = _Decision(fallback=legal_actions[0])  # a legal answer from the start
         if deadline is None and self.time_budget_s is not None:
             deadline = start + self.time_budget_s
@@ -501,6 +505,14 @@ class MCTSBot(Bot):
             "policy_distribution": dict(decision.policy) if decision.policy else None,
             **decision.search_shape(),
         }
+        # Publish the debug views first: replacing them may free a tree another call stored
+        # meanwhile (T2.9b), and that release must count in this call's time.
+        self.last_root_evaluations = decision.root_evaluations
+        self.last_search_root = decision.search_root
+        # Drop this decision's own references too: if another call replaces the published
+        # views before this one returns, the tree is then freed here, inside this call's time,
+        # not after the clock is read.
+        decision.root = decision.search_root = decision.root_evaluations = None
         # Read the clock only once the payload (including search_shape) is built, so the
         # reported elapsed time and overshoot cover all of the decision's work.
         end = time.perf_counter()
@@ -509,8 +521,6 @@ class MCTSBot(Bot):
         # An already-expired deadline reports a zero budget, never a negative one.
         info["budget_s"] = None if deadline is None else max(0.0, deadline - start)
         info["overshoot_s"] = overshoot
-        self.last_root_evaluations = decision.root_evaluations
-        self.last_search_root = decision.search_root
         # Single assignment: timing and policy together, in this thread's slot.
         self._decision_slot.info, self._decision_slot.error = info, None
         self.last_determinize_fallback = decision.determinize_fallback
@@ -901,11 +911,23 @@ class MCTSBot(Bot):
 
 @dataclass
 class _Node:
+    """A search-tree node.
+
+    Lifetime: a node holds its parent only weakly (see ``parent``), so the root must outlive
+    every use of ``parent`` on its descendants. The search keeps its root for the whole
+    decision, and ``last_search_root`` keeps the last tree; a caller that keeps only a
+    detached subtree finds ``parent`` returning None once the root is freed.
+    """
+
     state: GameState
     player_id: int
     action: Action | None = None
     prior: float = 1.0
-    parent: _Node | None = None
+    # Only a weak back-reference is kept (``parent`` reads it): a strong one would make every
+    # tree a reference cycle that only the cyclic garbage collector can free, and those
+    # collections are long pauses inside timed decisions (T2.9b). The root, held by the
+    # caller, keeps the whole tree alive.
+    parent: InitVar[_Node | None] = None
     untried_actions: list[tuple[Action, float]] = field(default_factory=list)
     children: list[_Node] = field(default_factory=list)
     visits: int = 0
@@ -921,6 +943,11 @@ class _Node:
     # an outcome from ``chance_law`` and descends into that outcome's child.
     chance_law: list[tuple[float, Any]] | None = None
     outcome_children: dict[Any, _Node] = field(default_factory=dict)
+    _parent_ref: weakref.ReferenceType[_Node] | None = field(default=None, init=False, repr=False, compare=False)
+
+    def __post_init__(self, parent: _Node | None) -> None:
+        if parent is not None:
+            self._parent_ref = weakref.ref(parent)
 
     def q(self) -> float:
         if self.initial_value is not None:
@@ -1026,6 +1053,13 @@ class _Node:
             mean = 1.0 - mean
         visited_prior = sum(child.prior for child in self.children if child.visits > 0)
         return mean - _FPU_REDUCTION * math.sqrt(max(0.0, visited_prior))
+
+
+# Set after the dataclass is built, so the ``parent`` init argument keeps its None default.
+_Node.parent = property(  # type: ignore[assignment]
+    lambda self: None if self._parent_ref is None else self._parent_ref(),
+    doc="The parent node, or None at the root (weakly referenced).",
+)
 
 
 def _widening_limit(visits: int, widening: float) -> int:
