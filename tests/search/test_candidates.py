@@ -229,6 +229,12 @@ def _record_for(evaluations: dict, action) -> dict:
     return evaluations[action_key(action)]
 
 
+def test_first_visit_main_is_opt_in() -> None:
+    assert mcts_bot.FIRST_VISIT_VERSION == 1
+    assert _bot().first_visit_main is False
+    assert _bot(first_visit_main=True).first_visit_main is True
+
+
 def test_root_evaluates_every_candidate_including_end_turn() -> None:
     state = trade_only_state()
     bot = _bot(iterations=1, branch_limit=6)
