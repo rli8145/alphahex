@@ -32,3 +32,19 @@ def test_restored_probe_uses_original_as_reference(monkeypatch):
     result = probes.summarize(json.loads(encode(samples)))
     assert result == probes.summarize(samples)
     assert result["original"]["change"] == 0 and result["first_visit"]["change"] == 1
+
+
+def test_probe_cache_rejects_unpinned_and_changed_revisions(tmp_path):
+    from catan_ml.diagnostic_probes import read_probe
+    from catan_ml.self_play import encode
+
+    path = tmp_path / "probe.json"
+    old = dict(version=1, seed=1200000, source_sha256="b"*64, decisions=[{}, {}])
+    path.write_bytes(encode(old))
+    with pytest.raises(ValueError, match="unsupported"):
+        read_probe(path, 1200000, "abc")
+    doc = dict(old, version=2, revision="abc")
+    path.write_bytes(encode(doc))
+    assert read_probe(path, 1200000, "abc") == doc
+    with pytest.raises(ValueError, match="revision"):
+        read_probe(path, 1200000, "def")
