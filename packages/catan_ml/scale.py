@@ -162,7 +162,8 @@ def evaluate(root, plan, result, history):
 
 
 def check_fit(root, result, plans):
-    if (type(result["version"]) is not int or result["version"] != CYCLE_VERSION or load_models(root / "manifest.json")[2] != result["models"]
+    if (type(result["version"]) is not int or result["version"] != CYCLE_VERSION
+            or load_models(root / "manifest.json")[2] != result["models"]
             or result["dataset"]["teacher"] != ScaleActor(plans[-1]["teacher"]).describe()):
         raise ValueError("incompatible fit or changed model")
     for split in ("train", "val", "eval"):
@@ -172,6 +173,12 @@ def check_fit(root, result, plans):
             block = seeds(plan, split)
             if (source["cycle"], source["first"], source["last"]) != (plan["cycle"], block[0], block[-1]):
                 raise ValueError("changed replay window or split")
+
+
+def verify_evidence(row, pins):
+    """Check the identities behind both specs, including earlier champion files."""
+    if row["agents"] != [resolve(spec, pins) for spec in row["specs"]]:
+        raise ValueError("promotion identity mismatch")
 
 
 def read_history(base, cycle):
@@ -188,6 +195,7 @@ def read_history(base, cycle):
                 or report["manifest_sha256"] != digest(root / "manifest.json")
                 or report["fit"] != load_json((root / "fit.json").read_bytes())):
             raise ValueError("changed history")
+        pins = {p["spec"]: p["manifest_sha256"] for p in promotions}
         if report["decision"] == "promote":
             candidate = report["candidate"]
             if (not supported(report["fit"]) or candidate != spec_for(root, select(report["screens"]))
@@ -195,7 +203,9 @@ def read_history(base, cycle):
                     or not report["confirmation"] or gate(report["confirmation"], plan, "confirmation", candidate)
                     or report["reasons"]):
                 raise ValueError("unverified promotion")
-            resolve(candidate, {candidate: report["manifest_sha256"]})
+            pins[candidate] = report["manifest_sha256"]
+            for row in (report["qualifier"], report["confirmation"]):
+                verify_evidence(row, pins)
             promotions.append(promotion(report))
             streak = 0
         elif report["decision"] == "retain" and report["reasons"]:
@@ -205,6 +215,14 @@ def read_history(base, cycle):
         if (report["consecutive_retains"] != streak or
                 encode(report["lineage"]) != encode(Lineage(version=LINEAGE_VERSION, promotions=promotions))):
             raise ValueError("changed lineage")
+        final_due = bool(promotions) and (streak >= 2 or len(promotions) >= 2)
+        if final_due != (report["final"] is not None):
+            raise ValueError("unexpected or missing final replication")
+        if final_due:
+            verify_evidence(report["final"], pins)
+        accepted = final_due and not gate(report["final"], plan, "final", promotions[-1]["spec"])
+        if report["accepted"] is not accepted:
+            raise ValueError("unverified acceptance")
         history.append(report)
     return history
 

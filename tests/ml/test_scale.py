@@ -136,3 +136,31 @@ def test_resume_rejects_changed_plan(tmp_path, monkeypatch):
     atomic(root / "plan.json", encode(dict(plan(), version=0)))
     with pytest.raises(ValueError, match="unsupported"):
         scale.run(tmp_path, 2, 8, 6)
+
+
+def test_resume_rechecks_promotion_and_replication(tmp_path, monkeypatch):
+    monkeypatch.setattr(scale, "supported", lambda _: True)
+    monkeypatch.setattr(scale, "play", fake_play)
+    monkeypatch.setattr(scale, "resolve", lambda spec, pins: dict(
+        name=spec.split(":")[0], config={"use_value_network": False}))
+    history = []
+    for n in (2, 3):
+        root = scale.directory(tmp_path, n)
+        p = plan(n, history)
+        atomic(root / "manifest.json", b"{}")
+        atomic(root / "plan.json", encode(p))
+        atomic(root / "fit.json", b"{}")
+        report = scale.evaluate(root, p, {}, history)
+        atomic(root / "summary.json", encode(report))
+        history.append(report)
+    assert scale.read_history(tmp_path, 4) == history
+    with pytest.raises(ValueError, match="series stopped"):
+        scale.run(tmp_path, 4, 8, 6)
+    for change, error in ((dict(accepted=False), "unverified acceptance"), (dict(final=None), "missing final")):
+        atomic(root / "summary.json", encode(dict(report, **change)))
+        with pytest.raises(ValueError, match=error):
+            scale.read_history(tmp_path, 4)
+    report["qualifier"]["agents"][0]["config"]["stale"] = True
+    atomic(root / "summary.json", encode(report))
+    with pytest.raises(ValueError, match="identity mismatch"):
+        scale.read_history(tmp_path, 4)
