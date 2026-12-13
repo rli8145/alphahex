@@ -93,9 +93,19 @@ def score(model, obs):
     return model(torch.tensor(features(obs), dtype=torch.float32)).sigmoid().item()
 
 
+def mixed(policy, obs, actions):
+    """Cover the shortlist with 25% uniform mass, preserving normalized probabilities."""
+    return [.75 * value + .25 / len(actions) for value in _priors(policy, obs, actions)]
+
+
 def load_search(name, path):
     policy, value, settings = load_models(path)
+    prior = _priors
+    if name.startswith("tempered-"):
+        prior = mixed
+        settings["uniform_mix"] = .25
+        name = name.replace("tempered-", "cycle-", 1)
     weight = {"cycle-pure": 1., "cycle-blend": .5, "cycle-prior": 0.}[name]
-    bot = MCTSBot(weights=DEFAULT_WEIGHTS, use_value_network=False, root_policy=partial(_priors, policy),
+    bot = MCTSBot(weights=DEFAULT_WEIGHTS, use_value_network=False, root_policy=partial(prior, policy),
                   leaf_value=partial(score, value) if weight else None, leaf_weight=weight)
     return bot, {**settings, "leaf_weight": weight}

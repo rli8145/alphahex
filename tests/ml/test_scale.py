@@ -164,3 +164,111 @@ def test_resume_rechecks_promotion_and_replication(tmp_path, monkeypatch):
     atomic(root / "summary.json", encode(report))
     with pytest.raises(ValueError, match="identity mismatch"):
         scale.read_history(tmp_path, 4)
+
+
+def test_crash_after_reservation_forfeits_block_even_if_cycle_deleted(tmp_path):
+    from catan_ml.heldout import next_confirmation, reserve
+
+    p = plan()
+    root = scale.directory(tmp_path, 2)
+    atomic(root / "plan.json", encode(p))
+    journal = reserve(tmp_path, p, "confirmation", ["a", "b"], [{}, {}])
+    atomic(journal / "arena" / "confirmation" / "20992.json", b"complete pair")
+    assert reserve(tmp_path, p, "confirmation", ["a", "b"], [{}, {}]) == journal
+    (root / "plan.json").unlink()
+    root.rmdir()
+    assert (journal / "arena" / "confirmation" / "20992.json").read_bytes() == b"complete pair"
+    with pytest.raises(ValueError, match="already consumed"):
+        reserve(tmp_path, dict(p, sha="fix"), "confirmation", ["a", "b"], [{}, {}])
+    fresh = scale.make_plan(2, [], 8, 6, "fix", 42, first=next_confirmation(tmp_path))
+    assert fresh["blocks"]["confirmation"] == [21115, 123]
+    reserve(tmp_path, fresh, "confirmation", ["a", "b"], [{}, {}])
+    reserve(tmp_path, fresh, "final", ["a", "mcts"], [{}, {}])
+    with pytest.raises(ValueError, match="final block"):
+        next_confirmation(tmp_path)
+
+
+def test_resume_recomputes_retention(tmp_path, monkeypatch):
+    monkeypatch.setattr(scale, "supported", lambda _: True)
+    monkeypatch.setattr(scale, "digest", lambda _: "pin")
+    monkeypatch.setattr(scale, "resolve", lambda spec, pins: dict(
+        name=spec.split(":")[0], config={"use_value_network": False}))
+
+    def lose(root, p, stage, *args):
+        result = fake_play(root, p, stage, *args)
+        if stage == "qualifier":
+            result["paired"]["score"] = .5
+        return result
+
+    monkeypatch.setattr(scale, "play", lose)
+    root = scale.directory(tmp_path, 2)
+    p = plan()
+    report = scale.evaluate(root, p, {}, [])
+    atomic(root / "plan.json", encode(p))
+    atomic(root / "fit.json", b"{}")
+    atomic(root / "summary.json", encode(report))
+    assert scale.read_history(tmp_path, 3) == [report]
+    atomic(root / "summary.json", encode(dict(report, reasons=["not evidence"])))
+    with pytest.raises(ValueError, match="decision reasons"):
+        scale.read_history(tmp_path, 3)
+
+
+def test_protocol_specific_limits():
+    row = fake_play(None, plan(), "confirmation", "", "cycle-pure", "mcts", {})
+    row["truncated_games"] = 1
+    assert scale.performance_reasons(row, protocol=dict(scale.PROTOCOL, max_caps=1)) == []
+    assert scale.performance_reasons(row, protocol=dict(scale.PROTOCOL, margin=.04)) == [
+        "paired lower bound did not clear 54%", "turn or action cap"]
+
+
+@pytest.mark.parametrize("passes", [False, True])
+def test_phase_two_stall_or_first_promotion(tmp_path, monkeypatch, passes):
+    from catan_ml import phase2
+
+    monkeypatch.setattr(scale, "supported", lambda _: True)
+    monkeypatch.setattr(scale, "digest", lambda _: "pin")
+    monkeypatch.setattr(scale, "resolve", lambda spec, pins: dict(
+        name=spec.split(":")[0], config={"use_value_network": False}))
+
+    def play(root, p, stage, *args):
+        row = fake_play(root, p, stage, *args)
+        row["protocol"] = scale.protocol_for(p)
+        row["sha"] = p["sha"]
+        if stage == "qualifier" and not passes:
+            row["paired"]["score"] = .5
+        if stage in ("confirmation", "final"):
+            scale.reserve(root.parent.parent, p, stage, row["specs"], row["agents"])
+        return row
+
+    monkeypatch.setattr(scale, "play", play)
+    history = []
+    for n in range(4, 7):
+        p = phase2.make_plan(n, "abc", 1, 20992)
+        root = tmp_path / "phase2" / f"cycle{n}"
+        assert p["replay_cycles"] == list(range(4, n+1))
+        assert p["blocks"]["train"] == [1500000 + (n - 4)*100000, 2004]
+        bots = scale_data.ScaleActor(p["teacher"]).bots
+        assert [bots[key].describe()["config"]["rollout_depth"] for key in ("full", "cheap")] == [6, 1]
+        result = scale.evaluate(root, p, {}, history)
+        phase2.verify_report(root, result, history)
+        assert result["accepted"] == passes
+        assert scale.stopped(result) == (passes or n == 6)
+        history.append(result)
+        if passes:
+            assert n == 4 and result["final"]["seeds"] == list(range(24000, 24123))
+            break
+    assert len(history) == (1 if passes else 3)
+
+
+def test_phase_two_infrastructure_fault_does_not_count(tmp_path, monkeypatch):
+    from catan_ml.phase2 import make_plan
+
+    monkeypatch.setattr(scale, "digest", lambda _: "pin")
+    monkeypatch.setattr(scale, "supported", lambda _: False)
+    p = make_plan(4, "abc", 1, 20992)
+    with pytest.raises(ValueError, match="pause"):
+        scale.evaluate(tmp_path, p, {}, [])
+    monkeypatch.setattr(scale, "supported", lambda _: True)
+    monkeypatch.setattr(scale, "play", lambda *args: dict(fake_play(*args), verified=0))
+    with pytest.raises(ValueError, match="pause"):
+        scale.evaluate(tmp_path, p, {}, [])

@@ -29,7 +29,7 @@ def test_published_stall():
         assert select(r["screens"]) == "cycle-prior"
         assert r["qualifier"]["specs"] == [r["candidate"], "mcts"]
         assert r["qualifier"]["deadline_s"] == 1.5
-        assert performance_reasons(r["qualifier"], qualify=True) == r["reasons"] != []
+        assert performance_reasons(r["qualifier"], protocol=r["qualifier"]["protocol"], qualify=True) == r["reasons"] != []
         assert r["decision"] == "retain" and r["consecutive_retains"] == n - 1
         assert r["lineage"] == {"version": LINEAGE_VERSION, "promotions": []}
         assert r["confirmation"] is r["final"] is None and r["accepted"] is False

@@ -39,7 +39,9 @@ class ScaleActor(Actor):
         depth, breadth = teacher["depth"], teacher["breadth"]
         if teacher["spec"] == "heuristic" and teacher["manifest_sha256"] is None:
             for mode in ("full", "cheap"):
-                spec = f"heuristic:it={teacher[mode]},d={depth},b={breadth}"
+                d = teacher.get("cheap_depth", depth) if mode == "cheap" else depth
+                b = teacher.get("cheap_breadth", breadth) if mode == "cheap" else breadth
+                spec = f"heuristic:it={teacher[mode]},d={d},b={b}"
                 self.bots[mode] = create_agent(spec, weights=DEFAULT_WEIGHTS)
             self.source = {mode: bot.describe() for mode, bot in self.bots.items()}
         else:

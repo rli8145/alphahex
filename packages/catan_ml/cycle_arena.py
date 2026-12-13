@@ -132,24 +132,27 @@ def gate(run):
             or run["suite"] != "heldout2" or run["deadline_s"] != PROTOCOL["deadline_s"]
             or run["seeds"] != list(range(20869, 20992))):
         reasons.append("incomplete or invalid confirmation")
-    return reasons + performance_reasons(run)
+    return reasons + performance_reasons(run, protocol=PROTOCOL)
 
 
-def performance_reasons(run, *, qualify=False):
+def performance_reasons(run, *, protocol, qualify=False):
     """Apply the T4.7 safety gates and the specified paired strength criterion."""
     reasons = []
     ci = run["paired"]["score_ci95"]
+    threshold = .5 + protocol["margin"]
+    cutoff = f"{100 * threshold:g}%"
     if qualify:
         score = run["paired"]["score"]
-        if score is None or not score > .5 + PROTOCOL["margin"]:
-            reasons.append("development score did not clear 52.5%")
-    elif not ci or not ci[0] > .5 + PROTOCOL["margin"]:
-        reasons.append("paired lower bound did not clear 52.5%")
-    if run["truncated_games"] > PROTOCOL["max_caps"]:
+        if score is None or not score > threshold:
+            reasons.append(f"development score did not clear {cutoff}")
+    elif not ci or not ci[0] > threshold:
+        reasons.append(f"paired lower bound did not clear {cutoff}")
+    if run["truncated_games"] > protocol["max_caps"]:
         reasons.append("turn or action cap")
     phases = run["latency_by_agent_and_phase"]["a"]
     if not phases or any(p["deadline_fallback"] or p["late_proven_win"] or p["determinize_fallback"]
-                         or p["max_s"] >= 1.5 or p["p95_s"] >= 1.5 for p in phases.values()):
+                         or p["max_s"] >= protocol["deadline_s"] or p["p95_s"] >= protocol["deadline_s"]
+                         for p in phases.values()):
         reasons.append("candidate latency or fallback")
     return reasons
 

@@ -242,6 +242,29 @@ See the [cycle protocol](ml/T4.7-cycle1.md).
 T4.9 reserves 1000000–1999999 outside all suites for self-play, validation,
 offline tests and leaf probes. See the [cycle allocations](ml/T4.9-protocol.md).
 
+[T4.9 phase 2](ml/T4.9-phase2-protocol.md) reserves the following
+sub-blocks. Phase 1 used dev2 25556-25591 and 28000-28011, with no
+held-out play. Phase 2 continues at 25592 and 28012 on dev2, 20992
+on heldout2 for confirmations and 24000-24999 for final replication only.
+
+| Non-arena reservation | Use |
+| --- | --- |
+| 1100000-1199999 | Nested scaling and regularization from 1100000, fixed val 1120000-1120239 and test 1130000-1130239 |
+| 1200000-1299999 | Prior isolation 1200000-1200095 |
+| 1300000-1399999 | Teacher-depth comparison 1300000-1300047 |
+| 1400000-1499999 | Diagnostic fixtures |
+| 1500000-1999998 | Follow-on training at 100000 stride, excluding phase 1 fixture 1999999 |
+
+[Phase 2 cycles 4-6](ml/T4.9-phase2-protocol.md) use 1500000, 1600000,
+1700000 as bases. Inclusive offsets are 0-2003 for train, 20000-20239
+for validation, 30000-30239 for test and 40000-40059 for continuations.
+Dev2 uses 25592-25609, 25610-25627 and 25628-25645 (six greedy
+screen pairs then twelve timed qualifiers vs mcts), plus 28012-28017,
+28018-28023 and 28024-28029 for fixed-work tracking. The first
+qualifying tempered model vs mcts reserves 20992-21114, then 21115-21237
+and 21238-21360 if needed. One successful candidate replicates against
+mcts at 24000-24122 only. Reservations do not imply games were played.
+
 Within the T4.7 ML block, [T4.8](ml/T4.8-compute.md) used 64000–64071 for
 matched self-play and fit timing, including 64000–64017 for one-action
 latency probes. Smoke runs used 64960–64961, warm-up used 64980–64991

@@ -57,7 +57,7 @@ def read_split(dataset, split, teacher, seen_boards):
     return records, stats
 
 
-def fit_value(train, val):
+def fit_value(train, val, **options):
     history, best = [], None
     best_loss = float("inf")
     best_epoch = 0
@@ -72,7 +72,7 @@ def fit_value(train, val):
             best, best_epoch, best_loss = copy.deepcopy(model).eval(), epoch, validation
         return epoch - best_epoch >= PATIENCE
 
-    fit_value_network(train, epochs=EPOCHS, on_epoch=observe)
+    fit_value_network(train, epochs=EPOCHS, on_epoch=observe, **options)
     if best is None:
         raise ValueError("no finite validation BCE")
     return best, history

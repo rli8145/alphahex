@@ -72,3 +72,32 @@ class ScaleReport(TypedDict):
     final: dict | None
     accepted: bool
     wall_seconds: float
+
+
+RESERVATION_VERSION = 1
+
+
+class Reservation(TypedDict):
+    """An immutable claim outside the cycle tree, made before dispatching any held-out pair."""
+
+    version: int
+    stage: Literal["confirmation", "final"]
+    cycle: int
+    first: int
+    count: int
+    experiment_sha256: str
+
+
+PHASE2_PLAN_VERSION = 2
+
+
+class PhaseTeacher(Teacher):
+    """CyclePlan v2 uses separate full/cheap depth and breadth. V1 readers reject it."""
+
+    cheap_depth: int
+    cheap_breadth: int
+
+
+# ScaleReport v2 embeds a v2 plan, accumulating only phase 2 games.
+# Its first promotion triggers final replication and three retentions stall.
+PHASE2_REPORT_VERSION = 2

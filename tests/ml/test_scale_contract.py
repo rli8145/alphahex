@@ -30,3 +30,28 @@ def test_report():
                            lineage={"version": 1, "promotions": []}, consecutive_retains=1,
                            final=None, accepted=False, wall_seconds=42.)
     check(report, c.ScaleReport, c.REPORT_VERSION)
+
+
+def test_heldout_reservation():
+    record = c.Reservation(version=1, stage="confirmation", cycle=4, first=20992, count=123,
+                           experiment_sha256="f"*64)
+    check(record, c.Reservation, c.RESERVATION_VERSION)
+
+
+def test_phase2_plan():
+    teacher = c.PhaseTeacher(spec="heuristic", manifest_sha256=None, full=24, cheap=1, depth=6, breadth=6,
+                             cheap_depth=1, cheap_breadth=4)
+    assert teacher.keys() == c.PhaseTeacher.__required_keys__
+    plan = c.CyclePlan(version=2, cycle=4, teacher=teacher, sha="a", started_ns=1, incumbent="mcts",
+                       blocks={}, replay_cycles=[4], gen_workers=10, panel_workers=6)
+    assert json.loads(json.dumps(plan))["version"] == c.PHASE2_PLAN_VERSION != c.PLAN_VERSION
+
+
+def test_phase2_report():
+    report = c.ScaleReport(version=2, plan={}, fit={}, manifest_sha256="a"*64,
+                           candidate="tempered-prior", screens=[], qualifier=None, tracking=[],
+                           confirmation=None, decision="retain", reasons=["strength"],
+                           lineage={"version": 1, "promotions": []}, consecutive_retains=3,
+                           final=None, accepted=False, wall_seconds=1.)
+    assert report.keys() == c.ScaleReport.__required_keys__
+    assert json.loads(json.dumps(report))["version"] == c.PHASE2_REPORT_VERSION != c.REPORT_VERSION

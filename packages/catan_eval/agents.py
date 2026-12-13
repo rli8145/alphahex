@@ -29,7 +29,9 @@ AGENT_REGISTRY_VERSION = 8
 # v7 pilot specs take exactly ckpt=PATH. Identity binds the verified weight
 # digest and the effective agent configuration, independent of file location.
 CYCLE_AGENTS = ("cycle-pure", "cycle-blend", "cycle-prior")
-PILOT_AGENTS = ("policy", "value", "blend", "prior-mcts") + CYCLE_AGENTS
+# Additive trusted-only specs. The v8 digest already binds names and settings.
+TEMPERED_AGENTS = ("tempered-pure", "tempered-blend", "tempered-prior")
+PILOT_AGENTS = ("policy", "value", "blend", "prior-mcts") + CYCLE_AGENTS + TEMPERED_AGENTS
 _IDENTIFIER = re.compile(r"[a-z][a-z0-9_-]*")
 _HEURISTIC_OPTIONS = {"it": "iterations", "d": "rollout_depth", "b": "branch_limit"}
 _HEURISTIC_FLAGS = ("discard", "roads", "chance", "widen")
@@ -245,7 +247,7 @@ def create_agent(
         if set(parsed.options) != {"ckpt"} or weights is not None or value_network is not None:
             raise ValueError(f"{name} requires only ckpt=PATH and no model overrides")
         # Keep Torch optional for all existing agents.
-        if name in CYCLE_AGENTS:
+        if name in CYCLE_AGENTS + TEMPERED_AGENTS:
             from catan_ml.leaf import load_search as load
         else:
             from catan_ml.pilot_agents import load_pilot as load
