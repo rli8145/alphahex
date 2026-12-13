@@ -242,6 +242,19 @@ See the [cycle protocol](ml/T4.7-cycle1.md).
 T4.9 reserves 1000000–1999999 outside all suites for self-play, validation,
 offline tests and leaf probes. See the [cycle allocations](ml/T4.9-protocol.md).
 
+[T4.9 phase 2](ml/T4.9-phase2-protocol.md) reserves the following
+sub-blocks. Phase 1 used dev2 25556-25591 and 28000-28011, with no
+held-out play. Phase 2 continues at 25592 and 28012 on dev2, 20992
+on heldout2 for confirmations and 24000-24999 for final replication only.
+
+| Non-arena reservation | Use |
+| --- | --- |
+| 1100000-1199999 | Nested scaling and regularization from 1100000, fixed val 1120000-1120239 and test 1130000-1130239 |
+| 1200000-1299999 | Prior isolation 1200000-1200095 |
+| 1300000-1399999 | Teacher-depth comparison 1300000-1300047 |
+| 1400000-1499999 | Diagnostic fixtures |
+| 1500000-1999998 | Follow-on training at 100000 stride, excluding phase 1 fixture 1999999 |
+
 Within the T4.7 ML block, [T4.8](ml/T4.8-compute.md) used 64000–64071 for
 matched self-play and fit timing, including 64000–64017 for one-action
 latency probes. Smoke runs used 64960–64961, warm-up used 64980–64991
