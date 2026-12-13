@@ -67,3 +67,18 @@ class ProbeRecord(TypedDict):
     seed: int
     source_sha256: str
     decisions: list[dict]
+
+
+DIAGNOSTIC_VERSION = 1
+
+
+class DiagnosticReport(TypedDict):
+    """Development-only curves, paired changes and matched search results."""
+
+    version: int
+    revision: str
+    corpora: dict
+    fits: list[FitRecord]
+    differences: dict
+    probes: dict
+    continuing_gain: list[str]

@@ -28,3 +28,10 @@ def test_probe_record():
     doc = c.ProbeRecord(version=1, seed=1200000, source_sha256="b"*64, decisions=[])
     assert doc.keys() == c.ProbeRecord.__required_keys__
     assert json.loads(json.dumps(doc))["version"] == c.PROBE_VERSION
+
+
+def test_diagnostic_report():
+    report = c.DiagnosticReport(version=1, revision="abc", corpora={}, fits=[],
+                                differences={}, probes={}, continuing_gain=[])
+    assert report.keys() == c.DiagnosticReport.__required_keys__
+    assert json.loads(json.dumps(report))["version"] == c.DIAGNOSTIC_VERSION
