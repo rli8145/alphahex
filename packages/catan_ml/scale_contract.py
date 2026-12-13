@@ -96,3 +96,8 @@ class PhaseTeacher(Teacher):
 
     cheap_depth: int
     cheap_breadth: int
+
+
+# ScaleReport v2 embeds a v2 plan, accumulating only phase 2 games.
+# Its first promotion triggers final replication and three retentions stall.
+PHASE2_REPORT_VERSION = 2

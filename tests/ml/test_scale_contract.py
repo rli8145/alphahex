@@ -45,3 +45,13 @@ def test_phase2_plan():
     plan = c.CyclePlan(version=2, cycle=4, teacher=teacher, sha="a", started_ns=1, incumbent="mcts",
                        blocks={}, replay_cycles=[4], gen_workers=10, panel_workers=6)
     assert json.loads(json.dumps(plan))["version"] == c.PHASE2_PLAN_VERSION != c.PLAN_VERSION
+
+
+def test_phase2_report():
+    report = c.ScaleReport(version=2, plan={}, fit={}, manifest_sha256="a"*64,
+                           candidate="tempered-prior", screens=[], qualifier=None, tracking=[],
+                           confirmation=None, decision="retain", reasons=["strength"],
+                           lineage={"version": 1, "promotions": []}, consecutive_retains=3,
+                           final=None, accepted=False, wall_seconds=1.)
+    assert report.keys() == c.ScaleReport.__required_keys__
+    assert json.loads(json.dumps(report))["version"] == c.PHASE2_REPORT_VERSION != c.REPORT_VERSION
