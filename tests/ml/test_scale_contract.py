@@ -30,3 +30,9 @@ def test_report():
                            lineage={"version": 1, "promotions": []}, consecutive_retains=1,
                            final=None, accepted=False, wall_seconds=42.)
     check(report, c.ScaleReport, c.REPORT_VERSION)
+
+
+def test_heldout_reservation():
+    record = c.Reservation(version=1, stage="confirmation", cycle=4, first=20992, count=123,
+                           experiment_sha256="f"*64)
+    check(record, c.Reservation, c.RESERVATION_VERSION)

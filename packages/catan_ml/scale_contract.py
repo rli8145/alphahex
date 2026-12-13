@@ -72,3 +72,17 @@ class ScaleReport(TypedDict):
     final: dict | None
     accepted: bool
     wall_seconds: float
+
+
+RESERVATION_VERSION = 1
+
+
+class Reservation(TypedDict):
+    """An immutable claim outside the cycle tree, made before dispatching any held-out pair."""
+
+    version: int
+    stage: Literal["confirmation", "final"]
+    cycle: int
+    first: int
+    count: int
+    experiment_sha256: str
