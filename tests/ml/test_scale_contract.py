@@ -1,0 +1,17 @@
+import json
+
+from catan_ml import scale_contract as c
+
+
+def check(record, schema, version):
+    assert record.keys() == schema.__required_keys__
+    assert json.loads(json.dumps(record)) == record
+    assert record["version"] == version == 1
+
+
+def test_cycle_plan():
+    teacher = c.Teacher(spec="heuristic", manifest_sha256=None, full=24, cheap=1, depth=1, breadth=4)
+    plan = c.CyclePlan(version=1, cycle=2, teacher=teacher, sha="abc", started_ns=1,
+                       blocks={"train": [1000000, 192]}, replay_cycles=[2], gen_workers=8,
+                       panel_workers=6, incumbent="mcts")
+    check(plan, c.CyclePlan, c.PLAN_VERSION)

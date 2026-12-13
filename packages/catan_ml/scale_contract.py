@@ -1,0 +1,31 @@
+"""Wire contracts for the T4.9 series. Reject other versions on resume."""
+
+from typing import Literal, TypedDict
+
+PLAN_VERSION = 1
+
+
+class Teacher(TypedDict):
+    """Model-free heuristic or promoted local search with randomized work."""
+
+    spec: str
+    manifest_sha256: str | None
+    full: int
+    cheap: int
+    depth: int
+    breadth: int
+
+
+class CyclePlan(TypedDict):
+    """Immutable per-cycle inputs. Each block is [first runner seed, count]."""
+
+    version: int
+    cycle: int
+    sha: str
+    started_ns: int
+    teacher: Teacher
+    incumbent: str
+    blocks: dict[str, list[int]]
+    replay_cycles: list[int]
+    gen_workers: int
+    panel_workers: int
