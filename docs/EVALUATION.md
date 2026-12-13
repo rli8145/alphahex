@@ -236,6 +236,12 @@ and 63000–63059 for rollout continuation randomness. The initial v7
 recorder trial reused the same self-play boards and supplied no fit rows.
 See the [cycle protocol](ml/T4.7-cycle1.md).
 
+Within that ML block, [T4.8](ml/T4.8-compute.md) used 64000–64071 for
+matched self-play and fit timing, including 64000–64017 for one-action
+latency probes. Smoke runs used 64960–64961, warm-up used 64980–64991
+and the capped unit fixture uses 64999. Repeats across configurations
+reuse boards. No arena seeds were consumed.
+
 [T1.8 pilot report](baselines/pilot-post-bank.md)
 · [T2.10 final-rules pilot report](baselines/pilot-final-rules.md)
 · [T3.5 equal-time comparison](baselines/search-comparison-T3.5.md)
