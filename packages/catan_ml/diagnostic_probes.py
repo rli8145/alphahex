@@ -93,12 +93,13 @@ def _probe(job):
     return doc
 
 
-def summarize(records):
+def summarize(records, keys=None):
     samples = [d for r in records for d in r["decisions"]]
     ids = [str(r["seed"]) for r in records for _ in r["decisions"]]
     result = dict(boards=len(records), positions=len(samples), records_sha256=hashlib.sha256(encode(records)).hexdigest())
     # Canonical JSON sorts keys. Never rely on dict order after a restart.
-    keys = ("original", "mixed", "first_visit") if "original" in samples[0]["arms"] else ("24", "96")
+    if keys is None:
+        keys = ("original", "mixed", "first_visit") if "original" in samples[0]["arms"] else ("24", "96")
     baseline = None
     for key in keys:
         agreements = np.asarray([d["arms"][key]["action"] == d["reference"]["action"] for d in samples], float)
@@ -126,3 +127,39 @@ def probe(name, policy_path=None):
             if len(records) % 12 == 0:
                 print(name, "probes", len(records), "/", len(jobs), flush=True)
     return summarize(records)
+
+
+def _shortlist(job):
+    seed, game_pin = job
+    root = ROOT / "teacher24"
+    old = checked(root / "probes" / f"{seed}.json", ProbeRecord, PROBE_VERSION)
+    path = root / "shortlist" / f"{seed}.json"
+    source = hashlib.sha256(encode([old, game_pin, "breadth6-depth1-6"])).hexdigest()
+    if path.exists():
+        saved = checked(path, ProbeRecord, PROBE_VERSION)
+        if saved["source_sha256"] != source or saved["seed"] != seed:
+            raise ValueError("changed shortlist probe")
+        return saved
+    plan = config("teacher24")
+    if digest(root / "games" / f"{seed}.json.gz") != game_pin:
+        raise ValueError("changed teacher source")
+    game = read_game(root, "eval", seed, plan=plan, identity=ScaleActor(plan["teacher"]).describe())
+    decisions = []
+    for row, previous in zip(positions(game), old["decisions"], strict=True):
+        if row["ply"] != previous["ply"]:
+            raise ValueError("changed position")
+        arms = {"24": previous["arms"]["24"]}
+        for depth in (1, 6):
+            arms[f"depth{depth}"] = decide(row, seed, 24, rollout_depth=depth, branch_limit=6)
+        decisions.append(dict(ply=row["ply"], reference=previous["reference"], arms=arms))
+    doc = ProbeRecord(version=PROBE_VERSION, seed=seed, source_sha256=source, decisions=decisions)
+    atomic(path, encode(doc))
+    return doc
+
+
+if __name__ == "__main__":
+    corpus = read_corpus("teacher24")
+    tasks = [(seed, corpus["games"][str(seed)]) for seed in seeds(config("teacher24"), "eval")]
+    with ProcessPoolExecutor(6) as pool:
+        records = list(pool.map(_shortlist, tasks))
+    print(summarize(records, ("24", "depth1", "depth6")))
