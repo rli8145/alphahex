@@ -54,20 +54,28 @@ def match(root, workers, name, opponent, start, n, models):
     suite = "heldout2" if opponent == "mcts" else "dev2"
     deadline = None if opponent == "legacy" else PROTOCOL["deadline_s"]
     seeds = list(range(start, start + n))
-    if not set(seeds) <= set(SUITES[suite]):
-        raise ValueError("outside registered suite")
     specs = (f"{name}:ckpt={(root / 'manifest.json').as_posix()}", opponent)
     identities = tuple(create_agent(spec, allow_local_checkpoints=True).describe() for spec in specs)
     if any(identities[0]["config"][k] != v for k, v in models.items()):
         raise ValueError("checkpoint changed after offline checks")
     if opponent == "mcts" and identities[1]["config"]["use_value_network"]:
         raise ValueError("cycle one requires the model-free incumbent")
+    return paired_match(root, workers, f"{name}-{opponent}", specs, identities, seeds, suite, deadline, PROTOCOL)
+
+
+def paired_match(root, workers, label, specs, identities, seeds, suite, deadline, protocol, *, revision=None):
+    """Journal a strict, trusted local matchup independently of agent names."""
+    if not seeds or len(set(seeds)) != len(seeds) or not set(seeds) <= set(SUITES[suite]):
+        raise ValueError("outside registered suite or repeated seeds")
+    n = len(seeds)
     sha, dirty = _engine_git_info()
+    if revision is not None and sha != revision:
+        raise ValueError("cycle revision changed")
     if not sha or dirty is not False:
         raise ValueError("run the gate from a clean committed checkout")
-    directory = root / "arena" / f"{name}-{opponent}"
+    directory = root / "arena" / label
     directory.mkdir(parents=True, exist_ok=True)
-    plan = dict(protocol=PROTOCOL, seeds=seeds, suite=suite, specs=specs, agents=identities, sha=sha,
+    plan = dict(protocol=protocol, seeds=seeds, suite=suite, specs=specs, agents=identities, sha=sha,
                 deadline_s=deadline, workers=workers)
     path = directory / "plan.json"
     if path.exists() and path.read_bytes() != encode(plan):
@@ -78,7 +86,7 @@ def match(root, workers, name, opponent, start, n, models):
         jobs = [pool.submit(_play, s, directory, specs, identities, deadline) for s in missing]
         for i, future in enumerate(as_completed(jobs), n - len(jobs) + 1):
             future.result()
-            print(name, opponent, i, "/", n, flush=True)
+            print(label, i, "/", n, flush=True)
     # Do not inspect results during play.
     pairs = [load_json((directory / f"{s}.json").read_bytes()) for s in seeds]
     games = [g for pair in pairs for g in pair]
@@ -124,8 +132,18 @@ def gate(run):
             or run["suite"] != "heldout2" or run["deadline_s"] != PROTOCOL["deadline_s"]
             or run["seeds"] != list(range(20869, 20992))):
         reasons.append("incomplete or invalid confirmation")
+    return reasons + performance_reasons(run)
+
+
+def performance_reasons(run, *, qualify=False):
+    """Apply the T4.7 safety gates and the specified paired strength criterion."""
+    reasons = []
     ci = run["paired"]["score_ci95"]
-    if not ci or not ci[0] > .5 + PROTOCOL["margin"]:
+    if qualify:
+        score = run["paired"]["score"]
+        if score is None or not score > .5 + PROTOCOL["margin"]:
+            reasons.append("development score did not clear 52.5%")
+    elif not ci or not ci[0] > .5 + PROTOCOL["margin"]:
         reasons.append("paired lower bound did not clear 52.5%")
     if run["truncated_games"] > PROTOCOL["max_caps"]:
         reasons.append("turn or action cap")

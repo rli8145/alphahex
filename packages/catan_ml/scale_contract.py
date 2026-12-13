@@ -1,0 +1,74 @@
+"""Wire contracts for the T4.9 series. Reject other versions on resume."""
+
+from typing import Literal, TypedDict
+
+PLAN_VERSION = 1
+
+
+class Teacher(TypedDict):
+    """Model-free heuristic or promoted local search with randomized work."""
+
+    spec: str
+    manifest_sha256: str | None
+    full: int
+    cheap: int
+    depth: int
+    breadth: int
+
+
+class CyclePlan(TypedDict):
+    """Immutable per-cycle inputs. Each block is [first runner seed, count]."""
+
+    version: int
+    cycle: int
+    sha: str
+    started_ns: int
+    teacher: Teacher
+    incumbent: str
+    blocks: dict[str, list[int]]
+    replay_cycles: list[int]
+    gen_workers: int
+    panel_workers: int
+
+
+LINEAGE_VERSION = 1
+
+
+class Promotion(TypedDict):
+    """A promoted variant and the digest of its complete confirmation evidence."""
+
+    cycle: int
+    spec: str
+    manifest_sha256: str
+    confirmation_sha256: str
+
+
+class Lineage(TypedDict):
+    """Chronological promotions, starting from the implicit model-free mcts."""
+
+    version: int
+    promotions: list[Promotion]
+
+
+REPORT_VERSION = 1
+
+
+class ScaleReport(TypedDict):
+    """One cycle. Tracking is descriptive only. Final replication is independent."""
+
+    version: int
+    plan: CyclePlan
+    fit: dict
+    manifest_sha256: str
+    candidate: str
+    screens: list[dict]
+    qualifier: dict | None
+    tracking: list[dict]
+    confirmation: dict | None
+    decision: Literal["promote", "retain"]
+    reasons: list[str]
+    lineage: Lineage
+    consecutive_retains: int
+    final: dict | None
+    accepted: bool
+    wall_seconds: float

@@ -1,0 +1,166 @@
+"""Exercise scale gates without playing any arena seeds."""
+
+import gzip
+
+import pytest
+
+pytest.importorskip("torch")
+
+from catan_eval.agents import create_agent
+from catan_eval.arena import ML_SCALE_SEEDS, SUITES
+from catan_ml import scale, scale_data
+from catan_ml.leaf import digest, save_models, schema
+from catan_ml.observation_value import ObservationValueNetwork
+from catan_ml.policy_model import PolicyNetwork
+from catan_ml.self_play import _collect, atomic, encode
+
+
+def plan(n=2, history=None):
+    return scale.make_plan(n, history or [], 8, 6, "abc", 1)
+
+
+def test_blocks_and_window():
+    history, used = [], set()
+    for n in range(2, 26):
+        p = plan(n, history)
+        assert p["replay_cycles"] == list(range(max(n-1, 2), n+1))
+        for stage in p["blocks"]:
+            block = set(scale.seeds(p, stage))
+            if stage == "final":
+                assert block == set(range(24000, 24123))
+                continue
+            assert not used.intersection(block)
+            used.update(block)
+            if stage in ("train", "eval", "val", "probe"):
+                assert all(s in ML_SCALE_SEEDS for s in block)
+            elif stage == "confirmation":
+                assert block <= set(SUITES["heldout2"]) and max(block) < 24000
+            else:
+                assert block <= set(SUITES["dev2"])
+        history.append({"lineage": {"promotions": []}, "confirmation": {}})
+    with pytest.raises(ValueError):
+        plan(26, history)
+    assert scale.make_plan(2, [], 12, 6, "abc", 1)["gen_workers"] == 12
+    with pytest.raises(ValueError):
+        scale.make_plan(2, [], 13, 6, "abc", 1)
+
+
+def test_promoted_actor_and_resume(tmp_path, monkeypatch):
+    save_models(tmp_path, PolicyNetwork("scorer", 64), ObservationValueNetwork(32, len(schema()["names"])), {})
+    manifest = tmp_path / "manifest.json"
+    spec = scale.spec_for(tmp_path, "cycle-blend")
+    with pytest.raises(ValueError):
+        create_agent(spec)
+    previous = {"lineage": {"promotions": [{"spec": spec, "manifest_sha256": digest(manifest)}]},
+                "confirmation": {}}
+    p = plan(3, [previous])
+    assert p["incumbent"] == spec and p["blocks"]["confirmation"] == [21115, 123]
+    teacher = p["teacher"]
+    actor = scale_data.ScaleActor(teacher)
+    assert actor.bots["full"].leaf_weight == .5 and actor.bots["full"].iterations == 24
+    assert actor.bots["cheap"].iterations == 1
+    seed = 1999999
+    p["blocks"]["train"] = [seed, 1]
+    rows = scale_data.recorder(p, "train", seed)
+    game, _ = _collect(rows, [actor, scale_data.ScaleActor(teacher)], 2)
+    assert all(pos["chooser"]["provenance"]["teacher_observation"] == "fair" for pos in game["positions"])
+    atomic(tmp_path / "games" / f"{seed}.json.gz", gzip.compress(encode(game)))
+    monkeypatch.setattr(scale_data, "_collect", lambda *_: pytest.fail("regenerated shard"))
+    assert scale_data._generate((tmp_path, p, "train", seed)) == seed
+    with pytest.raises(ValueError, match="outside"):
+        scale_data.recorder(p, "val", seed)
+    with pytest.raises(ValueError, match="manifest"):
+        scale_data.ScaleActor(dict(teacher, manifest_sha256="x"))
+
+
+def fake_play(root, p, stage, label, a, b, pins):
+    seeds = list(scale.seeds(p, stage))
+    phase = dict(deadline_fallback=0, determinize_fallback=0, late_proven_win=0, p95_s=1.4, max_s=1.49)
+    return dict(specs=[a, b], agents=[dict(name=s.split(":")[0], config={"use_value_network": False})
+                                     for s in (a, b)], protocol=scale.PROTOCOL, sha=p["sha"], workers=6,
+                suite="heldout2" if stage in ("confirmation", "final") else "dev2", seeds=seeds,
+                verified=2*len(seeds), games=2*len(seeds), finished_games=2*len(seeds), errors={},
+                truncated_games=0, telemetry_errors_by_agent={}, deadline_s=1.5,
+                paired=dict(score=.625, score_ci95=[.53, .72], complete_pairs=len(seeds), excluded_pairs=0),
+                latency_by_agent_and_phase={"a": {"MAIN": phase}})
+
+
+def test_confirmation_fails_closed():
+    p = plan()
+    a = "cycle-pure:ckpt=a"
+    row = fake_play(None, p, "confirmation", "", a, "mcts", {})
+    assert not scale.gate(row, p, "confirmation", a)
+    for key, value in (("seeds", []), ("deadline_s", 1.), ("specs", [a, "greedy"]), ("truncated_games", 1),
+                       ("verified", 245), ("paired", dict(row["paired"], score_ci95=[.525, .78]))):
+        assert scale.gate(dict(row, **{key: value}), p, "confirmation", a)
+    with pytest.raises(ValueError):
+        scale.gate(row, p, "tracking", a)
+    row["latency_by_agent_and_phase"]["a"]["MAIN"]["max_s"] = 1.5
+    assert scale.gate(row, p, "confirmation", a)
+
+
+@pytest.mark.parametrize("passes", [False, True])
+def test_tracking_independent_and_final_sealed(tmp_path, monkeypatch, passes):
+    monkeypatch.setattr(scale, "supported", lambda _: True)
+    monkeypatch.setattr(scale, "digest", lambda _: "pin")
+    stages, history = [], []
+
+    def play(root, p, stage, *args):
+        stages.append(stage)
+        row = fake_play(root, p, stage, *args)
+        if stage == "tracking":
+            row["errors"] = {"irrelevant": 1}
+        if stage == "qualifier" and not passes:
+            row["paired"]["score"] = .5
+        return row
+
+    monkeypatch.setattr(scale, "play", play)
+    for n in (2, 3):
+        result = scale.evaluate(tmp_path / str(n), plan(n, history), {}, history)
+        history.append(result)
+        assert len(result["tracking"]) == 8
+        assert (result["decision"] == "promote") == passes
+        assert len(result["lineage"]["promotions"]) == (n - 1 if passes else 0)
+        assert scale.stopped(result) == (n == 3)
+    assert result["accepted"] == passes
+    assert stages.count("final") == int(passes)
+    assert stages.count("confirmation") == 2 * int(passes)
+
+
+def test_resume_rejects_changed_plan(tmp_path, monkeypatch):
+    root = scale.directory(tmp_path, 2)
+    monkeypatch.setattr(scale, "_engine_git_info", lambda: ("abc", False))
+    atomic(root / "plan.json", encode(plan()))
+    with pytest.raises(ValueError, match="different cycle"):
+        scale.run(tmp_path, 2, 12, 6)
+    atomic(root / "plan.json", encode(dict(plan(), version=0)))
+    with pytest.raises(ValueError, match="unsupported"):
+        scale.run(tmp_path, 2, 8, 6)
+
+
+def test_resume_rechecks_promotion_and_replication(tmp_path, monkeypatch):
+    monkeypatch.setattr(scale, "supported", lambda _: True)
+    monkeypatch.setattr(scale, "play", fake_play)
+    monkeypatch.setattr(scale, "resolve", lambda spec, pins: dict(
+        name=spec.split(":")[0], config={"use_value_network": False}))
+    history = []
+    for n in (2, 3):
+        root = scale.directory(tmp_path, n)
+        p = plan(n, history)
+        atomic(root / "manifest.json", b"{}")
+        atomic(root / "plan.json", encode(p))
+        atomic(root / "fit.json", b"{}")
+        report = scale.evaluate(root, p, {}, history)
+        atomic(root / "summary.json", encode(report))
+        history.append(report)
+    assert scale.read_history(tmp_path, 4) == history
+    with pytest.raises(ValueError, match="series stopped"):
+        scale.run(tmp_path, 4, 8, 6)
+    for change, error in ((dict(accepted=False), "unverified acceptance"), (dict(final=None), "missing final")):
+        atomic(root / "summary.json", encode(dict(report, **change)))
+        with pytest.raises(ValueError, match=error):
+            scale.read_history(tmp_path, 4)
+    report["qualifier"]["agents"][0]["config"]["stale"] = True
+    atomic(root / "summary.json", encode(report))
+    with pytest.raises(ValueError, match="identity mismatch"):
+        scale.read_history(tmp_path, 4)

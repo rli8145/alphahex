@@ -129,7 +129,7 @@ seed list. The Markdown report shows the inclusive range.
 | `dev` | 10000–10499 | Exhausted by exploratory runs through 2026-12-09. Use for reproduction. |
 | `dev2` | 25000–29999 | Use for new exploratory and paired development arenas. |
 | `heldout` | 20000–20499 | Seeds 20000–20373 and 20498–20499 are allocated. Next free block is 20374–20497. |
-| `heldout2` | 20500–24999 | T3.5 and its follow-up cover 20500–20868. T4.7 reserves through 20991. The next free seed is 20992. |
+| `heldout2` | 20500–24999 | T3.5 and its follow-up cover 20500–20868. T4.7 reserves through 20991. T4.9 reserves 20992–23999 and the separate final block 24000–24999. |
 
 Suite version 3 adds `dev2` and version 4 adds `heldout2`. The pilot reader accepts
 suite versions 2 through 4. Existing seed ranges remain selectable. All arena
@@ -152,6 +152,8 @@ each new held-out comparison.
 | T3.5 follow-up | 20623–20745 | `lookahead1` vs `mcts`, 123 pairs, `--deadline-s 1.5` |
 | T3.5 follow-up | 20746–20868 | `lookahead1` vs `greedy`, 123 pairs, `--deadline-s 1.5` |
 | T4.7 | 20869–20991 | Cycle one selected NN-MCTS vs model-free mcts, 123 pairs, `--deadline-s 1.5` |
+| T4.9 | 20992–23999 | NN-MCTS vs entering champion, 123 fresh pairs per qualifying cycle at 1.5 s, starting at 20992 |
+| T4.9 | 24000–24999 | Reserved exclusively for final replication vs model-free mcts, first 123 pairs at 1.5 s |
 
 **`dev2` seed log.** Allocate a contiguous, non-overlapping block per task and
 record the task and inclusive range here.
@@ -191,7 +193,8 @@ record the task and inclusive range here.
 | T2.9b | 27170–27199 | `mcts` vs `greedy`, 30 pairs, `--deadline-s 0.1`, before and after (final code) |
 | T2.9b | 27200–27229 | `mcts` vs frozen `legacy`, 30 pairs, `--deadline-s 1.5`, before and after (final code, rule 7) |
 
-T4.7 holds 25538–25999. T2.9b holds 27000–27229; its next free seed is 27230. T2.10 holds
+T4.7 used 25538–25555. T4.9 holds 25556–25999 for screens and qualifiers
+and 28000–29999 for fixed-challenger tracking. T2.9b holds 27000–27229; its next free seed is 27230. T2.10 holds
 26000–26999; its next free seed is 26020.
 
 The T1.8 pilot's `greedy` and `heuristic`
@@ -236,7 +239,10 @@ and 63000–63059 for rollout continuation randomness. The initial v7
 recorder trial reused the same self-play boards and supplied no fit rows.
 See the [cycle protocol](ml/T4.7-cycle1.md).
 
-Within that ML block, [T4.8](ml/T4.8-compute.md) used 64000–64071 for
+T4.9 reserves 1000000–1999999 outside all suites for self-play, validation,
+offline tests and leaf probes. See the [cycle allocations](ml/T4.9-protocol.md).
+
+Within the T4.7 ML block, [T4.8](ml/T4.8-compute.md) used 64000–64071 for
 matched self-play and fit timing, including 64000–64017 for one-action
 latency probes. Smoke runs used 64960–64961, warm-up used 64980–64991
 and the capped unit fixture uses 64999. Repeats across configurations
