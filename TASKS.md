@@ -82,7 +82,7 @@ Conventions for every task:
 | ✅ T4.5 | **Symmetry transforms.** 12 board symmetries with tests covering ports, robber, pending positions, legal moves and targets | M | T4.1 | 5.2 #2 | Transform tests pass. Augmentation is optional in training |
 | ✅ T4.6 | **Pilot dataset and comparison.** Small versioned dataset (heuristic-imitation teacher targets). Compare policy-only, value-only, heuristic search, blends and neural search at equal time | M–L + compute | T4.3, T4.4, T3.5 | 5.2 #3 | Learning curves and equal-time arena results decide whether to scale |
 | ✅ T4.7 | **Self-play loop rework.** Neural leaf evaluation, playout-cap randomization, promotion via the PLAN.md section 8 paired protocol (including the first model), incumbent retained on inconclusive results | L | T4.6, T4.2 | 4, 5.2 #3 | One full cycle runs unattended and produces a promotion decision with a report |
-| T4.8 | **Local compute profiling.** GPU learner (GTX 1660 Super) plus CPU actors. Compare CPU vs batched GPU inference, and pick worker counts and batch sizes by end-to-end games/hour and latency | S–M | T4.7 | 11.5 | Chosen settings documented with measurements |
+| ✅ T4.8 | **Local compute profiling.** GPU learner (GTX 1660 Super) plus CPU actors. Compare CPU vs batched GPU inference, and pick worker counts and batch sizes by end-to-end games/hour and latency | S–M | T4.7 | 11.5 | Chosen settings documented with measurements |
 | T4.9 | **Scale training.** Run the loop until promotions stall. Track strength against fixed challengers (earlier champions, frozen heuristic) | ongoing | T4.8 | 5.2 #4 | NN-MCTS shows repeatable improvement on a fresh paired suite |
 
 ## Phase 5: Local play and watch
