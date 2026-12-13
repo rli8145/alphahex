@@ -36,3 +36,12 @@ def test_heldout_reservation():
     record = c.Reservation(version=1, stage="confirmation", cycle=4, first=20992, count=123,
                            experiment_sha256="f"*64)
     check(record, c.Reservation, c.RESERVATION_VERSION)
+
+
+def test_phase2_plan():
+    teacher = c.PhaseTeacher(spec="heuristic", manifest_sha256=None, full=24, cheap=1, depth=6, breadth=6,
+                             cheap_depth=1, cheap_breadth=4)
+    assert teacher.keys() == c.PhaseTeacher.__required_keys__
+    plan = c.CyclePlan(version=2, cycle=4, teacher=teacher, sha="a", started_ns=1, incumbent="mcts",
+                       blocks={}, replay_cycles=[4], gen_workers=10, panel_workers=6)
+    assert json.loads(json.dumps(plan))["version"] == c.PHASE2_PLAN_VERSION != c.PLAN_VERSION

@@ -86,3 +86,13 @@ class Reservation(TypedDict):
     first: int
     count: int
     experiment_sha256: str
+
+
+PHASE2_PLAN_VERSION = 2
+
+
+class PhaseTeacher(Teacher):
+    """CyclePlan v2 uses separate full/cheap depth and breadth. V1 readers reject it."""
+
+    cheap_depth: int
+    cheap_breadth: int
