@@ -281,6 +281,11 @@ in blocks of 123 below 24000. Only a series with a promotion may
 use 24123-24245 once for final replication. Keep 24246-24999 sealed.
 These are reservations, not results.
 
+The phase 3 teacher comparison uses 2050000-2050047, 2050100-2050147
+and 2050200-2050247 only for non-arena diagnostic games. Every promotion
+in cycle n gets six distinct dev2 pairs at 15 s vs the displaced champion
+starting at 25818 + 6 (n - 7), within 25818-25877.
+
 Within the T4.7 ML block, [T4.8](ml/T4.8-compute.md) used 64000–64071 for
 matched self-play and fit timing, including 64000–64017 for one-action
 latency probes. Smoke runs used 64960–64961, warm-up used 64980–64991
