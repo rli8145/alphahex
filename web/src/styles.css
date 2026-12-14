@@ -220,8 +220,11 @@ h3 {
 .game-settings select:focus-visible {
   outline: 2px solid var(--p-bot);
 }
+.bot-default,
 .bot-fallback {
   display: block;
+}
+.bot-fallback {
   color: var(--brass-deep);
 }
 .bot-model-note {

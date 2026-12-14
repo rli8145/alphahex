@@ -44,6 +44,7 @@ def test_default_matches_version_and_is_pinned_at_creation(client, monkeypatch):
     version = client.get("/bots/version").json()
     created = client.post("/games/new", json={}).json()
     assert created["bot"] == version
+    assert version["local_play_version"] == 1
     assert version["difficulty"] == "standard" and version["deadline_s"] == 5
     assert version["default_opponent"] == local_play.DEFAULT_OPPONENT
     if version["default_opponent"] == "tempered-blend":
@@ -60,6 +61,8 @@ def test_default_matches_version_and_is_pinned_at_creation(client, monkeypatch):
 def test_deadline_reaches_the_pinned_bot(client, monkeypatch, difficulty, seconds):
     created = client.post("/games/new", json={"opponent": "heuristic", "difficulty": difficulty}).json()
     game = routes_games._games[created["game_id"]]
+    preview = client.get("/bots/version", params={"opponent": "heuristic", "difficulty": difficulty})
+    assert preview.json() == created["bot"]
     assert created["bot"]["deadline_s"] == game.deadline_s == seconds
     assert not created["bot"]["fallback"]
     monkeypatch.setattr(routes_games, "perf_counter", lambda: 10.0)
@@ -72,6 +75,64 @@ def test_deadline_reaches_the_pinned_bot(client, monkeypatch, difficulty, second
     monkeypatch.setattr(game.agents[1], "choose_action", choose)
     step = client.post("/games/bot-step", json={"game_id": created["game_id"], "ply": 0}).json()
     assert deadlines == [10.0 + seconds] and step["analysis"] is None
+
+
+def test_human_keeps_late_choice_and_reports_overshoot(client, monkeypatch, caplog):
+    created = client.post("/games/new", json={"opponent": "heuristic"}).json()
+    game = routes_games._games[created["game_id"]]
+    clock = iter([10.0, 15.25])
+    monkeypatch.setattr(routes_games, "perf_counter", lambda: next(clock))
+    chosen = []
+
+    def late(obs, actions, rng, *, deadline):
+        assert deadline == 15.0 and actions[0] != actions[-1]
+        chosen.append(actions[-1].to_dict())
+        return actions[-1]
+
+    monkeypatch.setattr(game.agents[1], "choose_action", late)
+    step = client.post("/games/bot-step", json={"game_id": created["game_id"], "ply": 0}).json()
+    assert step["action"] == chosen[0] and step["overshoot_s"] == .25
+    assert not step["heuristic_fallback"] and step["analysis"] is None
+    assert "exceeded its budget at ply 0" in caplog.text
+
+
+def test_one_ply_recovery_keeps_the_original_agent(client, monkeypatch, caplog):
+    created = client.post("/games/new", json={"opponent": "heuristic"}).json()
+    game_id = created["game_id"]
+    agent = routes_games._games[game_id].agents[1]
+    clock = iter([10.0, 15.25, 15.5, 20.0, 21.0])
+    monkeypatch.setattr(routes_games, "perf_counter", lambda: next(clock))
+    calls = []
+
+    def fail_once(obs, actions, rng, *, deadline):
+        calls.append("original")
+        if len(calls) == 1:
+            obs.clear()
+            actions.clear()
+            raise RuntimeError("private failure detail")
+        return actions[0]
+
+    def recover(obs, actions, rng, *, deadline):
+        assert deadline == 16.75 and obs["player_id"] == 1
+        calls.append(actions[-1].to_dict())
+        return actions[-1]
+
+    def backup(spec):
+        assert spec == "heuristic"
+        fresh = local_play.create_agent(spec)
+        fresh.choose_action = recover
+        return fresh
+
+    monkeypatch.setattr(agent, "choose_action", fail_once)
+    monkeypatch.setattr(routes_games, "create_agent", backup)
+    step = client.post("/games/bot-step", json={"game_id": game_id, "ply": 0}).json()
+    assert step["action"] == calls[1] and step["ply"] == 1 and step["heuristic_fallback"]
+    assert step["overshoot_s"] == .5 and step["analysis"] is None
+    assert "private failure detail" in caplog.text and "private failure detail" not in json.dumps(step)
+    second = client.post("/games/bot-step", json={"game_id": game_id, "ply": 1}).json()
+    assert second["ply"] == 2 and not second["heuristic_fallback"]
+    assert second["overshoot_s"] == 0 and calls[2:] == ["original"]
+    assert client.get("/bots/version", params={"game_id": game_id}).json() == created["bot"]
 
 
 @pytest.mark.parametrize("options", [
@@ -98,6 +159,43 @@ def test_unavailable_model_uses_a_real_heuristic_and_hides_paths(client, manifes
     assert version["manifest_sha256"] is None and not version["serving_ready"]
     assert routes_games._games[created["game_id"]].agents[1].describe()["name"] == "heuristic"
     assert str(manifest.parent.name) not in json.dumps(version)
+
+
+def test_torch_dll_error_is_an_inference_failure(client, monkeypatch):
+    def unavailable():
+        raise OSError("missing DLL")
+
+    monkeypatch.setattr(local_play, "_neural_agent", unavailable)
+    version = client.get("/bots/version?opponent=tempered-blend").json()
+    assert version["fallback_reason"] == "inference_unavailable"
+
+
+def test_preview_caches_metadata_only_and_rechecks_heads(client, model, monkeypatch):
+    import torch
+
+    load = local_play._neural_agent
+    loads = []
+    threads = []
+    monkeypatch.setattr(torch, "get_num_threads", lambda: 4)
+    monkeypatch.setattr(torch, "set_num_threads", threads.append)
+
+    def counted():
+        loads.append(1)
+        return load()
+
+    monkeypatch.setattr(local_play, "_neural_agent", counted)
+    url = "/bots/version?opponent=tempered-blend"
+    first = client.get(url).json()
+    deep = client.get(url + "&difficulty=deep").json()
+    assert deep == {**first, "difficulty": "deep", "deadline_s": 10}
+    assert len(loads) == 1 and threads == [1]
+    created = client.post("/games/new", json={"opponent": "tempered-blend"}).json()
+    assert created["bot"] == first and len(loads) == 2
+    model.with_name("value.json").write_bytes(b"{}")
+    assert client.get(url).json()["fallback_reason"] == "checkpoint_invalid"
+    assert len(loads) == 3
+    assert client.get("/bots/version", params={"game_id": created["game_id"]}).json() == first
+    assert client.get(url + "&difficulty=nope").status_code == 422
 
 
 @pytest.mark.parametrize("head", ["policy.json", "value.json"])

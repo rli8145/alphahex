@@ -19,7 +19,7 @@ store keyed by `game_id` with a compare-and-swap on `ply` for each move.
 | `GET /games/history` | `limit` (1-100) | `{games[]}` | All users' recent games, **including `user_id`** |
 | `GET /games/history/me` | bearer token | `{games[]}` | Signed-in user's games |
 | `GET /bots` | - | `{bots: ["mcts"]}` | |
-| `GET /bots/version` | optional `game_id` or `opponent` | Human opponent identity, budget, digests and fallback status | Without parameters, resolves the next game's default |
+| `GET /bots/version` | optional `game_id` or `opponent` and `difficulty` | Human opponent identity, budget, digests and fallback status | Without parameters, resolves the next game's default |
 | `GET /replays` | - | `{replays[]}` with file ID, agents, winner, stop reason, ply count and playability | Reads `data/replays/` relative to the CWD |
 | `GET /replays/{file}` | - | Versioned archive with header, events and result, or a legacy summary | The file ID includes the `.json` extension |
 | `GET /replays/{file}/states` | `from`, `to` | `{from, to, states[]}` with game states without `action_log` | Inclusive range with `to - from <= 64`. Either bound on its own selects one ply. Omit both for ply 0 |
@@ -58,14 +58,30 @@ Keep `policy.json` and `value.json` beside it. The server verifies the
 [published manifest hash](ml/T4.9-cycle6.md) and the registry verifies both
 heads. A missing, incompatible or corrupt model, or missing Torch, selects
 model-free heuristic MCTS for the whole game. No client input can set a path.
+Local NN inference uses one Torch CPU thread per worker, matching the timed
+panels. A missing Torch runtime or Windows DLL reports `inference_unavailable`.
+
+Previously, a game without a model used four fixed iterations of `mcts`.
+It now uses the `heuristic` agent with the selected time budget. The strength
+impact of this fallback change is unmeasured.
 
 The creation response's `bot` equals `GET /bots/version?game_id=GAME_ID`
-for the lifetime of the game, even if the files change. `spec` omits the local
+for the lifetime of the game, even if the files change. The identity format
+is `local_play_version: 1`. `spec` omits the local
 path. `model_digest` identifies the registry configuration and weights,
 `manifest_sha256` is the verified manifest digest or null, and `fallback` and
 `fallback_reason` distinguish an explicit heuristic from recovery.
-Use `?opponent=tempered-blend` to check availability before starting a game.
+Use `?opponent=tempered-blend&difficulty=deep` to preview a 10 s game.
+The API caches the preview by local path and file metadata for the manifest
+and both heads. Every new game independently loads and verifies its own agent.
 `?opponent=mcts` preserves single-file checkpoint diagnostics for watch mode.
+
+In a human game, `/games/bot-step` keeps the agent's chosen action even if
+it runs late. `overshoot_s` records seconds beyond the original deadline,
+or zero. If the agent throws, a fresh heuristic plays only that move using
+the remaining time or 1.5 seconds, whichever is longer. That step reports
+`heuristic_fallback: true`. The next step uses the original pinned agent.
+Both events appear in the action log. Exception details stay on the server.
 
 ## Local live watch (watch_version 1)
 
@@ -234,5 +250,5 @@ and can write replay files.
 
 `/games/bot-step` runs one decision inside the request. The human game's
 deadline starts after observation and legal action preparation. A forced move
-can finish early. The same late-move rule as watch mode applies. A full turn
+can finish early. Only watch sessions substitute a move for lateness. A full turn
 can include several decisions, and request overhead is outside the budget.

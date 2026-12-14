@@ -5,6 +5,7 @@ from typing import Annotated, Any, Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 WATCH_VERSION = 1
+Difficulty = Literal["quick", "standard", "deep", "expert"]
 
 
 class NewGameRequest(BaseModel):
@@ -14,7 +15,7 @@ class NewGameRequest(BaseModel):
     spectator: bool = False
     # Human games accept presets only, never registry options or paths.
     opponent: Literal["default", "tempered-blend", "heuristic"] | None = None
-    difficulty: Literal["quick", "standard", "deep", "expert"] | None = None
+    difficulty: Difficulty | None = None
     # Watch seat order. Omit to pin mcts in both seats.
     agents: tuple[str, str] | None = None
     # Range and finiteness are checked in the route: a validation error that echoes an
