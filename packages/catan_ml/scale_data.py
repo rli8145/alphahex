@@ -10,7 +10,7 @@ from pathlib import Path
 import torch
 
 from catan_bots.mcts_bot import DEFAULT_WEIGHTS
-from catan_eval.agents import AGENT_REGISTRY_VERSION, CYCLE_AGENTS, create_agent, parse_spec
+from catan_eval.agents import AGENT_REGISTRY_VERSION, CYCLE_AGENTS, TEMPERED_AGENTS, create_agent, parse_spec
 from catan_eval.arena import ML_SCALE_SEEDS
 
 from ._validation import load_json
@@ -45,7 +45,7 @@ class ScaleActor(Actor):
                 self.bots[mode] = create_agent(spec, weights=DEFAULT_WEIGHTS)
             self.source = {mode: bot.describe() for mode, bot in self.bots.items()}
         else:
-            if parsed.name not in CYCLE_AGENTS or set(parsed.options) != {"ckpt"}:
+            if parsed.name not in CYCLE_AGENTS + TEMPERED_AGENTS or set(parsed.options) != {"ckpt"}:
                 raise ValueError("only a promoted cycle agent may teach")
             path = Path(parsed.options["ckpt"])
             if digest(path) != teacher["manifest_sha256"]:
@@ -55,7 +55,9 @@ class ScaleActor(Actor):
                 bot, settings = load_search(parsed.name, path)
                 if any(self.source["config"][k] != v for k, v in settings.items()):
                     raise ValueError("teacher checkpoint changed")
-                bot.iterations, bot.rollout_depth, bot.branch_limit = teacher[mode], depth, breadth
+                bot.iterations = teacher[mode]
+                bot.rollout_depth = teacher.get("cheap_depth", depth) if mode == "cheap" else depth
+                bot.branch_limit = teacher.get("cheap_breadth", breadth) if mode == "cheap" else breadth
                 self.bots[mode] = bot
 
     def describe(self):
