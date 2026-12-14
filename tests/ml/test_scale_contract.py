@@ -55,3 +55,8 @@ def test_phase2_report():
                            final=None, accepted=False, wall_seconds=1.)
     assert report.keys() == c.ScaleReport.__required_keys__
     assert json.loads(json.dumps(report))["version"] == c.PHASE2_REPORT_VERSION != c.REPORT_VERSION
+
+
+def test_ledger_genesis():
+    record = c.LedgerGenesis(version=1, first=20992, final=24000, pairs=123)
+    check(record, c.LedgerGenesis, c.GENESIS_VERSION)

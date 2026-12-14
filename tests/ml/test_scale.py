@@ -21,7 +21,7 @@ def plan(n=2, history=None):
 
 def test_blocks_and_window():
     history, used = [], set()
-    for n in range(2, 26):
+    for n in range(2, 4):
         p = plan(n, history)
         assert p["replay_cycles"] == list(range(max(n-1, 2), n+1))
         for stage in p["blocks"]:
@@ -32,14 +32,21 @@ def test_blocks_and_window():
             assert not used.intersection(block)
             used.update(block)
             if stage in ("train", "eval", "val", "probe"):
-                assert all(s in ML_SCALE_SEEDS for s in block)
+                assert all(s in ML_SCALE_SEEDS and s < 1100000 for s in block)
             elif stage == "confirmation":
                 assert block <= set(SUITES["heldout2"]) and max(block) < 24000
             else:
                 assert block <= set(SUITES["dev2"])
         history.append({"lineage": {"promotions": []}, "confirmation": {}})
     with pytest.raises(ValueError):
-        plan(26, history)
+        plan(4, history)
+    from catan_ml import phase2
+    phase2_dev = set()
+    for n in (4, 5, 6):
+        p2 = phase2.make_plan(n, "abc", 1, 20992)
+        phase2_dev.update(s for stage in p2["blocks"] if stage in ("screen", "qualifier", "tracking")
+                          for s in scale.seeds(p2, stage))
+    assert phase2_dev and not used & phase2_dev
     assert scale.make_plan(2, [], 12, 6, "abc", 1)["gen_workers"] == 12
     with pytest.raises(ValueError):
         scale.make_plan(2, [], 13, 6, "abc", 1)
@@ -169,6 +176,7 @@ def test_resume_rechecks_promotion_and_replication(tmp_path, monkeypatch):
 def test_crash_after_reservation_forfeits_block_even_if_cycle_deleted(tmp_path):
     from catan_ml.heldout import next_confirmation, reserve
 
+    assert next_confirmation(tmp_path) == 20992  # a fresh series creates its ledger first
     p = plan()
     root = scale.directory(tmp_path, 2)
     atomic(root / "plan.json", encode(p))
@@ -272,3 +280,44 @@ def test_phase_two_infrastructure_fault_does_not_count(tmp_path, monkeypatch):
     monkeypatch.setattr(scale, "play", lambda *args: dict(fake_play(*args), verified=0))
     with pytest.raises(ValueError, match="pause"):
         scale.evaluate(tmp_path, p, {}, [])
+
+
+@pytest.mark.parametrize("damage", ["ledger", "header", "changed"])
+def test_missing_genesis_blocks_planning_resume_and_claim(tmp_path, monkeypatch, damage):
+    from catan_ml import heldout, phase2
+
+    base = tmp_path / "phase2"
+    monkeypatch.setattr(phase2, "ROOT", base)
+    monkeypatch.setattr(phase2, "_engine_git_info", lambda: ("abc", False))
+    assert heldout.next_confirmation(tmp_path) == 20992
+    ledger = tmp_path / "heldout"
+    header = ledger / "genesis.json"
+    assert header.read_bytes() == encode(heldout.GENESIS)
+    p = phase2.make_plan(4, "abc", 1, 20992)
+    atomic(base / "cycle4" / "plan.json", encode(p))
+    heldout.reserve(tmp_path, p, "confirmation", ["a", "b"], [{}, {}])
+    if damage == "ledger":
+        ledger.rename(tmp_path / "not-copied")
+    elif damage == "header":
+        header.unlink()
+    else:
+        atomic(header, encode(dict(heldout.GENESIS, first=123)))
+    with pytest.raises(ValueError, match="held-out"):
+        heldout.next_confirmation(tmp_path)
+    with pytest.raises(ValueError, match="held-out"):
+        phase2.run(4)
+    for stage in ("confirmation", "final"):
+        with pytest.raises(ValueError, match="held-out"):
+            heldout.reserve(tmp_path, p, stage, ["a", "b"], [{}, {}])
+    assert not (ledger / "24000.json").exists()
+    if damage == "ledger":
+        assert not ledger.exists()
+
+
+def test_missing_ledger_with_phase1_cycles_fails_closed(tmp_path):
+    from catan_ml import heldout
+
+    (tmp_path / "cycle2").mkdir()
+    with pytest.raises(ValueError, match="held-out"):
+        heldout.next_confirmation(tmp_path)
+    assert not (tmp_path / "heldout").exists()

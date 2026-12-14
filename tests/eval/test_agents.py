@@ -542,3 +542,15 @@ def test_widen_flag_is_pinned_in_spec_and_digest(name):
     assert on["config"]["heuristic_options"]["widen"] is True
     with pytest.raises(ValueError, match="must be 0 or 1"):
         create_agent(f"{name}:widen=2")
+
+
+def test_first_visit_identity_is_opt_in():
+    from catan_eval.agents import _search_agent
+
+    def config(enabled):
+        bot = mcts_bot.MCTSBot(first_visit_main=enabled, use_value_network=False)
+        return _search_agent("mcts", "mcts", bot).describe()["config"]
+
+    default = config(False)
+    assert "first_visit_main" not in default and "first_visit_version" not in default
+    assert config(True) == dict(default, first_visit_main=True, first_visit_version=mcts_bot.FIRST_VISIT_VERSION)

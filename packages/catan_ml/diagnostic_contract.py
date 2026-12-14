@@ -57,13 +57,14 @@ class FitRecord(TypedDict):
     metrics: dict
 
 
-PROBE_VERSION = 1
+PROBE_VERSION = 2
 
 
 class ProbeRecord(TypedDict):
-    """One board of matched fixed-work decisions, pinned to shard and policy."""
+    """One board pinned to code, shard and policy. Reject unpinned v1 on resume."""
 
     version: int
+    revision: str
     seed: int
     source_sha256: str
     decisions: list[dict]
@@ -82,3 +83,15 @@ class DiagnosticReport(TypedDict):
     differences: dict
     probes: dict
     continuing_gain: list[str]
+
+SHORTLIST_VERSION = 1
+
+
+class ShortlistReport(TypedDict):
+    """Matched teacher breadth result and provenance for the new and reference searches."""
+
+    version: int
+    revision: str
+    reference_revision: str
+    probe_version: int
+    results: dict

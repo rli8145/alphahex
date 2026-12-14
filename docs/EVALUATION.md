@@ -265,6 +265,12 @@ qualifying tempered model vs mcts reserves 20992-21114, then 21115-21237
 and 21238-21360 if needed. One successful candidate replicates against
 mcts at 24000-24122 only. Reservations do not imply games were played.
 
+[Cycle 6](ml/T4.9-cycle6.md) consumed heldout2 20992-21114 for
+confirmation and 24000-24122 for the single final replication, 123
+complete pairs each. Cycles 4 and 5 used no held-out seeds. The series
+is closed. Seeds 21115-23999 remain unused and 24123-24999 stay sealed.
+All listed cycle 4-6 development and training blocks were used.
+
 Within the T4.7 ML block, [T4.8](ml/T4.8-compute.md) used 64000–64071 for
 matched self-play and fit timing, including 64000–64017 for one-action
 latency probes. Smoke runs used 64960–64961, warm-up used 64980–64991

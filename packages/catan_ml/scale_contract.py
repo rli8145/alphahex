@@ -101,3 +101,14 @@ class PhaseTeacher(Teacher):
 # ScaleReport v2 embeds a v2 plan, accumulating only phase 2 games.
 # Its first promotion triggers final replication and three retentions stall.
 PHASE2_REPORT_VERSION = 2
+
+GENESIS_VERSION = 1
+
+
+class LedgerGenesis(TypedDict):
+    """Permanent ledger header. Missing or changed headers invalidate phase 2 allocation."""
+
+    version: int
+    first: int
+    final: int
+    pairs: int

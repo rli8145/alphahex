@@ -1,0 +1,59 @@
+{
+  "version": 1,
+  "revision": "324db3c2cc4465086b0e6377fc9dddb677012aa6",
+  "reference_revision": "a8481cf2eb7e8cd682abea7388d19933a59c1f2c",
+  "probe_version": 1,
+  "results": {
+    "boards": 48,
+    "positions": 96,
+    "records_sha256": "b32636bbe9000926bd8d1b690805da4f2d6e8c9990d9db23f427b254e427ee9d",
+    "24": {
+      "matches": 31,
+      "agreement": 0.3229166666666667,
+      "ci95": [
+        0.23958333333333334,
+        0.40625
+      ],
+      "change": 0.0,
+      "change_ci95": [
+        0.0,
+        0.0
+      ],
+      "coverage": 1.0,
+      "incomplete": 0,
+      "reference_omitted": 25
+    },
+    "depth1": {
+      "matches": 34,
+      "agreement": 0.3541666666666667,
+      "ci95": [
+        0.2604166666666667,
+        0.4481770833333331
+      ],
+      "change": 0.03125,
+      "change_ci95": [
+        -0.052083333333333336,
+        0.11458333333333333
+      ],
+      "coverage": 1.0,
+      "incomplete": 0,
+      "reference_omitted": 0
+    },
+    "depth6": {
+      "matches": 41,
+      "agreement": 0.4270833333333333,
+      "ci95": [
+        0.3333333333333333,
+        0.53125
+      ],
+      "change": 0.10416666666666667,
+      "change_ci95": [
+        -0.010416666666666666,
+        0.21875
+      ],
+      "coverage": 1.0,
+      "incomplete": 0,
+      "reference_omitted": 0
+    }
+  }
+}

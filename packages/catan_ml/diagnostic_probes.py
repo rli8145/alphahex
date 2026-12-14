@@ -1,6 +1,7 @@
 """Matched action agreement with a deeper fixed-work model-free search."""
 
 import hashlib
+import json
 import random
 from concurrent.futures import ProcessPoolExecutor
 from functools import partial
@@ -12,9 +13,10 @@ import torch
 from catan_bots.mcts_bot import DEFAULT_WEIGHTS, MCTSBot
 from catan_engine.actions import Action
 from catan_engine.observation import determinize
+from catan_engine.replay import _engine_git_info
 from catan_engine.rules import get_legal_actions
 
-from .diagnostic_contract import PROBE_VERSION, ProbeRecord
+from .diagnostic_contract import PROBE_VERSION, SHORTLIST_VERSION, ProbeRecord, ShortlistReport
 from .diagnostic_games import ROOT, config, read_corpus
 from .leaf import digest, mixed
 from .pilot_agents import _priors
@@ -24,6 +26,20 @@ from .scale_data import ScaleActor, read_game, seeds
 from .schema import canonical_action_id
 from .self_play import atomic, encode
 from .value_metrics import _game_bootstrap_intervals
+
+
+def revision():
+    sha, dirty = _engine_git_info()
+    if not sha or dirty is not False:
+        raise ValueError("probe generation requires a clean revision")
+    return sha
+
+
+def read_probe(path, seed, sha):
+    record = checked(path, ProbeRecord, PROBE_VERSION)
+    if record["revision"] != sha or record["seed"] != seed or len(record["decisions"]) != 2:
+        raise ValueError("changed probe revision, seed or size")
+    return record
 
 
 def positions(game):
@@ -52,13 +68,13 @@ def decide(row, seed, iterations, **options):
 
 
 def _probe(job):
-    name, seed, game_pin, policy_path, policy_pin = job
+    name, seed, game_pin, policy_path, policy_pin, sha = job
     torch.set_num_threads(1)
-    path = ROOT / name / "probes" / f"{seed}.json"
-    source = hashlib.sha256(encode([name, seed, game_pin, policy_pin, PROBE_VERSION])).hexdigest()
+    path = ROOT / name / f"probes-v{PROBE_VERSION}" / f"{seed}.json"
+    source = hashlib.sha256(encode([name, seed, game_pin, policy_pin, PROBE_VERSION, sha])).hexdigest()
     if path.exists():
-        doc = checked(path, ProbeRecord, PROBE_VERSION)
-        if doc["seed"] != seed or doc["source_sha256"] != source or len(doc["decisions"]) != 2:
+        doc = read_probe(path, seed, sha)
+        if doc["source_sha256"] != source:
             raise ValueError("changed probe")
         return doc
     plan = config(name)
@@ -84,7 +100,7 @@ def _probe(job):
         if name == "prior" and results["first_visit"]["coverage"] != 1:
             raise ValueError("first visit failed to cover all actions")
         decisions.append(dict(ply=row["ply"], reference=reference, arms=results))
-    doc = ProbeRecord(version=PROBE_VERSION, seed=seed, source_sha256=source, decisions=decisions)
+    doc = ProbeRecord(version=PROBE_VERSION, revision=sha, seed=seed, source_sha256=source, decisions=decisions)
     atomic(path, encode(doc))
     return doc
 
@@ -115,7 +131,9 @@ def summarize(records, keys=None):
 def probe(name, policy_path=None):
     corpus = read_corpus(name)
     pin = digest(policy_path) if policy_path else None
-    jobs = [(name, seed, corpus["games"][str(seed)], policy_path, pin) for seed in seeds(config(name), "eval")]
+    sha = revision()
+    jobs = [(name, seed, corpus["games"][str(seed)], policy_path, pin, sha)
+            for seed in seeds(config(name), "eval")]
     records = []
     with ProcessPoolExecutor(6) as pool:
         for record in pool.map(_probe, jobs):
@@ -126,14 +144,14 @@ def probe(name, policy_path=None):
 
 
 def _shortlist(job):
-    seed, game_pin = job
+    seed, game_pin, sha = job
     root = ROOT / "teacher24"
-    old = checked(root / "probes" / f"{seed}.json", ProbeRecord, PROBE_VERSION)
-    path = root / "shortlist" / f"{seed}.json"
+    old = read_probe(root / f"probes-v{PROBE_VERSION}" / f"{seed}.json", seed, sha)
+    path = root / f"shortlist-v{PROBE_VERSION}" / f"{seed}.json"
     source = hashlib.sha256(encode([old, game_pin, "breadth6-depth1-6"])).hexdigest()
     if path.exists():
-        saved = checked(path, ProbeRecord, PROBE_VERSION)
-        if saved["source_sha256"] != source or saved["seed"] != seed:
+        saved = read_probe(path, seed, sha)
+        if saved["source_sha256"] != source:
             raise ValueError("changed shortlist probe")
         return saved
     plan = config("teacher24")
@@ -148,14 +166,18 @@ def _shortlist(job):
         for depth in (1, 6):
             arms[f"depth{depth}"] = decide(row, seed, 24, rollout_depth=depth, branch_limit=6)
         decisions.append(dict(ply=row["ply"], reference=previous["reference"], arms=arms))
-    doc = ProbeRecord(version=PROBE_VERSION, seed=seed, source_sha256=source, decisions=decisions)
+    doc = ProbeRecord(version=PROBE_VERSION, revision=sha, seed=seed, source_sha256=source, decisions=decisions)
     atomic(path, encode(doc))
     return doc
 
 
 if __name__ == "__main__":
     corpus = read_corpus("teacher24")
-    tasks = [(seed, corpus["games"][str(seed)]) for seed in seeds(config("teacher24"), "eval")]
+    sha = revision()
+    tasks = [(seed, corpus["games"][str(seed)], sha) for seed in seeds(config("teacher24"), "eval")]
     with ProcessPoolExecutor(6) as pool:
         records = list(pool.map(_shortlist, tasks))
-    print(summarize(records, ("24", "depth1", "depth6")))
+    report = ShortlistReport(version=SHORTLIST_VERSION, revision=sha, reference_revision=sha,
+                             probe_version=PROBE_VERSION, results=summarize(records, ("24", "depth1", "depth6")))
+    atomic(ROOT / "shortlist.json", (json.dumps(report, indent=2, allow_nan=False) + "\n").encode())
+    print(report)

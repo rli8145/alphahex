@@ -574,6 +574,10 @@ def _search_agent(name: str, requested_spec: str, bot: Any, *, reload: bool = Fa
         if name == "heuristic"
         else {}
     )
+    if getattr(bot, "first_visit_main", False):
+        from catan_bots.mcts_bot import FIRST_VISIT_VERSION
+
+        settings.update(first_visit_main=True, first_visit_version=FIRST_VISIT_VERSION)
     if name != "legacy":
         flags = asdict(bot.heuristic_options)
         settings["heuristic_options"] = flags
