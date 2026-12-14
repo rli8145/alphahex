@@ -78,3 +78,9 @@ def test_series_header():
     header = c.SeriesGenesis(version=2, first=21115, final=24123, pairs=123, previous_sha256="a"*64)
     assert header.keys() == c.SeriesGenesis.__required_keys__
     assert json.loads(json.dumps(header))["version"] == c.PHASE3_GENESIS_VERSION
+
+
+def test_teacher_report():
+    report = c.TeacherReport(version=1, revision="a", champion="s", manifest_sha256="a"*64,
+                             corpora={}, comparisons={}, selected="32x6")
+    check(report, c.TeacherReport, c.TEACHER_REPORT_VERSION)

@@ -136,3 +136,17 @@ class SeriesGenesis(LedgerGenesis):
     """V2 anchors the new ledger to the sealed v1 header and both phase 2 reservations."""
 
     previous_sha256: str
+
+TEACHER_REPORT_VERSION = 1
+
+
+class TeacherReport(TypedDict):
+    """Matched champion teacher calibration, fixed before training and separate from arena gates."""
+
+    version: int
+    revision: str
+    champion: str
+    manifest_sha256: str
+    corpora: dict
+    comparisons: dict
+    selected: str
