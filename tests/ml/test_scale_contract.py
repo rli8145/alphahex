@@ -67,3 +67,8 @@ def test_champion_plan():
                           blocks={}, replay_cycles=[7], gen_workers=10, panel_workers=6, seed_version=2)
     assert plan.keys() == c.ChampionPlan.__required_keys__
     assert json.loads(json.dumps(plan))["version"] == c.PHASE3_PLAN_VERSION
+
+
+def test_champion_report():
+    assert c.ChampionReport.__required_keys__ == c.ScaleReport.__required_keys__ | {"time_scaling"}
+    assert c.PHASE3_REPORT_VERSION == 3

@@ -120,3 +120,11 @@ class ChampionPlan(CyclePlan):
     """V3 pins the expanded training reservation and all disjoint panel blocks."""
 
     seed_version: int
+
+PHASE3_REPORT_VERSION = 3
+
+
+class ChampionReport(ScaleReport):
+    """V3 has no variant screens. Time scaling and tracking never select a winner."""
+
+    time_scaling: list[dict]
