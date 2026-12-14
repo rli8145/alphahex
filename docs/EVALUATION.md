@@ -192,9 +192,10 @@ record the task and inclusive range here.
 | T2.9b | 27130–27169 | `mcts` vs `greedy`, 40 pairs, `--deadline-s 1.5`, before and after (final code) |
 | T2.9b | 27170–27199 | `mcts` vs `greedy`, 30 pairs, `--deadline-s 0.1`, before and after (final code) |
 | T2.9b | 27200–27229 | `mcts` vs frozen `legacy`, 30 pairs, `--deadline-s 1.5`, before and after (final code, rule 7) |
+| T5.1 | 29000–29167 | Cycle 6 vs greedy, lookahead1, legacy and mcts, respectively, 42 pairs each at 1.5 s |
 
 T4.7 used 25538–25555. T4.9 holds 25556–25999 for screens and qualifiers
-and 28000–29999 for fixed-challenger tracking. T2.9b holds 27000–27229; its next free seed is 27230. T2.10 holds
+and 28000–28999 for fixed-challenger tracking. T5.1 holds 29000–29999. T2.9b holds 27000–27229; its next free seed is 27230. T2.10 holds
 26000–26999; its next free seed is 26020.
 
 The T1.8 pilot's `greedy` and `heuristic`
@@ -456,3 +457,22 @@ times (11.4 s self time). `can_place_settlement` + `can_build_road` account for
 **Strength:** see the table in [../PLAN.md](../PLAN.md#2-baseline-evaluation).
 No current-encoder NN checkpoint exists, so **NN-MCTS strength can't be
 measured yet**. Producing one is the first deliverable of the plan.
+
+### T5.1 local opponent preregistration
+
+Before play, pin T4.9 cycle 6 `tempered-blend:ckpt=PATH` to manifest SHA-256
+`f8061e975af2f71a7835be9be7122550a4770ebf6d43f85f1e7fc91af6647928`.
+Run the shared arena on CPU with one inference thread per worker, six workers,
+15 VP, 300 turns, 60,000 actions, and a 1.5 s deadline for both seats.
+Use exactly 42 mirrored dev2 pairs each against `greedy` (29000–29041),
+`lookahead1` (29042–29083), frozen `legacy` (29084–29125) and model-free
+`mcts` (29126–29167). No interim selection or optional stopping.
+
+Score wins as 1, draws including caps as 0.5 and losses as 0. Use the arena's
+95% whole-pair percentile bootstrap (2,000 resamples, RNG seed 0). Require
+complete panels without game errors. Exclude a player whose upper confidence
+bound against any tested opponent falls below 50%. Among remaining fair
+agents choose the highest mean score over tested fair matchups, breaking
+ties in order tempered-blend, lookahead1, greedy, mcts. Legacy gets private
+state and serves only as the historical check. This is a development screen
+with unequal opponent coverage, not a round robin or a held-out promotion.

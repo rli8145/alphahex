@@ -89,7 +89,7 @@ Conventions for every task:
 
 | ID | Task | Size | Depends on | Refs | Done when |
 | --- | --- | --- | --- | --- | --- |
-| T5.1 | **Play the strongest agent locally.** The web default is the strongest verified agent, with a difficulty picker (time per move). `/bots/version` reports the pinned agent and model. Heuristic stays as the fallback | S–M | T3.7, T4.9 | 10 Phase 5 | You can play NN-MCTS locally at chosen difficulty |
+| 🚧 T5.1 | **Play the strongest agent locally.** The web default is the strongest verified agent, with a difficulty picker (time per move). `/bots/version` reports the pinned agent and model. Heuristic stays as the fallback | S–M | T3.7, T4.9 | 10 Phase 5 | You can play NN-MCTS locally at chosen difficulty |
 | T5.2 | **Representative-game QA.** Play and replay complete games covering setup, discards, robber, dev cards and endgame. File and fix issues | S | T5.1 | 10 Phase 5 | Checklist complete |
 
 ## Phase 6: Heuristic sunset
