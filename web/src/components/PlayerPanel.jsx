@@ -52,7 +52,7 @@ function CardStats({ player, resourceTotal, devTotal, cardTotal, discardRisk }) 
 
 export default function PlayerPanel({
   state, playerId, targetVp, byType = {}, onAction, onToggleMode, actionMode,
-  spectator = false, playerName = PLAYER_NAMES[playerId],
+  spectator = false, playerName = PLAYER_NAMES[playerId], bot,
 }) {
   const player = state.players[playerId];
   const isHuman = playerId === HUMAN_ID;
@@ -129,7 +129,14 @@ export default function PlayerPanel({
         <span className="vp-badge">{vp}/{targetVp} VP</span>
       </div>
 
-      {!isHuman && !spectator && <p className="bot-model-note">Web version: heuristic MCTS only. No neural network.</p>}
+      {bot && (
+        <p className="bot-model-note" role="status">
+          <strong>{bot.bot === "tempered-blend" ? "NN-MCTS" : bot.bot === "heuristic" ? "Heuristic MCTS" : bot.bot}</strong>
+          {" · "}{bot.deadline_s} s per move
+          {bot.manifest_sha256 && <span title={bot.manifest_sha256}> · {bot.manifest_sha256.slice(0, 8)}</span>}
+          {bot.fallback && <span className="bot-fallback">NN-MCTS unavailable. Using the heuristic for this game.</span>}
+        </p>
+      )}
 
       <div className="badges">
         {state.longest_road_owner === playerId && <span className="badge">Longest Road</span>}

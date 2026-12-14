@@ -12,7 +12,10 @@ class NewGameRequest(BaseModel):
 
     # A bot-vs-bot watch session: both seats are bots and bot steps return the full analysis.
     spectator: bool = False
-    # Seat order. Omit to pin the usual live agent in both seats.
+    # Human games accept presets only, never registry options or paths.
+    opponent: Literal["default", "tempered-blend", "heuristic"] | None = None
+    difficulty: Literal["quick", "standard", "deep", "expert"] | None = None
+    # Watch seat order. Omit to pin mcts in both seats.
     agents: tuple[str, str] | None = None
     # Range and finiteness are checked in the route: a validation error that echoes an
     # infinite input can't be serialized, so it would surface as a 500 instead of a 422.

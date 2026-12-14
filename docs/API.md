@@ -12,14 +12,14 @@ store keyed by `game_id` with a compare-and-swap on `ply` for each move.
 | --- | --- | --- | --- |
 | `GET /health` | - | `{status}` | |
 | `GET /games/agents` | - | `{watch_version, registry_version, agents}` | Local watch picker. Each entry lists a playable name and its spec options |
-| `POST /games/new` | `{spectator?, agents?, deadline_s?}` | `{game_id, ply, observation, legal_actions, winner}` plus watch fields for spectators | The server chooses a private seed, generates the board and pins each bot seat's agent (spec and model). Returns HTTP 503 if the serving checkpoint is unusable |
+| `POST /games/new` | `{opponent?, difficulty?}` or `{spectator: true, agents?, deadline_s?}` | `{game_id, ply, observation, legal_actions, winner}` plus `bot` for human games or watch fields for spectators | The server chooses a private seed, generates the board and pins each bot seat's agent and budget |
 | `POST /games/action` | `{game_id, ply, action}` | Same live fields plus `action` | Applies a human action. Records the game in Postgres when it ends |
 | `POST /games/bot-step` | `{game_id, ply}` | Same live fields plus `action` and `analysis` | Advances the current bot seat with its pinned agent. `analysis` is filled only in spectator sessions. Returns HTTP 409 on a human move, and `action: null, analysis: null` for a completed game |
 | `POST /games/bot-match` | `{bot_a, bot_b, games, seed}` | simulator summary + per-game results | **No upper bound on `games`**. Writes replay files (fails on read-only FS) |
 | `GET /games/history` | `limit` (1-100) | `{games[]}` | All users' recent games, **including `user_id`** |
 | `GET /games/history/me` | bearer token | `{games[]}` | Signed-in user's games |
 | `GET /bots` | - | `{bots: ["mcts"]}` | |
-| `GET /bots/version` | - | active model (`heuristic` / `neural`), checkpoint digest, training metadata | Production currently reports `heuristic` |
+| `GET /bots/version` | optional `game_id` or `opponent` | Human opponent identity, budget, digests and fallback status | Without parameters, resolves the next game's default |
 | `GET /replays` | - | `{replays[]}` with file ID, agents, winner, stop reason, ply count and playability | Reads `data/replays/` relative to the CWD |
 | `GET /replays/{file}` | - | Versioned archive with header, events and result, or a legacy summary | The file ID includes the `.json` extension |
 | `GET /replays/{file}/states` | `from`, `to` | `{from, to, states[]}` with game states without `action_log` | Inclusive range with `to - from <= 64`. Either bound on its own selects one ply. Omit both for ply 0 |
@@ -33,6 +33,39 @@ cards and total VP. A missing session returns HTTP 404. A mismatched ply returns
 HTTP 409. Live endpoints return HTTP 503 on Vercel and reject unknown body
 fields with HTTP 422 in local play. Cross-origin requests to `/games/*` are
 allowed from `http://localhost:5173` and `http://127.0.0.1:5173`.
+
+## Local human games
+
+Choose an opponent and difficulty, then click **New game**. The bot's panel
+shows the active time limit and any fallback. Changing the controls leaves
+the current match alone. For example, request a 1.5-second NN-MCTS opponent with
+
+```json
+{"opponent": "tempered-blend", "difficulty": "quick"}
+```
+
+Human games accept `default`, `tempered-blend` (cycle 6 NN-MCTS) or `heuristic`
+(model-free MCTS). The provisional default is `tempered-blend`, configured by
+`DEFAULT_OPPONENT` in `catan_api/local_play.py` pending the post-training panels.
+The four presets are `quick` (1.5 s), `standard` (5 s, the default),
+`deep` (10 s) and `expert` (15 s) per decision. Only watch
+sessions accept raw `agents` and `deadline_s`.
+
+To enable NN-MCTS, install the training extra and set `ALPHAHEX_MANIFEST` on
+the API process to the local cycle 6 `manifest.json` file. It defaults to
+`data/training/t49/phase2/cycle6/manifest.json` relative to the working directory.
+Keep `policy.json` and `value.json` beside it. The server verifies the
+[published manifest hash](ml/T4.9-cycle6.md) and the registry verifies both
+heads. A missing, incompatible or corrupt model, or missing Torch, selects
+model-free heuristic MCTS for the whole game. No client input can set a path.
+
+The creation response's `bot` equals `GET /bots/version?game_id=GAME_ID`
+for the lifetime of the game, even if the files change. `spec` omits the local
+path. `model_digest` identifies the registry configuration and weights,
+`manifest_sha256` is the verified manifest digest or null, and `fallback` and
+`fallback_reason` distinguish an explicit heuristic from recovery.
+Use `?opponent=tempered-blend` to check availability before starting a game.
+`?opponent=mcts` preserves single-file checkpoint diagnostics for watch mode.
 
 ## Local live watch (watch_version 1)
 
@@ -51,8 +84,8 @@ Example `POST /games/new` body (omit `deadline_s` for fixed work):
 
 Watch sessions are bounded so one bot step can't tie up the local server: `deadline_s` must be finite and between 0 and 60, and a spec whose `iterations`, `rollout_depth` or `branch_limit` exceeds 2000, 50 or 64 is rejected with HTTP 422.
 
-- `agents` takes two registry specs in seat order. Omit it to use the live
-  default for both seats. `GET /games/agents` returns entries like
+- `agents` takes two registry specs in seat order. Omit it to use the watch
+  default `mcts` for both seats. `GET /games/agents` returns entries like
   `{"name":"lookahead2","options":{"b":"positive_integer"}}`. A `flag` accepts
   0 or 1. Omitted options use registry defaults. `optimal` resolves to `mcts`.
   The reserved `nn` spec is unavailable. Invalid specs return HTTP 400 and
@@ -199,8 +232,7 @@ and can write replay files.
 
 ## Latency
 
-`/games/bot-step` runs a full MCTS decision inside the request. Measured on a
-desktop CPU with heuristic-only defaults (4 iterations): mean 1.6 s, p95 6.3 s,
-max 9.5 s per decision. With a 128-unit NN loaded, the mean is 3.4 s and the max
-29 s. Serverless timeouts and cold starts make this the main production risk
-once the NN ships. See PLAN.md section 6.
+`/games/bot-step` runs one decision inside the request. The human game's
+deadline starts after observation and legal action preparation. A forced move
+can finish early. The same late-move rule as watch mode applies. A full turn
+can include several decisions, and request overhead is outside the budget.

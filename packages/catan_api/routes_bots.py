@@ -3,9 +3,12 @@ from __future__ import annotations
 import hashlib
 import os
 from datetime import datetime, timezone
+from typing import Literal
 
-from fastapi import APIRouter
+from fastapi import APIRouter, HTTPException
 
+from catan_api.local_play import pin_opponent
+from catan_api.routes_games import _local_game
 from catan_bots import available_bots
 from catan_bots.value_network import DEFAULT_VALUE_NETWORK_PATH, checkpoint_action_schema, checkpoint_feature_schema
 from catan_ml.checkpoint import CheckpointError, decode_checkpoint
@@ -19,7 +22,25 @@ def bots() -> dict:
 
 
 @router.get("/bots/version")
+def local_version(
+    game_id: str | None = None, opponent: Literal["default", "tempered-blend", "heuristic", "mcts"] = "default",
+) -> dict:
+    """The next human opponent, or the exact pin of an existing human game."""
+    if game_id is not None:
+        if opponent != "default":
+            raise HTTPException(status_code=400, detail="choose game_id or opponent")
+        version = _local_game(game_id).bot_version
+        if version is None:
+            raise HTTPException(status_code=400, detail="watch sessions report both agents at creation")
+        return version
+    if opponent == "mcts":
+        # Retain diagnostics for the separate, single-file watch checkpoint.
+        return bot_version()
+    return pin_opponent(opponent)[1]
+
+
 def bot_version() -> dict:
+    """Single-file mcts checkpoint metadata for watch and simulator callers."""
     checkpoint = DEFAULT_VALUE_NETWORK_PATH
     try:
         with checkpoint.open("rb") as stream:
@@ -40,7 +61,7 @@ def bot_version() -> dict:
     digest = hashlib.sha256(raw).hexdigest()[:12]
     try:
         metadata, _ = decode_checkpoint(
-            raw, source=checkpoint, features=checkpoint_feature_schema(), actions=checkpoint_action_schema()
+            raw, source=checkpoint.name, features=checkpoint_feature_schema(), actions=checkpoint_action_schema()
         )
         training, error = metadata["training"], None
     except CheckpointError as exc:
@@ -54,7 +75,7 @@ def bot_version() -> dict:
         "version": f"nn-{digest}" if serving_ready else "heuristic-baseline",
         "checkpoint_version": digest,
         "serving_ready": serving_ready,
-        "checkpoint": str(checkpoint),
+        "checkpoint": checkpoint.name,
         "checkpoint_error": error,
         "updated_at": updated_at,
         "training": {

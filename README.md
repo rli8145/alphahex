@@ -19,9 +19,10 @@ local API process. See [docs/API.md](docs/API.md).
 - [`PLAN.md`](PLAN.md) - engine audit, benchmarks and the ranked improvement roadmap
 - [`ROADMAP.md`](ROADMAP.md) / [`TASKS.md`](TASKS.md) - milestones and the task breakdown
 
-> **Status:** the web bot plays **heuristic-only MCTS**. No neural checkpoint compatible with
-> the current 95-feature encoder has been trained yet, and the live NN file is excluded from the
-> Vercel bundle. See [PLAN.md](PLAN.md) for the path to an NN-only bot.
+Choose an opponent and a time per move in **Next game**, then click **New game**.
+The bot's panel shows the active opponent. [Local play](docs/API.md#local-human-games)
+uses cycle 6 NN-MCTS provisionally, with a 5-second default and model-free
+heuristic fallback. The broader timed comparison is deferred until after phase 3.
 
 ## Run it locally
 
@@ -30,6 +31,12 @@ python -m venv .venv && .venv/bin/pip install -r requirements.txt
 .venv/bin/uvicorn app:app --host 127.0.0.1 --port 8000 --reload
 cd web && npm install && npm run dev   # http://localhost:5173, proxies /api -> :8000
 ```
+
+For NN-MCTS, install `python -m pip install -e ".[training]"` and set
+`ALPHAHEX_MANIFEST` in the API shell to the full path of the trusted
+[cycle 6](docs/ml/T4.9-cycle6.md) `manifest.json` before starting Uvicorn.
+Keep both JSON heads beside it. Model files stay outside Git. Check
+`/bots/version?opponent=tempered-blend` for the digest or fallback reason.
 
 ## Database and User Accounts
 
@@ -56,7 +63,7 @@ The [training guide](docs/TRAINING.md) describes the local, resumable cycle.
 The experiment stores models and private games under ignored
 `data/training/t47-cycle1`. It leaves live files untouched.
 
-Previously trained weights are preserved in the [checkpoint archive](checkpoints/README.md), with a SHA-256 manifest. The archived neural networks use the older 87-feature encoder and are incompatible with the current 95-feature engine; none is marked serving-ready. They are excluded from deployment bundles. The heuristic weights remain loadable with the current engine. A current NN must be trained and pass the acceptance gates before the app will use it.
+Previously trained weights are preserved in the [checkpoint archive](checkpoints/README.md), with a SHA-256 manifest. The archived neural networks use the older 87-feature encoder and are incompatible with the current 95-feature engine. They are excluded from deployment bundles. The heuristic weights remain loadable with the current engine. Local NN-MCTS uses the separate cycle 6 policy and value heads.
 
 ## Simulate agent vs agent
 
