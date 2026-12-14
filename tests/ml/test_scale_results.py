@@ -51,3 +51,54 @@ def test_published_stall():
                 rng = random.Random(0)
                 samples = sorted(mean(rng.choices(scores, k=count)) for _ in range(2000))
                 assert m["paired"]["score_ci95"] == [_percentile(samples, q) for q in (.025, .975)]
+
+
+def test_published_phase2_promotion_and_independent_replication():
+    from catan_ml.scale_contract import PHASE2_PLAN_VERSION, PHASE2_REPORT_VERSION
+
+    docs = Path(__file__).resolve().parents[2] / "docs/ml"
+    corpora = []
+    for n in (4, 5, 6):
+        r = json.loads((docs / f"T4.9-cycle{n}.summary.json").read_bytes())
+        assert r.keys() == ScaleReport.__required_keys__ and r["version"] == PHASE2_REPORT_VERSION
+        p = r["plan"]
+        assert p["version"] == PHASE2_PLAN_VERSION and p["cycle"] == n and p["incumbent"] == "mcts"
+        assert p["gen_workers"] == 10 and p["panel_workers"] == 6
+        data = r["fit"]["dataset"]
+        corpora.append(data["corpora"][-1])
+        assert data["corpora"] == corpora and data["train"]["games"] == 2004 * len(corpora)
+        assert data["val"]["games"] == data["eval"]["games"] == 240
+        assert select(r["screens"]) == r["candidate"].split(":")[0]
+        q = r["qualifier"]
+        assert q["seeds"] == list(range(25598 + 18*(n-4), 25610 + 18*(n-4)))
+        assert q["specs"] == [r["candidate"], "mcts"] and q["deadline_s"] == 1.5
+        assert healthy(q) and q["protocol"]["margin"] == .025
+        assert performance_reasons(q, protocol=q["protocol"], qualify=True) == r["reasons"]
+        assert [m["specs"] for m in r["tracking"]] == [
+            [a, b] for a in (r["candidate"], "mcts") for b in ("legacy", "greedy", "lookahead1", "mcts")
+        ]
+        if n < 6:
+            assert r["reasons"] and r["decision"] == "retain" and r["consecutive_retains"] == n-3
+            assert r["confirmation"] is r["final"] is None and r["accepted"] is False
+            assert not r["lineage"]["promotions"]
+
+    assert r["decision"] == "promote" and r["accepted"] is True and not r["reasons"]
+    assert r["consecutive_retains"] == 0 and select(r["screens"]) == "tempered-blend"
+    pin = hashlib.sha256(encode(r["fit"]["models"]["manifest"])).hexdigest()
+    assert pin == r["manifest_sha256"]
+    assert r["lineage"]["promotions"] == [dict(
+        cycle=6, spec=r["candidate"], manifest_sha256=pin,
+        confirmation_sha256=hashlib.sha256(encode(r["confirmation"])).hexdigest())]
+    assert r["confirmation"]["records_sha256"] != r["final"]["records_sha256"]
+    for m, start in ((r["confirmation"], 20992), (r["final"], 24000)):
+        assert m["seeds"] == list(range(start, start + 123)) and m["suite"] == "heldout2"
+        assert m["agents"] == q["agents"] and m["specs"] == q["specs"] and m["sha"] == p["sha"]
+        assert m["protocol"] == q["protocol"] and m["deadline_s"] == 1.5 and m["workers"] == 6
+        assert healthy(m) and m["finished_games"] == m["verified"] == 246
+        assert not performance_reasons(m, protocol=m["protocol"])
+        scores = m["pair_scores"]
+        assert len(scores) == 123 and mean(scores) == m["paired"]["score"] == 146 / 246
+        rng = random.Random(0)
+        samples = sorted(mean(rng.choices(scores, k=123)) for _ in range(2000))
+        assert m["paired"]["score_ci95"] == [_percentile(samples, q) for q in (.025, .975)]
+        assert m["paired"]["score_ci95"][0] > .525
