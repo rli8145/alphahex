@@ -5,6 +5,8 @@ from pathlib import Path
 
 import pytest
 
+pytest.importorskip("torch")  # publishing a test checkpoint needs PyTorch
+
 from catan_bots import mcts_bot, value_network
 from catan_engine.actions import Action, ActionType
 from catan_eval import create_agent
