@@ -129,7 +129,7 @@ seed list. The Markdown report shows the inclusive range.
 | `dev` | 10000–10499 | Exhausted by exploratory runs through 2026-12-09. Use for reproduction. |
 | `dev2` | 25000–29999 | Use for new exploratory and paired development arenas. |
 | `heldout` | 20000–20499 | Seeds 20000–20373 and 20498–20499 are allocated. Next free block is 20374–20497. |
-| `heldout2` | 20500–24999 | T3.5 and its follow-up cover 20500–20868. T4.7 reserves through 20991. The next free seed is 20992. |
+| `heldout2` | 20500–24999 | T3.5 and its follow-up cover 20500–20868. T4.7 reserves through 20991. T4.9 reserves 20992–23999 and the separate final block 24000–24999. |
 
 Suite version 3 adds `dev2` and version 4 adds `heldout2`. The pilot reader accepts
 suite versions 2 through 4. Existing seed ranges remain selectable. All arena
@@ -152,6 +152,8 @@ each new held-out comparison.
 | T3.5 follow-up | 20623–20745 | `lookahead1` vs `mcts`, 123 pairs, `--deadline-s 1.5` |
 | T3.5 follow-up | 20746–20868 | `lookahead1` vs `greedy`, 123 pairs, `--deadline-s 1.5` |
 | T4.7 | 20869–20991 | Cycle one selected NN-MCTS vs model-free mcts, 123 pairs, `--deadline-s 1.5` |
+| T4.9 | 20992–23999 | NN-MCTS vs entering champion, 123 fresh pairs per qualifying cycle at 1.5 s, starting at 20992 |
+| T4.9 | 24000–24999 | Reserved exclusively for final replication vs model-free mcts, first 123 pairs at 1.5 s |
 
 **`dev2` seed log.** Allocate a contiguous, non-overlapping block per task and
 record the task and inclusive range here.
@@ -190,8 +192,11 @@ record the task and inclusive range here.
 | T2.9b | 27130–27169 | `mcts` vs `greedy`, 40 pairs, `--deadline-s 1.5`, before and after (final code) |
 | T2.9b | 27170–27199 | `mcts` vs `greedy`, 30 pairs, `--deadline-s 0.1`, before and after (final code) |
 | T2.9b | 27200–27229 | `mcts` vs frozen `legacy`, 30 pairs, `--deadline-s 1.5`, before and after (final code, rule 7) |
+| T5.1 | 29000–29016 | Interrupted 1.5 s greedy panel. Discarded unread, including partial pairs. Retire the original 29000–29167 allocation |
+| T5.1 | 29200–29367 | Deferred until after phase 3. Cycle 6 vs greedy, lookahead1, legacy and mcts, respectively, 42 pairs each at 5 s |
 
-T4.7 holds 25538–25999. T2.9b holds 27000–27229; its next free seed is 27230. T2.10 holds
+T4.7 used 25538–25555. T4.9 holds 25556–25999 for screens and qualifiers
+and 28000–28999 for fixed-challenger tracking. T5.1 holds 29000–29999. T2.9b holds 27000–27229; its next free seed is 27230. T2.10 holds
 26000–26999; its next free seed is 26020.
 
 The T1.8 pilot's `greedy` and `heuristic`
@@ -236,7 +241,39 @@ and 63000–63059 for rollout continuation randomness. The initial v7
 recorder trial reused the same self-play boards and supplied no fit rows.
 See the [cycle protocol](ml/T4.7-cycle1.md).
 
-Within that ML block, [T4.8](ml/T4.8-compute.md) used 64000–64071 for
+T4.9 reserves 1000000–1999999 outside all suites for self-play, validation,
+offline tests and leaf probes. See the [cycle allocations](ml/T4.9-protocol.md).
+
+[T4.9 phase 2](ml/T4.9-phase2-protocol.md) reserves the following
+sub-blocks. Phase 1 used dev2 25556-25591 and 28000-28011, with no
+held-out play. Phase 2 continues at 25592 and 28012 on dev2, 20992
+on heldout2 for confirmations and 24000-24999 for final replication only.
+
+| Non-arena reservation | Use |
+| --- | --- |
+| 1100000-1199999 | Nested scaling and regularization from 1100000, fixed val 1120000-1120239 and test 1130000-1130239 |
+| 1200000-1299999 | Prior isolation 1200000-1200095 |
+| 1300000-1399999 | Teacher-depth comparison 1300000-1300047 |
+| 1400000-1499999 | Diagnostic fixtures |
+| 1500000-1999998 | Follow-on training at 100000 stride, excluding phase 1 fixture 1999999 |
+
+[Phase 2 cycles 4-6](ml/T4.9-phase2-protocol.md) use 1500000, 1600000,
+1700000 as bases. Inclusive offsets are 0-2003 for train, 20000-20239
+for validation, 30000-30239 for test and 40000-40059 for continuations.
+Dev2 uses 25592-25609, 25610-25627 and 25628-25645 (six greedy
+screen pairs then twelve timed qualifiers vs mcts), plus 28012-28017,
+28018-28023 and 28024-28029 for fixed-work tracking. The first
+qualifying tempered model vs mcts reserves 20992-21114, then 21115-21237
+and 21238-21360 if needed. One successful candidate replicates against
+mcts at 24000-24122 only. Reservations do not imply games were played.
+
+[Cycle 6](ml/T4.9-cycle6.md) consumed heldout2 20992-21114 for
+confirmation and 24000-24122 for the single final replication, 123
+complete pairs each. Cycles 4 and 5 used no held-out seeds. The series
+is closed. Seeds 21115-23999 remain unused and 24123-24999 stay sealed.
+All listed cycle 4-6 development and training blocks were used.
+
+Within the T4.7 ML block, [T4.8](ml/T4.8-compute.md) used 64000–64071 for
 matched self-play and fit timing, including 64000–64017 for one-action
 latency probes. Smoke runs used 64960–64961, warm-up used 64980–64991
 and the capped unit fixture uses 64999. Repeats across configurations
@@ -421,3 +458,31 @@ times (11.4 s self time). `can_place_settlement` + `can_build_road` account for
 **Strength:** see the table in [../PLAN.md](../PLAN.md#2-baseline-evaluation).
 No current-encoder NN checkpoint exists, so **NN-MCTS strength can't be
 measured yet**. Producing one is the first deliverable of the plan.
+
+### T5.1 local opponent preregistration (deferred until after phase 3)
+
+**2026-12-14 amendment, before any 5 s games.** The interrupted 1.5 s greedy
+panel played 29000–29012 in both seats. Replay filenames also show one game
+each for 29013–29016. All results were discarded unread and quarantined under
+`data/eval/quarantine-T5.1-1.5s-20261214/`. Retire the entire original block
+29000–29167. Start all four panels on fresh seeds at the 5 s local default
+after phase 3 training finishes, with no concurrent training load.
+Until then, cycle 6 is the provisional default based on its T4.9 promotion
+against mcts alone. No broader strength claim is implied.
+
+Before play, pin T4.9 cycle 6 `tempered-blend:ckpt=PATH` to manifest SHA-256
+`f8061e975af2f71a7835be9be7122550a4770ebf6d43f85f1e7fc91af6647928`.
+Run the shared arena on CPU with one inference thread per worker, six workers,
+15 VP, 300 turns, 60,000 actions, and a 5 s deadline for both seats.
+Use exactly 42 mirrored dev2 pairs each against `greedy` (29200–29241),
+`lookahead1` (29242–29283), frozen `legacy` (29284–29325) and model-free
+`mcts` (29326–29367). No interim selection or optional stopping.
+
+Score wins as 1, draws including caps as 0.5 and losses as 0. Use the arena's
+95% whole-pair percentile bootstrap (2,000 resamples, RNG seed 0). Require
+complete panels without game errors. Exclude a player whose upper confidence
+bound against any tested opponent falls below 50%. Among remaining fair
+agents choose the highest mean score over tested fair matchups, breaking
+ties in order tempered-blend, lookahead1, greedy, mcts. Legacy gets private
+state and serves only as the historical check. This is a development screen
+with unequal opponent coverage, not a round robin or a held-out promotion.

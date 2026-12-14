@@ -185,6 +185,48 @@ h3 {
   flex-wrap: wrap;
   gap: 8px;
 }
+.game-settings {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr);
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  min-width: 0;
+  width: 100%;
+  font-size: 12px;
+}
+.game-settings legend {
+  width: 100%;
+  padding: 6px 0;
+  border-top: 1px solid var(--rule);
+  font-weight: 700;
+}
+.game-settings label {
+  color: var(--ink-soft);
+  font-weight: 600;
+}
+.game-settings select {
+  display: block;
+  width: 100%;
+  margin-top: 4px;
+  padding: 6px 2px;
+  border: 1px solid var(--rule);
+  border-radius: 5px;
+  background: var(--panel);
+  color: var(--ink);
+  font-size: 12px;
+}
+.game-settings select:focus-visible {
+  outline: 2px solid var(--p-bot);
+}
+.bot-default,
+.bot-fallback {
+  display: block;
+}
+.bot-fallback {
+  color: var(--brass-deep);
+}
 .bot-model-note {
   margin: 0 0 10px;
   color: var(--ink-soft);

@@ -74,9 +74,12 @@ def fit_value_network(
     learning_rate: float = 0.01,
     weight_decay: float = 1e-4,
     margin_weight: float = 0.0,
+    dropout: float = 0.0,
     on_epoch: Callable[[ObservationValueNetwork, float], bool] | None = None,
 ) -> ObservationValueNetwork:
-    """Fit BCE. An optional observer receives mean training BCE and can stop the fit."""
+    """Fit BCE. Optional hidden dropout applies only to training batches."""
+    if not 0 <= dropout < 1:
+        raise ValueError("dropout must be in [0, 1)")
     if min(hidden_size, epochs, batch_size) < 1 or not isfinite(learning_rate) or learning_rate <= 0:
         raise ValueError("network size, epochs, batch size and learning rate must be positive")
     if not isfinite(weight_decay) or weight_decay < 0 or not isfinite(margin_weight) or margin_weight < 0:
@@ -102,6 +105,8 @@ def fit_value_network(
         for batch in torch.randperm(len(samples.outcomes), generator=shuffle).split(batch_size):
             optimizer.zero_grad()
             hidden = model.hidden(samples.features[batch]).tanh()
+            if dropout:
+                hidden = nn.functional.dropout(hidden, p=dropout, training=True)
             loss = win_loss(model.value(hidden).squeeze(-1), samples.outcomes[batch])
             if on_epoch is not None:
                 total += loss.item() * len(batch)

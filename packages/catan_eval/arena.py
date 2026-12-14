@@ -28,6 +28,8 @@ from catan_eval.runner import GameFailure, play_game
 # late_proven_win=False (catan_eval.pilot) and reject any other version.
 ARENA_REPORT_VERSION = 5
 SUITE_VERSION = 4
+# Reserved outside all arena suites for T4.9 self-play, splits and probes.
+ML_SCALE_SEEDS = range(1_000_000, 2_000_000)
 SUITES = {
     "dev": tuple(range(10_000, 10_500)),
     "dev2": tuple(range(25_000, 30_000)),

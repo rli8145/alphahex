@@ -4,6 +4,7 @@ import hashlib
 import random
 from collections import Counter, defaultdict
 from concurrent.futures import ProcessPoolExecutor
+from functools import partial
 from statistics import mean
 
 import torch
@@ -31,14 +32,15 @@ def support_key(obs):
     return f'{obs["phase"]}/{int(obs["chooser"] == seat)}/{int(obs["turn_owner"] == seat)}'
 
 
-def split_data(root, split):
+def split_data(root, split, *, block=None, reader=read_game):
+    seeds = SEEDS[split] if block is None else block
     digest = hashlib.sha256()
     modes, support, phases = Counter(), Counter(), []
     inputs, outcomes, ids, samples = [], [], [], []
     capped = masked = visits = 0
     probes = defaultdict(list)
-    for seed in SEEDS[split]:
-        game = read_game(root, split, seed)
+    for seed in seeds:
+        game = reader(root, split, seed)
         header = game["header"]
         capped += header["truncated"]
         digest.update(encode(game["positions"]))
@@ -61,10 +63,11 @@ def split_data(root, split):
             if split == "eval" and len(row["legal_mask"]) > 1 and phase in ("MAIN", "MOVE_ROBBER"):
                 if len(probes[phase]) < (240 if phase == "MAIN" else 100):
                     probes[phase].append(row)
-    card = dict(first=min(SEEDS[split]), last=max(SEEDS[split]), games=len(SEEDS[split]), capped=capped,
+    card = dict(first=min(seeds), last=max(seeds), games=len(seeds), capped=capped,
                 masked=masked, value_rows=len(inputs), policy_rows=len(samples), visits=visits, modes=modes,
                 support=support, rejected_rows=0, positions_sha256=digest.hexdigest())
-    print(split, card, flush=True)
+    if block is None:
+        print(split, card, flush=True)
     values = ValueSamples(torch.tensor(inputs), torch.tensor(outcomes, dtype=torch.float32), tuple(ids), None)
     return card, values, samples, phases, probes
 
@@ -105,11 +108,11 @@ def rankings(model, probes, support):
     return report
 
 
-def _probe_game(job):
+def _probe_game(job, *, variant="cycle-pure"):
     """Sample rollout endpoints and play independent continuations for outcome labels."""
-    root, seed = job
+    root, seed, reader, trial_start = job
     torch.set_num_threads(1)
-    bot, _ = load_search("cycle-pure", root / "manifest.json")
+    bot, _ = load_search(variant, root / "manifest.json")
     evaluate = bot.leaf_value
     endpoints = []
 
@@ -119,7 +122,7 @@ def _probe_game(job):
         return value
 
     bot.leaf_value = capture
-    game = read_game(root, "eval", seed)
+    game = reader(root, "eval", seed)
     positions = game["positions"]
     pips = []
     for obs in (positions[8]["chooser"]["observation"], positions[8]["other"]):
@@ -136,7 +139,7 @@ def _probe_game(job):
         if not endpoints or not bot.last_decision_info()["iterations"]:
             continue
         obs, value = endpoints[-1]
-        trial = 63000 + (seed - SEEDS["eval"].start) * 3 + i
+        trial = trial_start + i
         result = play_game(["greedy", "greedy"], from_observation=obs, seed=trial, max_turns=300)
         if result.failure:
             raise ValueError(str(result.failure))
@@ -152,18 +155,30 @@ def by_phase(rows):
     return {key: calibration_metrics(*zip(*group)) for key, group in groups.items()}
 
 
-def fit(root, workers):
+def fit(root, workers, *, plans=None):
     torch.set_num_threads(1)
-    dataset = dict(version=TRAINING_DATA_VERSION, self_play_version=SELF_PLAY_VERSION, teacher=Actor().describe())
-    dataset["train"], train, tp, _, _ = split_data(root, "train")
-    dataset["val"], val, vp, _, _ = split_data(root, "val")
+    if plans:
+        from .scale_data import ScaleActor, read_game as read_scale, seeds, window
+
+        plan = plans[-1]
+        teacher = ScaleActor(plan["teacher"]).describe()
+        reader = partial(read_scale, plan=plan, identity=teacher)
+        split = partial(window, root, plans, workers)
+        test_seeds, probe_start = seeds(plan, "eval"), seeds(plan, "probe").start
+    else:
+        teacher, reader = Actor().describe(), read_game
+        split = partial(split_data, root)
+        test_seeds, probe_start = SEEDS["eval"], 63000
+    dataset = dict(version=TRAINING_DATA_VERSION, self_play_version=SELF_PLAY_VERSION, teacher=teacher)
+    dataset["train"], train, tp, _, _ = split("train")
+    dataset["val"], val, vp, _, _ = split("val")
     value, vc = fit_value(train, val)
     policy, pc = fit_policy("scorer", tp, vp, epochs=60, patience=8)
     curves = {"value": vc, "policy": pc}
     save_models(root, policy, value, {"cycle_version": CYCLE_VERSION, "train": dataset["train"],
                                       "val": dataset["val"]})
     policy, value, models = load_models(root / "manifest.json")
-    dataset["eval"], test, ep, phases, probes = split_data(root, "eval")
+    dataset["eval"], test, ep, phases, probes = split("eval")
     columns = [FEATURE_NAMES.index(name) for name in _VP_PRODUCTION]
     slopes, intercept = _fit_logistic(train.features[:, columns], train.outcomes)
     control = (test.features[:, columns].double() @ slopes + intercept).sigmoid().tolist()
@@ -177,7 +192,8 @@ def fit(root, workers):
                    by_phase=by_phase(zip(phases, estimates, *truth, strict=True)),
                    rankings=rankings(value, probes, support))
     with ProcessPoolExecutor(workers) as pool:
-        results = list(pool.map(_probe_game, [(root, seed) for seed in SEEDS["eval"]]))
+        jobs = [(root, seed, reader, probe_start + 3 * i) for i, seed in enumerate(test_seeds)]
+        results = list(pool.map(_probe_game, jobs))
     leaves = [leaf for group, _ in results for leaf in group]
     finished = [row for row in leaves if row[2] is not None]
     offline.update(setup_pips=mean(p for _, pair in results for p in pair),

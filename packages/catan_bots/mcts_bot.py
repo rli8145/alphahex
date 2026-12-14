@@ -312,6 +312,10 @@ class _Decision:
         return action
 
 
+# Fixed-work experiment v1. Existing registry agents leave this disabled.
+FIRST_VISIT_VERSION = 1
+
+
 class MCTSBot(Bot):
     name = "mcts"
 
@@ -333,7 +337,10 @@ class MCTSBot(Bot):
         root_policy: Callable[[dict, list[Action]], list[float]] | None = None,
         leaf_value: Callable[[dict], float] | None = None,
         leaf_weight: float = 1.0,
+        first_visit_main: bool = False,
     ) -> None:
+        # Opt-in MAIN root experiment. Visit every eager child before revisiting.
+        self.first_visit_main = first_visit_main
         # Optional registry-v7 adapter. Given the seat observation and ordered
         # root candidates, return nonnegative weights in the same order.
         self.root_policy = root_policy
@@ -661,7 +668,11 @@ class MCTSBot(Bot):
                     continue
                 if search_state.phase == Phase.GAME_OVER or not (node.untried_actions or node.children):
                     break
-                if not widen and node.untried_actions:
+                if (self.first_visit_main and node is root and state.phase == Phase.MAIN
+                        and root.visits < len(root.children)):
+                    # Eager MAIN children are in shortlist order and start at zero real visits.
+                    child = root.children[root.visits]
+                elif not widen and node.untried_actions:
                     child = None  # widen=0: expand every candidate before any revisit
                 else:
                     child = node.select_child(

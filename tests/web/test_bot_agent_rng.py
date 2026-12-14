@@ -6,7 +6,7 @@ import random
 import pytest
 from fastapi.testclient import TestClient
 
-from catan_api import routes_games
+from catan_api import local_play, routes_games
 from catan_api.app import app
 from catan_engine.actions import action_key
 from catan_engine.observation import create_observation, observation_to_dict
@@ -22,7 +22,8 @@ class _RngBot:
     def describe(self):
         return {"registry_version": 0, "name": "rng", "spec": "rng", "config": {}, "model_digest": None}
 
-    def choose_action(self, observation, legal_actions, rng):
+    def choose_action(self, observation, legal_actions, rng, *, deadline):
+        assert deadline is not None
         assert "_state" not in observation and "state" not in observation  # seat observation only
         assert "observation_version" in observation
         action = legal_actions[int(rng.random() * len(legal_actions))]
@@ -40,7 +41,7 @@ def client(monkeypatch):
 
 
 def _bot_turn_game(client, env_seed: int, deck_seed: int, agent_seed: int) -> str:
-    game_id = client.post("/games/new", json={}).json()["game_id"]
+    game_id = client.post("/games/new", json={"opponent": "heuristic"}).json()["game_id"]
     state = initialize_game(GameConfig(starting_player=1), seed=0)  # the bot (seat 1) moves first
     state.rng_seed = env_seed  # hidden environment randomness
     random.Random(deck_seed).shuffle(state.dev_card_deck)  # hidden deck order
@@ -51,7 +52,7 @@ def _bot_turn_game(client, env_seed: int, deck_seed: int, agent_seed: int) -> st
 
 def test_bot_choice_ignores_hidden_environment_randomness(client, monkeypatch):
     bot = _RngBot()
-    monkeypatch.setattr(routes_games, "_new_agent", lambda: bot)
+    monkeypatch.setattr(local_play, "create_agent", lambda spec: bot)
     games = [_bot_turn_game(client, env_seed, deck_seed, agent_seed=7) for env_seed, deck_seed in ((1, 1), (99, 5))]
     states = [routes_games._games[game_id].state for game_id in games]
     assert observation_to_dict(create_observation(states[0], 1)) == observation_to_dict(create_observation(states[1], 1))
@@ -62,7 +63,7 @@ def test_bot_choice_ignores_hidden_environment_randomness(client, monkeypatch):
 
 def test_agent_seed_drives_the_bot_rng(client, monkeypatch):
     bot = _RngBot()
-    monkeypatch.setattr(routes_games, "_new_agent", lambda: bot)
+    monkeypatch.setattr(local_play, "create_agent", lambda spec: bot)
     for agent_seed in range(6):
         game_id = _bot_turn_game(client, env_seed=1, deck_seed=1, agent_seed=agent_seed)
         assert client.post("/games/bot-step", json={"game_id": game_id, "ply": 0}).status_code == 200
