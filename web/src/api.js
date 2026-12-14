@@ -38,7 +38,7 @@ async function get(path, signal) {
   return res.json();
 }
 
-export const newGame = () => post("/games/new");
+export const newGame = (opponent, difficulty) => post("/games/new", { opponent, difficulty });
 export const listAgents = (signal) => get("/games/agents", signal);
 export const newWatch = (agents, deadline_s) => post("/games/new", { spectator: true, agents, deadline_s });
 export const applyAction = ({ game_id, ply }, action) => post("/games/action", { game_id, ply, action });

@@ -52,7 +52,7 @@ POST /games/action ------------------>  look up game_id and check ply
                                         apply_action(state, action, rng) -------->  is_legal_action() + mutate clone
                          <------------  updated human view and public action
 while bot to move:
-POST /games/bot-step ---------------->  _BOT.choose_action(seat observation, legal, rng) -> MCTS search (0.1-30 s)
+POST /games/bot-step ---------------->  agent.choose_action(seat observation, legal, rng, deadline=...)
                                         apply_action(...)
                          <------------  updated human view and public action
 ```
@@ -66,17 +66,14 @@ Key properties:
   world with the RNG supplied by its caller. The eval runner supplies separate
   RNG streams for each agent and the game. It gives a private state snapshot
   only to the frozen `legacy` adapter for historical comparisons.
-- **Each live game pins its own agent** (`create_agent("mcts")`, one per bot seat)
-  when `/games/new` creates it (T3.6). It uses `MCTSBot()` defaults: 4
-  iterations, rollout depth 6 and branch limit 6. It loads the NN once, at
-  creation, and only if `packages/catan_bots/mcts_value_network.json` exists
-  *and* is marked `training.serving_ready`. It never reloads mid-match, and games
-  share no agent or decision state. An unusable checkpoint makes `/games/new`
-  return 503. Bot-step analysis goes only to spectator (bot-vs-bot) sessions; see
-  [API.md](API.md#bot-decision-analysis). That file is gitignored and listed in
-  `.vercelignore`, so production always runs the heuristic-only search. The
-  heuristic weights file `mcts_weights.json` is also excluded, so production uses
-  the hard-coded `EvaluationWeights()` defaults.
+- **Each live game pins its own agents** at creation. Human games use
+  `catan_api.local_play` to select an opponent and a time limit per move.
+  Only the server constructs the cycle 6 file-backed spec. It checks the
+  manifest pin, then the registry loads the policy and value heads on CPU.
+  If loading fails, a fresh heuristic agent plays the game. The browser gets
+  the public identity and fallback status. No model reloads mid-match.
+  Watch v1 keeps separate registry selectors and the single-file `mcts`
+  default. Only spectators receive [decision analysis](API.md#bot-decision-analysis).
 
 ## Engine design
 

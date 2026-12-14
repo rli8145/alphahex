@@ -14,7 +14,6 @@ import * as api from "./api.js";
 import { supabase } from "./supabase.js";
 import { actionLabel, BOT_ID, HUMAN_ID, logLine, PLAYER_NAMES, resourceGainLines } from "./format.js";
 
-const BOT_THINK_DELAY_MS = 900;
 const BOT_REVEAL_DELAY_MS = 700;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -44,6 +43,9 @@ function liveGame({ observation, final_reveal, ...response }) {
 
 export default function App() {
   const [game, setGame] = useState(null);
+  const [opponent, setOpponent] = useState("default");
+  const [difficulty, setDifficulty] = useState("standard");
+  const [pinnedBot, setPinnedBot] = useState(null);
   const [watching, setWatching] = useState(null);
   const [log, setLog] = useState([]);
   const [busy, setBusy] = useState(false);
@@ -87,9 +89,6 @@ export default function App() {
       try {
         while (position.winner == null && position.state.chooser !== HUMAN_ID) {
           setBotStatus(`${PLAYER_NAMES[BOT_ID]} is thinking...`);
-          await sleep(BOT_THINK_DELAY_MS);
-          if (runId !== botRunIdRef.current) return;
-          setBotStatus(`${PLAYER_NAMES[BOT_ID]} is choosing a move...`);
           const next = liveGame(await api.botStep(position));
           if (runId !== botRunIdRef.current) return;
           if (next.action) {
@@ -127,7 +126,8 @@ export default function App() {
     setError(null);
     resetTargeting();
     try {
-      const next = liveGame(await api.newGame());
+      const next = liveGame(await api.newGame(opponent, difficulty));
+      setPinnedBot(next.bot);
       setLog([]);
       setPayoutFx(null);
       setGame(next);
@@ -139,7 +139,7 @@ export default function App() {
     } finally {
       setBusy(false);
     }
-  }, [driveBot, resetTargeting]);
+  }, [driveBot, resetTargeting, opponent, difficulty]);
 
   useEffect(() => {
     if (startedRef.current) return;
@@ -385,10 +385,30 @@ export default function App() {
 
       <div className="hud">
         <aside className="left-col">
-          <div className={import.meta.env.DEV ? "panel topbar game-topbar" : "panel topbar"}>
+          <div className="panel topbar game-topbar">
             <span className="turn-indicator">
               {winner == null ? <><strong>{PLAYER_NAMES[state.current_player]}</strong> to move</> : "Game over"}
             </span>
+            <fieldset className="game-settings" disabled={busy}>
+              <legend>Next game</legend>
+              <label>
+                Opponent
+                <select value={opponent} onChange={(event) => setOpponent(event.target.value)}>
+                  <option value="default">Default</option>
+                  <option value="tempered-blend">NN-MCTS</option>
+                  <option value="heuristic">Heuristic</option>
+                </select>
+              </label>
+              <label>
+                Difficulty
+                <select value={difficulty} onChange={(event) => setDifficulty(event.target.value)}>
+                  <option value="quick">Quick · 1.5 s</option>
+                  <option value="standard">Standard · 5 s</option>
+                  <option value="deep">Deep · 10 s</option>
+                  <option value="expert">Expert · 15 s</option>
+                </select>
+              </label>
+            </fieldset>
             <div className="game-nav">
               <button className="btn-secondary" onClick={startNewGame} disabled={busy}>
                 New game
@@ -405,7 +425,7 @@ export default function App() {
             onToggleMode={toggleMode}
             actionMode={actionMode}
           />
-          <PlayerPanel state={state} playerId={BOT_ID} targetVp={state.config.target_vp} />
+          <PlayerPanel state={state} playerId={BOT_ID} targetVp={state.config.target_vp} bot={pinnedBot} />
           <ActionsPanel
             byType={byType}
             onAction={handleAction}

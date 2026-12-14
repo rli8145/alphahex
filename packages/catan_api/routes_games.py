@@ -15,6 +15,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 
 from catan_api.auth import current_user
 from catan_api.db import fetch_recent_games, record_finished_game
+from catan_api.local_play import pin_opponent
 from catan_api.schemas import (
     WATCH_VERSION, BotMatchRequest, BotStepRequest, DecisionAnalysisModel, GameActionRequest, NewGameRequest,
 )
@@ -35,9 +36,7 @@ from catan_ml.checkpoint import CheckpointError
 router = APIRouter()
 _LOGGER = logging.getLogger(__name__)
 
-# The live bot's registry spec. Each game gets its own agent from it, pinned (settings and
-# model) when the game is created: no model reload mid-match, and no decision state shared
-# between games (T3.6).
+# Watch v1 keeps its original default when neither seat is specified.
 _GAME_AGENT_SPEC = "mcts"
 _HUMAN_SEAT = 0
 _MAX_LOCAL_GAMES = 128
@@ -57,6 +56,7 @@ class _LocalGame:
     # Bot-vs-bot watch session: no human seat, and bot steps carry the full analysis.
     spectator: bool = False
     deadline_s: float | None = None
+    bot_version: dict | None = None
     lock: Lock = field(default_factory=Lock)
     # The bot's own randomness, independent of the environment seed (state.rng_seed), so
     # hidden environment randomness can't steer its choice (search review, T2.5).
@@ -111,18 +111,26 @@ def _check_watch_budget(agent: Agent, spec: str) -> None:
 
 @router.post("/games/new", dependencies=_live_routes)
 def new_game(request: NewGameRequest) -> dict:
+    if request.spectator and (request.opponent is not None or request.difficulty is not None):
+        raise HTTPException(status_code=400, detail="opponent and difficulty require a human seat")
     if not request.spectator and (request.agents is not None or request.deadline_s is not None):
         raise HTTPException(status_code=400, detail="agents and deadline_s require a spectator session")
     if request.deadline_s is not None and not (
         math.isfinite(request.deadline_s) and 0 <= request.deadline_s <= MAX_WATCH_DEADLINE_S
     ):
         raise HTTPException(status_code=422, detail=f"deadline_s must be between 0 and {MAX_WATCH_DEADLINE_S:g} seconds")
-    bot_seats = (0, 1) if request.spectator else (1 - _HUMAN_SEAT,)
+    bot_version = None
+    deadline_s = request.deadline_s
     try:
-        agents = {
-            seat: create_agent(request.agents[seat]) if request.agents is not None else _new_agent()
-            for seat in bot_seats
-        }
+        if request.spectator:
+            agents = {
+                seat: create_agent(request.agents[seat]) if request.agents is not None else _new_agent()
+                for seat in (0, 1)
+            }
+        else:
+            opponent, bot_version = pin_opponent(request.opponent or "default", request.difficulty or "standard")
+            agents = {1 - _HUMAN_SEAT: opponent}
+            deadline_s = bot_version["deadline_s"]
     except CheckpointError as exc:
         # A server fault, and the message names server paths: keep it in the log.
         _LOGGER.error("Live game unavailable: %s", exc)
@@ -137,7 +145,7 @@ def new_game(request: NewGameRequest) -> dict:
     identities = {seat: agent.describe() for seat, agent in agents.items()}
     with _games_lock:
         _games[game_id] = _LocalGame(
-            state, agents, identities, spectator=request.spectator, deadline_s=request.deadline_s,
+            state, agents, identities, spectator=request.spectator, deadline_s=deadline_s, bot_version=bot_version,
         )
         if len(_games) > _MAX_LOCAL_GAMES:
             _games.popitem(last=False)
@@ -145,9 +153,11 @@ def new_game(request: NewGameRequest) -> dict:
     if request.spectator:
         payload["agents"] = [
             {key: identities[seat][key] for key in ("spec", "registry_version", "model_digest")}
-            for seat in bot_seats
+            for seat in (0, 1)
         ]
         payload["deadline_s"] = request.deadline_s
+    else:
+        payload["bot"] = bot_version
     return payload
 
 

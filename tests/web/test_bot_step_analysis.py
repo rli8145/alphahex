@@ -116,16 +116,19 @@ def test_spectator_sessions_reject_human_moves(client):
 
 def test_human_game_never_reveals_unplayed_dev_cards(client, monkeypatch):
     monkeypatch.setattr(routes_games, "initialize_game", lambda *, seed: _hidden_dev_cards_state())
-    monkeypatch.setattr(routes_games, "randbits", lambda _: 2)  # same agent seed: same decision in both sessions
+    monkeypatch.setattr(routes_games, "randbits", lambda _: 2)
     # Spectators see that the bot weighed its Monopoly (the leak this guards against) ...
     watched = _bot_step(client, _new_game(client))
     assert watched["action"]["action_type"] == "PLAY_YEAR_OF_PLENTY"
     assert "PLAY_MONOPOLY" in {item["action"]["action_type"] for item in watched["analysis"]["candidates"]}
     # ... but the human's opponent's bot-step says nothing about its unplayed cards.
     step = _bot_step(client, _new_game(client, spectator=False))
-    assert step["action"]["action_type"] == "PLAY_YEAR_OF_PLENTY"
     assert step["analysis"] is None
-    assert "PLAY_MONOPOLY" not in json.dumps(step)
+    # Human games search against a clock. Either card can be played, but the
+    # other must remain hidden regardless of how many iterations fit.
+    unplayed = {"PLAY_MONOPOLY", "PLAY_YEAR_OF_PLENTY"} - {step["action"]["action_type"]}
+    for card in unplayed:
+        assert card not in json.dumps(step)
 
 
 def test_game_keeps_its_pinned_model_across_bot_steps(client, live_checkpoint, monkeypatch):
@@ -190,9 +193,9 @@ def test_a_telemetry_failure_keeps_the_move(client, monkeypatch, spectator):
         assert step["analysis"] is None
 
 
-def test_new_game_hides_a_bad_checkpoint_behind_503(client, live_checkpoint):
+def test_watch_hides_a_bad_mcts_checkpoint_behind_503(client, live_checkpoint):
     live_checkpoint.write_text('{"schema_version": 1, "network": {"input_size": 87}}', encoding="utf-8")
-    response = client.post("/games/new", json={})
+    response = client.post("/games/new", json={"spectator": True})
     assert response.status_code == 503
     assert response.json() == {"detail": "bot checkpoint unavailable; see server log"}
 

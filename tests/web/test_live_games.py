@@ -17,6 +17,8 @@ def _live_view(response, *, after_action=False, finished=False, bot_step=False):
     keys = {"game_id", "ply", "observation", "legal_actions", "winner"}
     if after_action:
         keys.add("action")
+    else:
+        keys.add("bot")
     if bot_step:
         keys.add("analysis")
     if finished:
@@ -37,14 +39,14 @@ def _position(body):
 
 def _pin_bot_choice(monkeypatch, choose):
     """New games pin the real agent, with its choice replaced by ``choose``."""
-    new_agent = routes_games._new_agent
+    pin = routes_games.pin_opponent
 
-    def pinned():
-        agent = new_agent()
-        agent.choose_action = choose
-        return agent
+    def pinned(*args):
+        agent, version = pin(*args)
+        agent.choose_action = lambda obs, actions, rng, *, deadline: choose(obs, actions, rng)
+        return agent, version
 
-    monkeypatch.setattr(routes_games, "_new_agent", pinned)
+    monkeypatch.setattr(routes_games, "pin_opponent", pinned)
 
 
 @pytest.fixture

@@ -53,7 +53,7 @@ def _save_checkpoint(path, **training):
 def test_bot_version_does_not_serve_a_string_serving_ready(live_checkpoint):
     _save_checkpoint(live_checkpoint, serving_ready="false")
 
-    version = TestClient(app).get("/bots/version").json()
+    version = TestClient(app).get("/bots/version?opponent=mcts").json()
 
     assert version["serving_ready"] is False and version["active_model"] == "heuristic"
 
@@ -75,9 +75,9 @@ def test_bot_version_uses_one_publish_for_digest_metadata_and_timestamp(live_che
     client = TestClient(app)
     with monkeypatch.context() as patch:
         patch.setattr(routes_bots, "decode_checkpoint", publish_then_decode)
-        old = client.get("/bots/version").json()
+        old = client.get("/bots/version?opponent=mcts").json()
 
-    new = client.get("/bots/version").json()
+    new = client.get("/bots/version?opponent=mcts").json()
     for response, digest, seed in ((old, old_digest, 1), (new, new_digest, 2)):
         assert response["checkpoint_error"] is None
         assert response["checkpoint_version"] == digest
