@@ -60,3 +60,10 @@ def test_phase2_report():
 def test_ledger_genesis():
     record = c.LedgerGenesis(version=1, first=20992, final=24000, pairs=123)
     check(record, c.LedgerGenesis, c.GENESIS_VERSION)
+
+
+def test_champion_plan():
+    plan = c.ChampionPlan(version=3, cycle=7, sha="abc", started_ns=1, teacher={}, incumbent="blend",
+                          blocks={}, replay_cycles=[7], gen_workers=10, panel_workers=6, seed_version=2)
+    assert plan.keys() == c.ChampionPlan.__required_keys__
+    assert json.loads(json.dumps(plan))["version"] == c.PHASE3_PLAN_VERSION

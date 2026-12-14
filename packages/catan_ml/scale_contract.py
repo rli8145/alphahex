@@ -112,3 +112,11 @@ class LedgerGenesis(TypedDict):
     first: int
     final: int
     pairs: int
+
+PHASE3_PLAN_VERSION = 3
+
+
+class ChampionPlan(CyclePlan):
+    """V3 pins the expanded training reservation and all disjoint panel blocks."""
+
+    seed_version: int
