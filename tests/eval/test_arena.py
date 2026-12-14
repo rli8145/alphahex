@@ -398,7 +398,8 @@ def test_arena_suites_are_pairwise_disjoint_and_clear_of_pilot_training_seeds():
 
 
 def test_scale_training_block_excluded_from_every_suite():
-    assert arena.ML_SCALE_SEEDS == range(1_000_000, 2_000_000)
+    assert arena.ML_SCALE_SEEDS_VERSION == 2
+    assert arena.ML_SCALE_SEEDS == range(1_000_000, 3_000_000)
     assert all(seed not in arena.ML_SCALE_SEEDS for suite in arena.SUITES.values() for seed in suite)
 
 
