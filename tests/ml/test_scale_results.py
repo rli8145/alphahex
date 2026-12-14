@@ -90,6 +90,7 @@ def test_published_phase2_promotion_and_independent_replication():
         cycle=6, spec=r["candidate"], manifest_sha256=pin,
         confirmation_sha256=hashlib.sha256(encode(r["confirmation"])).hexdigest())]
     assert r["confirmation"]["records_sha256"] != r["final"]["records_sha256"]
+    assert r["confirmation"]["pair_scores"] != r["final"]["pair_scores"]
     for m, start in ((r["confirmation"], 20992), (r["final"], 24000)):
         assert m["seeds"] == list(range(start, start + 123)) and m["suite"] == "heldout2"
         assert m["agents"] == q["agents"] and m["specs"] == q["specs"] and m["sha"] == p["sha"]
