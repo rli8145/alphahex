@@ -128,3 +128,11 @@ class ChampionReport(ScaleReport):
     """V3 has no variant screens. Time scaling and tracking never select a winner."""
 
     time_scaling: list[dict]
+
+PHASE3_GENESIS_VERSION = 2
+
+
+class SeriesGenesis(LedgerGenesis):
+    """V2 anchors the new ledger to the sealed v1 header and both phase 2 reservations."""
+
+    previous_sha256: str
