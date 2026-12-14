@@ -26,7 +26,7 @@ def corpus_card(name):
         path = folder / "games" / f"{seed}.json.gz"
         if digest(path) != pin:
             raise ValueError("changed self-play game")
-        if name in ("teacher24", "teacher96", "prior"):
+        if name in ("teacher24", "teacher96", "prior") or name.startswith("phase3-teacher-"):
             header = load_json(gzip.decompress(path.read_bytes()))["header"]
             finished += int(not header["truncated"])
     if name in ("scale", "extra") or name.startswith(("cycle", "phase3-cycle")):

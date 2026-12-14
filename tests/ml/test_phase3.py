@@ -31,3 +31,22 @@ def test_tempered_teacher_and_split_selection(tmp_path, monkeypatch):
     assert config["teacher"] == teacher and list(config["blocks"]) == ["train", "val", "eval"]
     with pytest.raises(ValueError, match="manifest"):
         ScaleActor(dict(teacher, manifest_sha256="0"*64))
+
+
+def test_teacher_utility_and_disjoint_probe_blocks():
+    from catan_ml.teacher_check import select_budget
+
+    cards, results, used = {}, {}, set()
+    for key, cost, score in zip(games.TEACHERS, (2., 4., 8.), (.4, .44, .45), strict=True):
+        cfg = games.config(f"phase3-teacher-{key}")
+        block = games.seeds(cfg, "eval")
+        assert len(block) == 48 and used.isdisjoint(block)
+        used.update(block)
+        cards[key] = {"seconds_per_finish": cost}
+        results[key] = {"agreement": score}
+    assert select_budget(results, cards) == "128x6"
+    results["128x6"]["agreement"] = .42
+    assert select_budget(results, cards) == "32x6"
+    cards["128x6"]["seconds_per_finish"] = 1.
+    results["128x6"]["agreement"] = .4
+    assert select_budget(results, cards) == "32x6"
