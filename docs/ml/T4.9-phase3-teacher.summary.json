@@ -1,0 +1,119 @@
+{
+  "version": 1,
+  "revision": "e1864a5ed6430a12e683b348f9f985738d56f1b9",
+  "champion": "tempered-blend:ckpt=data/training/t49/phase2/cycle6/manifest.json",
+  "manifest_sha256": "f8061e975af2f71a7835be9be7122550a4770ebf6d43f85f1e7fc91af6647928",
+  "corpora": {
+    "32x6": {
+      "revision": "e1864a5ed6430a12e683b348f9f985738d56f1b9",
+      "workers": 10,
+      "seconds": 147.82178179999755,
+      "manifest_sha256": "0f7a6d279714b217b3507ff3e72c04d4864feee0c308cf88af6ee571b8421e0b",
+      "blocks": {
+        "eval": [
+          2050000,
+          48
+        ]
+      },
+      "splits": {},
+      "games": 48,
+      "finished": 48,
+      "seconds_per_finish": 3.0796204541666157
+    },
+    "128x6": {
+      "revision": "e1864a5ed6430a12e683b348f9f985738d56f1b9",
+      "workers": 10,
+      "seconds": 391.88855099999637,
+      "manifest_sha256": "15b5ce503e8518a3280a5f76731e7d252a54ccdf64d6125a7b69a87c07ef050d",
+      "blocks": {
+        "eval": [
+          2050100,
+          48
+        ]
+      },
+      "splits": {},
+      "games": 48,
+      "finished": 48,
+      "seconds_per_finish": 8.164344812499925
+    },
+    "128x9": {
+      "revision": "e1864a5ed6430a12e683b348f9f985738d56f1b9",
+      "workers": 10,
+      "seconds": 409.8089089999994,
+      "manifest_sha256": "a621e90f904a280bcdfba59051b6bf52eba6aec56938b4fe41bae3429680f5b0",
+      "blocks": {
+        "eval": [
+          2050200,
+          48
+        ]
+      },
+      "splits": {},
+      "games": 48,
+      "finished": 48,
+      "seconds_per_finish": 8.537685604166654
+    }
+  },
+  "comparisons": {
+    "boards": 48,
+    "positions": 96,
+    "records_sha256": "af59b6bf09c34405ba2ea44729e7138ee3969c0d53f9ee652e6338ca92415b40",
+    "32x6": {
+      "matches": 40,
+      "agreement": 0.4166666666666667,
+      "ci95": [
+        0.3229166666666667,
+        0.5104166666666666
+      ],
+      "change": 0.0,
+      "change_ci95": [
+        0.0,
+        0.0
+      ],
+      "coverage": 1.0,
+      "incomplete": 0,
+      "reference_omitted": 10,
+      "games_per_hour": 1168.9752206734859,
+      "agreement_per_hour": 487.0730086139524,
+      "utility": 0.4166666666666667
+    },
+    "128x6": {
+      "matches": 44,
+      "agreement": 0.4583333333333333,
+      "ci95": [
+        0.375,
+        0.5416666666666666
+      ],
+      "change": 0.041666666666666664,
+      "change_ci95": [
+        -0.041666666666666664,
+        0.13541666666666666
+      ],
+      "coverage": 1.0,
+      "incomplete": 0,
+      "reference_omitted": 10,
+      "games_per_hour": 440.9416900775996,
+      "agreement_per_hour": 202.0982746188998,
+      "utility": 0.4161357966381982
+    },
+    "128x9": {
+      "matches": 52,
+      "agreement": 0.5416666666666666,
+      "ci95": [
+        0.46875,
+        0.6145833333333334
+      ],
+      "change": 0.125,
+      "change_ci95": [
+        0.010416666666666666,
+        0.25
+      ],
+      "coverage": 1.0,
+      "incomplete": 0,
+      "reference_omitted": 0,
+      "games_per_hour": 421.6599400478145,
+      "agreement_per_hour": 228.39913419256615,
+      "utility": 0.4975338922903279
+    }
+  },
+  "selected": "128x9"
+}
