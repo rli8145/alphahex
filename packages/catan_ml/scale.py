@@ -43,7 +43,9 @@ def protocol_for(plan):
 
 def make_plan(cycle, history, gen_workers, panel_workers, sha, started_ns, *, first=None):
     i = cycle - 2
-    if not 0 <= i < 10 or i != len(history):
+    # Phase 1 is closed after cycles 2-3. Later indices would reuse phase 2's dev2 blocks
+    # (cycle 4 = screen 25592, qualify 25598, tracking 28012), so refuse them.
+    if not 0 <= i < 2 or i != len(history):
         raise ValueError("nonconsecutive cycle or exhausted seed allocation")
     if not 1 <= gen_workers <= 12 or not 1 <= panel_workers <= 8:
         raise ValueError("use 1-12 generation and 1-8 panel workers")

@@ -19,9 +19,12 @@ def ensure_ledger(base):
     ledger = base / "heldout"
     header = ledger / "genesis.json"
     if not ledger.exists():
-        if any(p.is_dir() for p in (base / "phase2").glob("cycle*")):
-            raise ValueError("missing held-out ledger for existing phase 2 cycles")
-        ledger.mkdir(parents=True)
+        if any(p.is_dir() for p in (*base.glob("cycle*"), *(base / "phase2").glob("cycle*"))):
+            raise ValueError("missing held-out ledger for existing phase 1 or phase 2 cycles")
+        try:
+            ledger.mkdir(parents=True)
+        except FileExistsError:
+            raise ValueError("held-out ledger created concurrently; retry") from None
         atomic(header, encode(GENESIS))
     if not header.is_file() or header.read_bytes() != encode(GENESIS):
         raise ValueError("missing or changed held-out genesis")
