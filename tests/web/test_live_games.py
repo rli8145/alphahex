@@ -20,7 +20,7 @@ def _live_view(response, *, after_action=False, finished=False, bot_step=False):
     else:
         keys.add("bot")
     if bot_step:
-        keys.add("analysis")
+        keys.update(("analysis", "overshoot_s", "heuristic_fallback"))
     if finished:
         keys.add("final_reveal")
     assert body.keys() == keys

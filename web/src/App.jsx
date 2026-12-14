@@ -62,7 +62,7 @@ export default function App() {
   const botRunningRef = useRef(false);
   const botRunIdRef = useRef(0);
 
-  const appendLog = useCallback((action, beforeState = null, afterState = null) => {
+  const appendLog = useCallback((action, beforeState = null, afterState = null, step = null) => {
     if (action.action_type === "ROLL_DICE" && afterState?.dice_roll != null) {
       const rolled = afterState.dice_roll;
       setPayoutFx((prev) => ({ number: rolled, fxId: (prev?.fxId ?? 0) + 1 }));
@@ -75,6 +75,12 @@ export default function App() {
       entries.push({ text, player: action.player_id, kind: "action" });
     }
     entries.push(...resourceLines);
+    if (step?.heuristic_fallback) {
+      entries.push({ text: "Bot error. The heuristic chose this move.", player: BOT_ID });
+    }
+    if (step?.overshoot_s > 0) {
+      entries.push({ text: `Bot went ${Math.ceil(step.overshoot_s * 1000)} ms over budget.`, player: BOT_ID });
+    }
     if (entries.length === 0) return;
     setLog((prev) => [...prev, ...entries]);
   }, []);
@@ -92,7 +98,7 @@ export default function App() {
           const next = liveGame(await api.botStep(position));
           if (runId !== botRunIdRef.current) return;
           if (next.action) {
-            appendLog(next.action, position.state, next.state);
+            appendLog(next.action, position.state, next.state, next);
             setBotStatus(`${PLAYER_NAMES[BOT_ID]} chose ${actionLabel(next.action)}.`);
           }
           position = next;

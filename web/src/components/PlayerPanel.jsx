@@ -18,6 +18,7 @@ const PLAY_TYPE = {
   ROAD_BUILDING: "PLAY_ROAD_BUILDING",
 };
 const multisetKey = (arr) => [...arr].sort().join(",");
+const BOT_NAMES = { "tempered-blend": "NN-MCTS", heuristic: "Heuristic MCTS" };
 
 function totalResources(resources) {
   return Object.values(resources).reduce((a, b) => a + b, 0);
@@ -131,9 +132,12 @@ export default function PlayerPanel({
 
       {bot && (
         <p className="bot-model-note" role="status">
-          <strong>{bot.bot === "tempered-blend" ? "NN-MCTS" : bot.bot === "heuristic" ? "Heuristic MCTS" : bot.bot}</strong>
+          <strong>{BOT_NAMES[bot.bot] ?? bot.bot}</strong>
           {" · "}{bot.deadline_s} s per move
           {bot.manifest_sha256 && <span title={bot.manifest_sha256}> · {bot.manifest_sha256.slice(0, 8)}</span>}
+          {bot.default_provisional && (
+            <span className="bot-default">{BOT_NAMES[bot.default_opponent] ?? bot.default_opponent} is the provisional default.</span>
+          )}
           {bot.fallback && <span className="bot-fallback">NN-MCTS unavailable. Using the heuristic for this game.</span>}
         </p>
       )}

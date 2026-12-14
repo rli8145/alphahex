@@ -15,7 +15,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 
 from catan_api.auth import current_user
 from catan_api.db import fetch_recent_games, record_finished_game
-from catan_api.local_play import pin_opponent
+from catan_api.local_play import DIFFICULTIES, pin_opponent, set_inference_threads
 from catan_api.schemas import (
     WATCH_VERSION, BotMatchRequest, BotStepRequest, DecisionAnalysisModel, GameActionRequest, NewGameRequest,
 )
@@ -187,7 +187,10 @@ def bot_step(request: BotStepRequest, user_id: str | None = Depends(current_user
     with game.lock:
         state = _state_at_ply(game, request.ply)
         if state.phase == Phase.GAME_OVER or state.winner is not None:
-            return {**_game_payload(request.game_id, state, human=not game.spectator), "action": None, "analysis": None}
+            result = {"action": None, "analysis": None}
+            if not game.spectator:
+                result.update(overshoot_s=0.0, heuristic_fallback=False)
+            return {**_game_payload(request.game_id, state, human=not game.spectator), **result}
         agent = game.agents.get(state.current_player)
         if agent is None:
             raise HTTPException(status_code=409, detail="it is the human's move")
@@ -199,28 +202,50 @@ def bot_step(request: BotStepRequest, user_id: str | None = Depends(current_user
             observation["_state"] = deepcopy(state)
         agent_rng = random.Random(derive_seed(game.agent_seed, f"agent/{seat}", str(ply)))
         legal = get_legal_actions(state)
-        started = perf_counter()
-        deadline = started + game.deadline_s if game.deadline_s is not None else None
-        asked = deadline is None or perf_counter() < deadline
-        if deadline is None:
-            action = agent.choose_action(observation, legal, agent_rng)
-        elif not asked:
-            action = legal[0]
-        else:
-            action = agent.choose_action(observation, legal.copy(), agent_rng, deadline=deadline)
-        ended = perf_counter()
-        fallback = deadline is not None and ended >= deadline
-        if fallback and asked and _is_verified_proven_win(agent, state, action, seat):
-            fallback = False
-        if fallback:
-            action = legal[0]
-        result = {"analysis": None}
         if game.spectator:
-            result["deadline_fallback"] = fallback
-            result["analysis"] = _analysis(
+            started = perf_counter()
+            deadline = started + game.deadline_s if game.deadline_s is not None else None
+            asked = deadline is None or perf_counter() < deadline
+            if deadline is None:
+                action = agent.choose_action(observation, legal, agent_rng)
+            elif not asked:
+                action = legal[0]
+            else:
+                action = agent.choose_action(observation, legal.copy(), agent_rng, deadline=deadline)
+            ended = perf_counter()
+            fallback = deadline is not None and ended >= deadline
+            if fallback and asked and _is_verified_proven_win(agent, state, action, seat):
+                fallback = False
+            if fallback:
+                action = legal[0]
+            analysis = _analysis(
                 game, action, seat=seat, ply=ply, phase=state.phase.name, elapsed_s=ended - started,
                 fallback=fallback,
             )
+            result = {"analysis": analysis, "deadline_fallback": fallback}
+        else:
+            # A local player's budget is a search target. Keep a late move.
+            deadline = perf_counter() + game.deadline_s
+            recovered = False
+            try:
+                if game.identities[seat]["name"] == "tempered-blend":
+                    set_inference_threads()
+                action = agent.choose_action(observation, legal, agent_rng, deadline=deadline)
+            except Exception:
+                _LOGGER.exception("Bot failed at ply %d, using heuristic for this move", ply)
+                # Rebuild inputs in case the failed agent mutated or consumed them.
+                # Allow a quick search even if the original budget has expired.
+                backup = create_agent("heuristic")
+                action = backup.choose_action(
+                    create_observation(state, seat), get_legal_actions(state),
+                    random.Random(derive_seed(game.agent_seed, f"fallback/{seat}", str(ply))),
+                    deadline=max(deadline, perf_counter() + DIFFICULTIES["quick"]),
+                )
+                recovered = True
+            overshoot = max(0.0, perf_counter() - deadline)
+            if overshoot:
+                _LOGGER.warning("Bot exceeded its budget at ply %d by %.3f s", ply, overshoot)
+            result = {"analysis": None, "overshoot_s": overshoot, "heuristic_fallback": recovered}
         rng = random.Random(state.rng_seed + ply)
         return {**_advance_game(request.game_id, game, action, rng, user_id), **result}
 
