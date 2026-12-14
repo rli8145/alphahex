@@ -192,7 +192,7 @@ record the task and inclusive range here.
 | T2.9b | 27130–27169 | `mcts` vs `greedy`, 40 pairs, `--deadline-s 1.5`, before and after (final code) |
 | T2.9b | 27170–27199 | `mcts` vs `greedy`, 30 pairs, `--deadline-s 0.1`, before and after (final code) |
 | T2.9b | 27200–27229 | `mcts` vs frozen `legacy`, 30 pairs, `--deadline-s 1.5`, before and after (final code, rule 7) |
-| T5.1 | 29000–29167 | Cycle 6 vs greedy, lookahead1, legacy and mcts, respectively, 42 pairs each at 1.5 s |
+| T5.1 | 29000–29167 | Deferred until after phase 3. Cycle 6 vs greedy, lookahead1, legacy and mcts, respectively, 42 pairs each at 5 s |
 
 T4.7 used 25538–25555. T4.9 holds 25556–25999 for screens and qualifiers
 and 28000–28999 for fixed-challenger tracking. T5.1 holds 29000–29999. T2.9b holds 27000–27229; its next free seed is 27230. T2.10 holds
@@ -458,12 +458,19 @@ times (11.4 s self time). `can_place_settlement` + `can_build_road` account for
 No current-encoder NN checkpoint exists, so **NN-MCTS strength can't be
 measured yet**. Producing one is the first deliverable of the plan.
 
-### T5.1 local opponent preregistration
+### T5.1 local opponent preregistration (deferred until after phase 3)
+
+Training takes priority. The original 1.5 s run was interrupted during
+the first panel. Discard all partial results. No seeds have been consumed
+for a decision. Start all four panels afresh at the new 5 s local default
+after phase 3 training finishes, with no concurrent training load.
+Until then, cycle 6 is the provisional default based on its T4.9 promotion
+against mcts alone. No broader strength claim is implied.
 
 Before play, pin T4.9 cycle 6 `tempered-blend:ckpt=PATH` to manifest SHA-256
 `f8061e975af2f71a7835be9be7122550a4770ebf6d43f85f1e7fc91af6647928`.
 Run the shared arena on CPU with one inference thread per worker, six workers,
-15 VP, 300 turns, 60,000 actions, and a 1.5 s deadline for both seats.
+15 VP, 300 turns, 60,000 actions, and a 5 s deadline for both seats.
 Use exactly 42 mirrored dev2 pairs each against `greedy` (29000–29041),
 `lookahead1` (29042–29083), frozen `legacy` (29084–29125) and model-free
 `mcts` (29126–29167). No interim selection or optional stopping.
