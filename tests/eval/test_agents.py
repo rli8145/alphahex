@@ -561,3 +561,17 @@ def test_decision_window_contract():
 
     assert DECISION_WINDOW_VERSION == 1
     assert list(signature(DecisionWindowObserver.__call__).parameters) == ["self", "started", "ended"]
+
+
+def test_margin_is_explicit_trusted_and_in_identity(no_live_checkpoint):
+    base = create_agent("mcts").describe()
+    timed = create_agent("mcts:margin_ms=250", allow_local_checkpoints=True)
+    identity = timed.describe()
+    assert identity["config"] == dict(base["config"], margin_ms=250, margin_version=1)
+    assert timed._search_bot.deadline_margin.ms == 250
+    assert create_agent(identity["spec"], allow_local_checkpoints=True).describe() == identity
+    with pytest.raises(ValueError):
+        create_agent("mcts:margin_ms=250")
+    for spec in ("mcts:margin_ms=0", "mcts:margin_ms=2.5", "greedy:margin_ms=250"):
+        with pytest.raises(ValueError):
+            create_agent(spec, allow_local_checkpoints=True)
