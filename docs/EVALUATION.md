@@ -303,6 +303,10 @@ for the frozen cycle 8 challenger and 28066-28083 for tracking.
 Only qualification can open 21115-21237. Reserve 25830-25835 for a
 promotion and 25800-25817 for the once-only time comparison.
 
+[Cycle 9](ml/T4.9-cycle9.md) used dev2 25670-25681 and missed the
+score gate. Leave 25830-25835 unused and both phase 3 held-out
+allocations sealed. The incumbent remains cycle 6.
+
 Within the T4.7 ML block, [T4.8](ml/T4.8-compute.md) used 64000–64071 for
 matched self-play and fit timing, including 64000–64017 for one-action
 latency probes. Smoke runs used 64960–64961, warm-up used 64980–64991
