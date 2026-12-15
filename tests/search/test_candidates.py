@@ -579,3 +579,12 @@ def test_explicit_deadline_margin_contract():
     for invalid in (0, -1, True, 1.5, 60001):
         with pytest.raises(ValueError):
             mcts_bot.DeadlineMargin(invalid)
+
+
+def test_explicit_soft_stop_keeps_default_and_half_budget_limit():
+    fixed = mcts_bot.DeadlineMargin(250)
+    for budget in (1.5, 5., 15.):
+        assert mcts_bot._soft_deadline(0., budget) == budget - .1
+        assert mcts_bot._soft_deadline(0., budget, fixed) == budget - .25
+    assert mcts_bot._soft_deadline(0., .1, fixed) == .05
+    assert _bot().deadline_margin is None

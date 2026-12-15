@@ -210,9 +210,11 @@ def _check_deadline() -> None:
         raise _DeadlineReached
 
 
-def _soft_deadline(start: float, deadline: float) -> float:
+def _soft_deadline(start: float, deadline: float, fixed: DeadlineMargin | None = None) -> float:
     budget = max(0.0, deadline - start)
     margin = min(_DEADLINE_MARGIN_MAX_S, max(_DEADLINE_MARGIN_MIN_S, _DEADLINE_MARGIN_FRACTION * budget))
+    if fixed is not None:
+        margin = fixed.ms / 1000
     return deadline - min(margin, 0.5 * budget)
 
 
@@ -352,7 +354,9 @@ class MCTSBot(Bot):
         leaf_value: Callable[[dict], float] | None = None,
         leaf_weight: float = 1.0,
         first_visit_main: bool = False,
+        deadline_margin: DeadlineMargin | None = None,
     ) -> None:
+        self.deadline_margin = deadline_margin
         # Opt-in MAIN root experiment. Visit every eager child before revisiting.
         self.first_visit_main = first_visit_main
         # Optional registry-v7 adapter. Given the seat observation and ordered
@@ -446,7 +450,7 @@ class MCTSBot(Bot):
             decision.stopped_by_deadline = True
             action = legal_actions[0]
         else:
-            token = _SEARCH_DEADLINE.set(_soft_deadline(start, deadline) if deadline_mode else None)
+            token = _SEARCH_DEADLINE.set(_soft_deadline(start, deadline, self.deadline_margin) if deadline_mode else None)
             seat_token = _SEARCH_SEAT.set(observation.get("player_id"))
             heuristic_token = _HEURISTIC_OPTIONS.set(self.heuristic_options)
             try:
