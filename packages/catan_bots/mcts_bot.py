@@ -161,6 +161,20 @@ _HEURISTIC_OPTIONS = ContextVar("catan_heuristic_options", default=HeuristicOpti
 _DEADLINE_MARGIN_FRACTION = 0.1
 _DEADLINE_MARGIN_MIN_S = 0.01
 _DEADLINE_MARGIN_MAX_S = 0.1
+DEADLINE_MARGIN_VERSION = 1
+
+
+@dataclass(frozen=True)
+class DeadlineMargin:
+    """Optional fixed soft stop in milliseconds, capped at half the available time."""
+
+    ms: int
+
+    def __post_init__(self):
+        if type(self.ms) is not int or not 1 <= self.ms <= 60000:
+            raise ValueError("expected a positive millisecond margin up to 60000")
+
+
 # Iteration ceiling in deadline mode (the clock, not this, normally ends the search).
 _DEADLINE_MODE_MAX_ITERATIONS = 100_000
 

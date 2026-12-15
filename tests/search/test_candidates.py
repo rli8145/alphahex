@@ -571,3 +571,11 @@ def test_no_determinize_fallback_in_real_self_play() -> None:
             for entry in game.state.action_log
         )
     assert public_plays > 0, "games should exercise logged public dev-card plays"
+
+
+def test_explicit_deadline_margin_contract():
+    assert mcts_bot.DEADLINE_MARGIN_VERSION == 1
+    assert mcts_bot.DeadlineMargin(250).ms == 250
+    for invalid in (0, -1, True, 1.5, 60001):
+        with pytest.raises(ValueError):
+            mcts_bot.DeadlineMargin(invalid)
