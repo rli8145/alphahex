@@ -92,8 +92,12 @@ def test_champion_series(tmp_path, monkeypatch, promote, earlier):
     from catan_ml import series_ledger as book
 
     monkeypatch.setattr(run, "supported", lambda _: True)
-    monkeypatch.setattr(run, "digest", lambda _: "f"*64)
-    monkeypatch.setattr(run, "resolve", lambda spec, pins: {"name": spec.split(":")[0], "pin": pins.get(spec)})
+    monkeypatch.setattr(run, "digest", lambda _: run.FROZEN_SHA)
+    def resolve(spec, pins):
+        timing = dict(margin_ms=250, margin_version=1) if spec.endswith("margin_ms=250") else {}
+        return dict(name=spec.split(":")[0], pin=pins.get(spec), config=timing)
+
+    monkeypatch.setattr(run, "resolve", resolve)
     old_ledger(tmp_path)
     book.ledger(tmp_path)
     history = [initial()]
@@ -108,8 +112,13 @@ def test_champion_series(tmp_path, monkeypatch, promote, earlier):
             assert deadline == 5 and len(block) == 123
             assert (root.parent / f"{block[0]}.json").is_file()
         phase = dict(deadline_fallback=0, late_proven_win=0, determinize_fallback=0, p95_s=1., max_s=1.1)
-        incumbent_miss = not promote and stage == "qualifier" and len(history) == 1
-        strength = .625 if len(history) == 1 or stage == "final" else .5
+        incumbent_miss = stage == "qualifier" and len(history) == 1
+        strength = .625 if incumbent_miss or (promote and len(history) == 3) or stage == "final" else .5
+        timed = len(history) >= 3 and deadline is not None
+        assert all(spec.endswith("margin_ms=250") == timed for spec in specs)
+        assert ("gc_trace_version" in protocol) == timed
+        if timed:
+            assert protocol["margin_ms"] == 250 and workers == 6
         latency = {k: {"MAIN": phase.copy()} for k in ("a", "b")}
         if incumbent_miss:
             latency["b"]["MAIN"]["deadline_fallback"] = 1
@@ -119,7 +128,7 @@ def test_champion_series(tmp_path, monkeypatch, promote, earlier):
             (journal / f"{seed}.json").write_bytes(encode(seed))
         traces = hashlib.sha256(b"".join(map(encode, block))).hexdigest()
         return dict(specs=list(specs), agents=list(agents), seeds=block, suite=suite, workers=workers,
-                    records_sha256=traces,
+                    records_sha256=traces, gc={"version": 1} if timed else None,
                     sha=revision, protocol=protocol, deadline_s=deadline, finished_games=2*len(block),
                     games=2*len(block), verified=2*len(block), errors={}, telemetry_errors_by_agent={},
                     truncated_games=0, paired=dict(score=strength, score_ci95=[.53, .8],
@@ -127,30 +136,41 @@ def test_champion_series(tmp_path, monkeypatch, promote, earlier):
                     latency_by_agent_and_phase=latency)
 
     monkeypatch.setattr(run, "paired_match", match)
-    for n in range(7, 10 + int(promote)):
+    for n in range(7, 10 + 3 * int(promote)):
         root = tmp_path / "phase3" / f"cycle{n}"
         plan = run.make_plan(n, history, "a", 1)
+        if n == 9:
+            with pytest.raises(ValueError, match="frozen"):
+                run.evaluate(root, dict(plan, frozen_sha256="0"*64), {}, history)
         r = run.evaluate(root, plan, {}, history)
         assert run.evaluate(root, plan, {}, history, r) == r
         assert len(r["tracking"]) == 3
         assert r["tracking"][-1]["specs"][1] == games.CHAMPION
         assert not run.long_budget_warning(r)
-        if not promote and n == 7:
+        if n == 7:
             assert r["reasons"] == ["incumbent latency or fallback"]
             assert r["decision"] == "retain" and r["consecutive_retains"] == 1
             assert r["confirmation"] is None and book.next_block(book.ledger(tmp_path)) == 21115
-        if promote and n == 7:
+        if n == 9:
+            assert r["candidate"] == history[2]["candidate"] and "curse" in r["selection_note"]
+            assert r["version"] == 4 and plan["replay_cycles"] == [7, 8]
+            assert not set(("train", "val", "eval", "probe")).intersection(plan["blocks"])
+        if promote and n == 9:
             assert [m["deadline_s"] for m in r["time_scaling"]] == [15., 1.5, 5., 15.]
-            assert r["confirmation"]["specs"] == [r["candidate"], games.CHAMPION]
-        if promote and n > 7:
-            assert plan["teacher"]["spec"] == history[1]["candidate"] == plan["incumbent"]
+            assert r["confirmation"]["specs"] == [run.timed_spec(s, plan) for s in (r["candidate"], games.CHAMPION)]
+            assert r["time_scaling"][0]["seeds"] == list(range(25830, 25836))
+            assert r["confirmation"]["seeds"] == list(range(21115, 21238))
+        if promote and n > 9:
+            assert plan["teacher"]["spec"] == history[2]["candidate"] == plan["incumbent"]
+            assert plan["replay_cycles"] == ([8, 10] if n == 10 else [n-1, n])
         history.append(r)
     assert r["consecutive_retains"] == 3 and r["accepted"] == promote
     if promote:
-        assert r["final"]["specs"] == [history[1]["candidate"], games.CHAMPION]
+        assert r["final"]["specs"] == [run.timed_spec(s, plan) for s in (history[2]["candidate"], games.CHAMPION)]
         assert r["final"]["seeds"] == list(range(24123, 24246))
     else:
         assert r["final"] is None and len(r["time_scaling"]) == 3
+        assert book.next_block(book.ledger(tmp_path)) == 21115
     with pytest.raises(ValueError):
         run.make_plan(n+1, history, "a", 1)
     (root / "arena" / "qualifier" / f"{plan['blocks']['qualifier'][0]}.json").write_bytes(b"changed")
@@ -194,7 +214,7 @@ def test_policy_epoch_amendment_is_forward_only():
     original = SETTINGS["policy"].copy()
     assert (original["epochs"], original["patience"]) == (60, 8)
     for n in (8, 9, 16):
-        plan = dict(version=3, cycle=n)
+        plan = dict(version=3 if n == 8 else 4, cycle=n)
         assert cycle_settings(plan, "policy") == dict(original, epochs=150, patience=15)
         assert cycle_settings(plan, "decay") == SETTINGS["decay"]
     assert cycle_settings(dict(version=3, cycle=7), "policy") == original
@@ -323,3 +343,101 @@ def test_forward_report_contract():
 
     assert TIMED_REPORT_VERSION == 4
     assert TimedReport.__required_keys__ == ChampionReport.__required_keys__ | {"selection_note"}
+
+
+def test_collection_trace_preserves_callbacks_and_counts_only_inside_window():
+    import gc
+    from catan_ml import gc_trace
+
+    old = list(gc.callbacks)
+    with gc_trace.DecisionCollections() as observer:
+        assert gc.callbacks == old + [observer.observe]
+        observer.events = [(0, .5, .6), (2, 1.12, 1.25), (1, 2., 2.1)]
+        observer.window(1., 1.5)
+        observer.window(3., 4.)
+    assert gc.callbacks == old
+    assert [r["count"] for r in observer.rows] == [1, 0]
+    assert observer.rows[0]["seconds"] == pytest.approx(.13)
+    assert observer.rows[0]["events"][0] == pytest.approx([2, .12, .13])
+
+
+def test_traced_pair_uses_margin_on_each_side(tmp_path, monkeypatch):
+    import json
+    from catan_ml import cycle_arena, gc_trace, phase3
+
+    monkeypatch.setattr("catan_engine.replay._engine_git_info", lambda: ("a"*40, False))
+
+    save_models(tmp_path, PolicyNetwork("scorer", 64), ObservationValueNetwork(32, len(schema()["names"])), {})
+    spec = phase3.spec_for(tmp_path, "tempered-blend")
+    timed = phase3.timed_spec(spec, dict(margin_ms=250))
+    pin = digest(tmp_path / "manifest.json")
+    identity = phase3.resolve(timed, {timed: pin})
+    assert identity["config"]["margin_ms"] == 250 and identity["config"]["margin_version"] == 1
+    assert "margin_ms" not in phase3.resolve(spec, {spec: pin})["config"]
+    play = cycle_arena._play_pair
+
+    def capped(seed, **kw):
+        return play(seed, **dict(kw, max_actions=2))
+
+    monkeypatch.setattr(cycle_arena, "_play_pair", capped)
+    cycle_arena._play(42, tmp_path, (timed, timed), (identity, identity), .05, True)
+    pair = json.loads((tmp_path / "42.json").read_bytes())
+    assert gc_trace.summarize(pair)["decisions"] == 4
+    for game in pair:
+        assert game["failure"] is None
+        assert cycle_arena._audit(tmp_path, game, [identity, identity], game["versions"]["engine_git_sha"])
+    del pair[0]["decisions"][0]["gc"]
+    with pytest.raises(ValueError, match="collection telemetry"):
+        gc_trace.summarize(pair)
+
+
+def test_cycle9_has_no_training_and_never_recycles_its_block():
+    from catan_ml import phase3 as run
+    from catan_ml.phase2_fit import corpus_name
+
+    with pytest.raises(ValueError, match="evaluation only"):
+        games.config("phase3-cycle9")
+    p = run.make_plan(9, [initial(), dict(initial(), confirmation=None), dict(initial(), confirmation=None)], "a", 1)
+    assert (p["gen_workers"], p["panel_workers"], p["frozen_cycle"]) == (0, 6, 8)
+    assert p["blocks"]["qualifier"] == [25670, 12] and p["blocks"]["confirmation"] == [21115, 123]
+    assert [p["blocks"][f"track{i}"] for i in range(3)] == [[28066, 6], [28072, 6], [28078, 6]]
+    assert corpus_name(p, 10) == "phase3-cycle10"
+
+
+def test_frozen_qualification_pause_and_receipt(tmp_path, monkeypatch):
+    from catan_ml import phase3 as run
+
+    old_ledger(tmp_path)
+    root = tmp_path / "phase3"
+    source = root / "cycle8"
+    candidate = run.spec_for(source, "tempered-blend")
+    history = [initial(), dict(initial(), confirmation=None), dict(initial(), confirmation=None,
+               consecutive_retains=2, fit={}, candidate=candidate, manifest_sha256=run.FROZEN_SHA)]
+    monkeypatch.setattr(run, "ROOT", root)
+    monkeypatch.setattr(run, "history_before", lambda n: history)
+    monkeypatch.setattr(run, "_engine_git_info", lambda: ("a", False))
+    monkeypatch.setattr(run, "digest", lambda _: run.FROZEN_SHA)
+    monkeypatch.setattr(run, "resolve", lambda *_: {"config": dict(margin_ms=250, margin_version=1)})
+    monkeypatch.setattr(run, "supported", lambda _: True)
+    monkeypatch.setattr(run, "collect", lambda *_: pytest.fail("generated cycle 9"))
+    monkeypatch.setattr(run, "fit_cycle", lambda *_: pytest.fail("refit cycle 9"))
+    monkeypatch.setattr(run, "gate", lambda _: [])
+
+    def match(folder, workers, stage, specs, agents, block, suite, deadline, protocol, revision):
+        assert stage == "qualifier" and workers == 6 and deadline == 1.5
+        assert specs[0] == candidate + ",margin_ms=250"
+        for seed in block:
+            atomic(folder / "arena/qualifier" / f"{seed}.json", encode(seed))
+        return dict(protocol=protocol, workers=workers, agents=agents, specs=specs, seeds=block,
+                    sha=revision, deadline_s=deadline, suite=suite, verified=24, games=24,
+                    paired=dict(complete_pairs=12, excluded_pairs=0), errors={}, telemetry_errors_by_agent={},
+                    gc=dict(version=1), records_sha256=hashlib.sha256(b"".join(map(encode, block))).hexdigest())
+
+    monkeypatch.setattr(run, "paired_match", match)
+    row = run.run(9, through="qualifier")
+    assert (root / "cycle9/qualifier.json").read_bytes() == encode(row)
+    assert run.run(9, through="qualifier") == row
+    assert run.next_block(run.ledger(tmp_path)) == 21115
+    (root / "cycle9/arena/qualifier/25670.json").write_bytes(b"changed")
+    with pytest.raises(ValueError, match="changed qualifier journal"):
+        run.run(9, through="qualifier")

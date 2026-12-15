@@ -297,6 +297,12 @@ and 28030-28047 for tracking. No phase 3 held-out claim opened.
 and leaf probes respectively. Dev2 used 25658-25669 for qualification
 and 28048-28065 for tracking. No phase 3 held-out claim opened.
 
+Under the [cycle 9 amendment](ml/T4.9-phase3-protocol.md), permanently
+retire 2200000-2299999 without generation. Reserve dev2 25670-25681
+for the frozen cycle 8 challenger and 28066-28083 for tracking.
+Only qualification can open 21115-21237. Reserve 25830-25835 for a
+promotion and 25800-25817 for the once-only time comparison.
+
 Within the T4.7 ML block, [T4.8](ml/T4.8-compute.md) used 64000–64071 for
 matched self-play and fit timing, including 64000–64017 for one-action
 latency probes. Smoke runs used 64960–64961, warm-up used 64980–64991

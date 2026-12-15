@@ -15,7 +15,7 @@ from .diagnostics import corpus_card
 from .leaf import load_models, save_models, schema
 from .observation_value import load_observation_value
 from .policy_model import load_policy_model
-from .scale_contract import PHASE2_REPORT_VERSION, PHASE3_PLAN_VERSION, PHASE3_REPORT_VERSION
+from .scale_contract import PHASE2_REPORT_VERSION, PHASE3_PLAN_VERSION, PHASE3_REPORT_VERSION, TIMED_PLAN_VERSION
 from .scale_data import ScaleActor, read_game, seeds
 from .value_metrics import calibration_metrics
 
@@ -68,18 +68,18 @@ def probe_support(root, plan, support, value):
 
 
 def corpus_name(plan, cycle):
-    return f"phase3-cycle{cycle}" if plan["version"] == PHASE3_PLAN_VERSION else f"cycle{cycle}"
+    return f"phase3-cycle{cycle}" if plan["version"] in (PHASE3_PLAN_VERSION, TIMED_PLAN_VERSION) else f"cycle{cycle}"
 
 
 def cycle_settings(plan, head):
     """Apply the longer validation patience only to phase 3 policy fits from cycle 8."""
-    if head == "policy" and plan["version"] == PHASE3_PLAN_VERSION and plan["cycle"] >= 8:
+    if head == "policy" and plan["version"] in (PHASE3_PLAN_VERSION, TIMED_PLAN_VERSION) and plan["cycle"] >= 8:
         return dict(SETTINGS[head], epochs=150, patience=15)
     return SETTINGS[head]
 
 
 def fit_cycle(root, plan, history):
-    version = PHASE3_REPORT_VERSION if plan["version"] == PHASE3_PLAN_VERSION else PHASE2_REPORT_VERSION
+    version = PHASE3_REPORT_VERSION if plan["version"] in (PHASE3_PLAN_VERSION, TIMED_PLAN_VERSION) else PHASE2_REPORT_VERSION
     names = [corpus_name(plan, n) for n in plan["replay_cycles"]]
     prepare([names[-1]])
     corpora = [corpus_card(name) for name in names]
