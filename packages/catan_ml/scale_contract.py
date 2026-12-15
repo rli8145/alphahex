@@ -162,3 +162,16 @@ class CollectionTrace(TypedDict):
     count: int
     seconds: float
     events: list[list[float]]
+
+
+TIMED_PLAN_VERSION = 4
+
+
+class TimedPlan(ChampionPlan):
+    """From cycle 9, pin timing and any evaluation-only source. V3 remains for 7 and 8."""
+
+    margin_version: int
+    margin_ms: int
+    gc_trace_version: int
+    frozen_cycle: int | None
+    frozen_sha256: str | None

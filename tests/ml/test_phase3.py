@@ -308,3 +308,11 @@ def test_collection_trace_contract():
 
     assert GC_TRACE_VERSION == 1
     assert CollectionTrace.__required_keys__ == {"version", "count", "seconds", "events"}
+
+
+def test_forward_plan_contract():
+    from catan_ml.scale_contract import TIMED_PLAN_VERSION, TimedPlan
+
+    assert TIMED_PLAN_VERSION == 4
+    assert TimedPlan.__required_keys__ - ChampionPlan.__required_keys__ == {
+        "margin_version", "margin_ms", "gc_trace_version", "frozen_cycle", "frozen_sha256"}
