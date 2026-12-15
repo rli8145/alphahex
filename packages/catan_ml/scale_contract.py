@@ -150,3 +150,15 @@ class TeacherReport(TypedDict):
     corpora: dict
     comparisons: dict
     selected: str
+
+
+GC_TRACE_VERSION = 1
+
+
+class CollectionTrace(TypedDict):
+    """Per-decision collection count, seconds and events [generation, start offset, seconds]."""
+
+    version: int
+    count: int
+    seconds: float
+    events: list[list[float]]

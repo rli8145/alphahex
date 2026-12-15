@@ -301,3 +301,10 @@ def test_unjournaled_shard_validated_before_adoption(tmp_path, monkeypatch, vali
             games.collect("fixture", 1)
         assert not games.read_corpus("fixture", complete=False)["games"]
     assert digest(path) == pin
+
+
+def test_collection_trace_contract():
+    from catan_ml.scale_contract import GC_TRACE_VERSION, CollectionTrace
+
+    assert GC_TRACE_VERSION == 1
+    assert CollectionTrace.__required_keys__ == {"version", "count", "seconds", "events"}
