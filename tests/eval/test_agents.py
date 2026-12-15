@@ -575,3 +575,14 @@ def test_margin_is_explicit_trusted_and_in_identity(no_live_checkpoint):
     for spec in ("mcts:margin_ms=0", "mcts:margin_ms=2.5", "greedy:margin_ms=250"):
         with pytest.raises(ValueError):
             create_agent(spec, allow_local_checkpoints=True)
+
+
+def test_arena_observer_matches_both_seats_exactly(tmp_path):
+    from catan_eval.arena import _play_pair
+
+    durations = []
+    pair = _play_pair(42, specs=("random", "random"), config=None, max_turns=1, max_actions=3,
+                      deadline_s=1.5, directory=tmp_path,
+                      on_decision_window=lambda start, end: durations.append(end - start))
+    assert len(durations) == 6
+    assert durations == [d["latency_s"] for g in pair for d in g["decisions"]]
