@@ -554,3 +554,10 @@ def test_first_visit_identity_is_opt_in():
     default = config(False)
     assert "first_visit_main" not in default and "first_visit_version" not in default
     assert config(True) == dict(default, first_visit_main=True, first_visit_version=mcts_bot.FIRST_VISIT_VERSION)
+
+
+def test_decision_window_contract():
+    from catan_eval.runner import DECISION_WINDOW_VERSION, DecisionWindowObserver
+
+    assert DECISION_WINDOW_VERSION == 1
+    assert list(signature(DecisionWindowObserver.__call__).parameters) == ["self", "started", "ended"]

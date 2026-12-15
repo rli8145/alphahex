@@ -8,7 +8,7 @@ from collections.abc import Callable, Sequence
 from copy import deepcopy
 from dataclasses import dataclass, replace
 from time import perf_counter
-from typing import Literal
+from typing import Literal, Protocol
 
 from catan_engine.actions import Action, IllegalActionError, Phase
 from catan_engine.chance import SeededChance, derive_seed
@@ -78,6 +78,16 @@ class GameResult:
 
     def errors(self, kind: str) -> int:
         return sum(error is not None and error.kind == kind for error in (self.failure, self.recorder_failure))
+
+
+# V1 delivers the runner's perf_counter interval after a decision returns.
+DECISION_WINDOW_VERSION = 1
+
+
+class DecisionWindowObserver(Protocol):
+    """Receive a completed decision interval in perf_counter seconds, outside the clock."""
+
+    def __call__(self, started: float, ended: float, /) -> None: ...
 
 
 ActionObserver = Callable[[GameState, Action, dict | None], None]
