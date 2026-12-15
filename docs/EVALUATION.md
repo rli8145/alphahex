@@ -287,6 +287,11 @@ in cycle n gets six distinct dev2 pairs at 15 s vs the displaced champion
 starting at 25818 + 6 (n - 7), within 25818-25877.
 All three diagnostic blocks were consumed before cycle 7 (144 games).
 
+[Cycle 7](ml/T4.9-cycle7.md) used 2000000-2002999, 2020000-2020239,
+2030000-2030239 and 2040000-2040059 for training, validation, test
+and leaf probes respectively. Dev2 used 25646-25657 for qualification
+and 28030-28047 for tracking. No phase 3 held-out claim opened.
+
 Within the T4.7 ML block, [T4.8](ml/T4.8-compute.md) used 64000–64071 for
 matched self-play and fit timing, including 64000–64017 for one-action
 latency probes. Smoke runs used 64960–64961, warm-up used 64980–64991
