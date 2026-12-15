@@ -1,6 +1,7 @@
 """Run one phase 3 cycle from the verified champion. Resume at the same clean revision."""
 
 import argparse
+import hashlib
 import json
 import os
 import time
@@ -60,8 +61,8 @@ def gate(row):
     """Check both sides' deadlines so a weakened opponent cannot qualify a candidate."""
     protocol = row["protocol"]
     reasons = performance_reasons(row, protocol=protocol, qualify=row["suite"] == "dev2")
-    if row["games"] != row["finished_games"] and not row["truncated_games"]:
-        raise ValueError("unfinished games without a cap")
+    if row["games"] != row["finished_games"] + row["truncated_games"]:
+        raise ValueError("inconsistent finished and capped game counts")
     phases = row["latency_by_agent_and_phase"]["b"].values()
     if not phases or any(p["deadline_fallback"] or p["late_proven_win"] or p["determinize_fallback"]
                          or max(p["max_s"], p["p95_s"]) >= protocol["deadline_s"] for p in phases):
@@ -78,7 +79,14 @@ def panel(root, plan, stage, a, b, deadline, pins, saved=None):
     protocol = dict(PROTOCOL, version=PHASE3_PLAN_VERSION, deadline_s=deadline, pairs=len(block))
     if suite == "heldout2":
         root = claim(root.parent.parent, plan, stage, specs, agents, verify=verified)
-    if not verified:
+    if verified:
+        journal = root / "arena" / stage
+        traces = hashlib.sha256()
+        for seed in block:
+            traces.update((journal / f"{seed}.json").read_bytes())
+        if traces.hexdigest() != saved["records_sha256"]:
+            raise ValueError(f"changed {stage} journal")
+    else:
         saved = paired_match(root, 6, stage, specs, agents, block, suite, deadline, protocol, revision=plan["sha"])
     if (not healthy(saved) or saved["seeds"] != block or saved["sha"] != plan["sha"]
             or saved["protocol"] != protocol or saved["deadline_s"] != deadline
@@ -93,7 +101,10 @@ def evaluate(root, plan, fit, history, saved=None):
     """Replay the same gate and opponent selection when loading an existing report."""
     if not supported(fit):
         raise ValueError("offline support failure")
+    base = history[0]["lineage"]["promotions"]
     promos = list(history[-1]["lineage"]["promotions"])
+    if not base or promos[:len(base)] != base:
+        raise ValueError("missing or changed starting lineage")
     incumbent = plan["incumbent"]
     candidate = spec_for(root, "tempered-blend")
     pin = digest(root / "manifest.json")
@@ -112,7 +123,7 @@ def evaluate(root, plan, fit, history, saved=None):
 
     qualifier = play("qualifier", candidate, incumbent, 1.5)
     reasons = gate(qualifier)
-    previous = promos[-2 if len(promos) > 1 else -1]["spec"]
+    previous = promos[-2 if len(promos) > len(base) else -1]["spec"]
     tracking = [play(f"track{i}", candidate, b, None, "tracking", i)
                 for i, b in enumerate(("mcts", "lookahead1", previous))]
     confirmation = final = None
@@ -124,10 +135,11 @@ def evaluate(root, plan, fit, history, saved=None):
     if not reasons:
         promos.append(promotion(plan, candidate, pin, confirmation))
         scaling.append(play("long", candidate, incumbent, 15., "time_scaling", 0))
-    if (not reasons and len(promos) == 2) or (streak == 3 and len(promos) == 1):
+    promoted_here = len(promos) - len(base)
+    if (not reasons and promoted_here == 1) or (streak == 3 and promoted_here == 0):
         for i, deadline in enumerate(TIMES):
             scaling.append(play(f"time{i}", promos[-1]["spec"], "mcts", deadline, "time_scaling", len(scaling)))
-    if streak == 3 and len(promos) > 1:
+    if streak == 3 and promoted_here:
         final = play("final", promos[-1]["spec"], promos[-2]["spec"], 5.)
     wall = saved["wall_seconds"] if saved is not None else (time.time_ns() - plan["started_ns"]) / 1e9
     result = ChampionReport(version=PHASE3_REPORT_VERSION, plan=plan, fit=fit, manifest_sha256=pin,
@@ -139,6 +151,12 @@ def evaluate(root, plan, fit, history, saved=None):
     if saved is not None and encode(result) != encode(saved):
         raise ValueError("changed champion, gate or evidence")
     return result
+
+
+def long_budget_warning(report):
+    """Flag only a loss to the displaced incumbent, never the separate mcts time sweep."""
+    return any(row["deadline_s"] == 15. and row["specs"][1] == report["plan"]["incumbent"]
+               and row["paired"]["score"] < .5 for row in report["time_scaling"])
 
 
 def verified_fit(root, plan):
@@ -231,3 +249,5 @@ if __name__ == "__main__":
     parser.add_argument("--cycle", type=int, choices=range(7, 17), required=True)
     outcome = run(parser.parse_args().cycle)
     print(outcome["decision"], outcome["reasons"], "streak", outcome["consecutive_retains"], flush=True)
+    if outcome["decision"] == "promote":
+        print("15 s red flag vs displaced champion", long_budget_warning(outcome), flush=True)
