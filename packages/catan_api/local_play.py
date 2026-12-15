@@ -57,6 +57,9 @@ def pin_opponent(opponent: str = "default", difficulty: str = "standard") -> tup
             agent = _neural_agent()
         except FileNotFoundError:
             reason = "checkpoint_missing"
+        except PermissionError:
+            # An OSError, but a file-access problem, not a missing Torch runtime.
+            reason = "checkpoint_unreadable"
         except (ImportError, OSError):
             reason = "inference_unavailable"
         except Exception:

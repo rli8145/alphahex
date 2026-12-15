@@ -60,6 +60,7 @@ heads. A missing, incompatible or corrupt model, or missing Torch, selects
 model-free heuristic MCTS for the whole game. No client input can set a path.
 Local NN inference uses one Torch CPU thread per worker, matching the timed
 panels. A missing Torch runtime or Windows DLL reports `inference_unavailable`.
+A model file the server can't read (permission denied) reports `checkpoint_unreadable`.
 
 Previously, a game without a model used four fixed iterations of `mcts`.
 It now uses the `heuristic` agent with the selected time budget. The strength
@@ -80,8 +81,9 @@ In a human game, `/games/bot-step` keeps the agent's chosen action even if
 it runs late. `overshoot_s` records seconds beyond the original deadline,
 or zero. If the agent throws, a fresh heuristic plays only that move using
 the remaining time or 1.5 seconds, whichever is longer. That step reports
-`heuristic_fallback: true`. The next step uses the original pinned agent.
-Both events appear in the action log. Exception details stay on the server.
+`heuristic_fallback: true`. If the heuristic also fails, the first legal
+action is played and the step still reports `heuristic_fallback: true`.
+The next step uses the original pinned agent. Both events appear in the client log. Exception details stay on the server.
 
 ## Local live watch (watch_version 1)
 
