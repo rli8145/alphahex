@@ -273,6 +273,27 @@ complete pairs each. Cycles 4 and 5 used no held-out seeds. The series
 is closed. Seeds 21115-23999 remain unused and 24123-24999 stay sealed.
 All listed cycle 4-6 development and training blocks were used.
 
+[T4.9 phase 3](ml/T4.9-phase3-protocol.md) reserves 2000000-2999999
+outside the suites at stride 100000 for cycles 7-16. Offsets are
+0-2999 train, 20000-20239 validation, 30000-30239 offline test and
+40000-40059 continuations. Dev2 uses 25646-25765 at stride 12 for
+qualification, 28030-28209 at stride 18 for tracking and 25800-25817
+once for time scaling. Fresh heldout2 confirmations start at 21115
+in blocks of 123 below 24000. Only a series with a promotion may
+use 24123-24245 once for final replication. Keep 24246-24999 sealed.
+These are reservations, not results.
+
+The phase 3 teacher comparison uses 2050000-2050047, 2050100-2050147
+and 2050200-2050247 only for non-arena diagnostic games. Every promotion
+in cycle n gets six distinct dev2 pairs at 15 s vs the displaced champion
+starting at 25818 + 6 (n - 7), within 25818-25877.
+All three diagnostic blocks were consumed before cycle 7 (144 games).
+
+[Cycle 7](ml/T4.9-cycle7.md) used 2000000-2002999, 2020000-2020239,
+2030000-2030239 and 2040000-2040059 for training, validation, test
+and leaf probes respectively. Dev2 used 25646-25657 for qualification
+and 28030-28047 for tracking. No phase 3 held-out claim opened.
+
 Within the T4.7 ML block, [T4.8](ml/T4.8-compute.md) used 64000–64071 for
 matched self-play and fit timing, including 64000–64017 for one-action
 latency probes. Smoke runs used 64960–64961, warm-up used 64980–64991

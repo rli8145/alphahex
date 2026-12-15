@@ -62,9 +62,10 @@ def source_hash(schedules):
     return hashlib.sha256(encode([[pin for _, pin in schedule] for schedule in schedules])).hexdigest()
 
 
-def fit_head(n, head, *, folder=None, schedules=None):
+def fit_head(n, head, *, folder=None, schedules=None, settings=None):
     torch.set_num_threads(1)
-    settings = SETTINGS[head]
+    if settings is None:
+        settings = SETTINGS[head]
     if folder is None:
         path, record = paths(n, head)
         train, val, test = blocks("train", n), blocks("val", 240), blocks("eval", 240)

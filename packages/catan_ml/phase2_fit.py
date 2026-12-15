@@ -9,13 +9,13 @@ import numpy as np
 
 from .cycle_fit import _probe_game, by_phase, rankings
 from .diagnostic_cache import jobs, prepare, unpack
-from .diagnostic_fit import fit_head
+from .diagnostic_fit import SETTINGS, fit_head
 from .diagnostic_games import config, read_corpus
 from .diagnostics import corpus_card
 from .leaf import load_models, save_models, schema
 from .observation_value import load_observation_value
 from .policy_model import load_policy_model
-from .scale_contract import PHASE2_REPORT_VERSION
+from .scale_contract import PHASE2_REPORT_VERSION, PHASE3_PLAN_VERSION, PHASE3_REPORT_VERSION
 from .scale_data import ScaleActor, read_game, seeds
 from .value_metrics import calibration_metrics
 
@@ -40,7 +40,7 @@ def support_counts(schedule):
 
 
 def probe_support(root, plan, support, value):
-    actor = config(root.name)
+    actor = config(corpus_name(plan, plan["cycle"]))
     reader = partial(read_game, plan=actor, identity=ScaleActor(actor["teacher"]).describe())
     probes = defaultdict(list)
     limits = {"MAIN": 240, "MOVE_ROBBER": 100}
@@ -67,11 +67,23 @@ def probe_support(root, plan, support, value):
                 leaves_by_phase=by_phase([(k.split("/")[0], *rest) for k, *rest in finished]))
 
 
+def corpus_name(plan, cycle):
+    return f"phase3-cycle{cycle}" if plan["version"] == PHASE3_PLAN_VERSION else f"cycle{cycle}"
+
+
+def cycle_settings(plan, head):
+    """Apply the longer validation patience only to phase 3 policy fits from cycle 8."""
+    if head == "policy" and plan["version"] == PHASE3_PLAN_VERSION and plan["cycle"] >= 8:
+        return dict(SETTINGS[head], epochs=150, patience=15)
+    return SETTINGS[head]
+
+
 def fit_cycle(root, plan, history):
-    prepare([root.name])
-    names = [f"cycle{n}" for n in plan["replay_cycles"]]
+    version = PHASE3_REPORT_VERSION if plan["version"] == PHASE3_PLAN_VERSION else PHASE2_REPORT_VERSION
+    names = [corpus_name(plan, n) for n in plan["replay_cycles"]]
+    prepare([names[-1]])
     corpora = [corpus_card(name) for name in names]
-    if history and corpora[:-1] != history[-1]["fit"]["dataset"]["corpora"]:
+    if history and corpora[:-1] != history[-1]["fit"]["dataset"]["corpora"][1-len(names):]:
         raise ValueError("earlier training blocks changed")
 
     def schedule(split):
@@ -81,7 +93,8 @@ def fit_cycle(root, plan, history):
     schedules = [schedule(split) for split in ("train", "val", "eval")]
     n = sum(c["splits"]["train"]["games"] for c in corpora)
     folder = root / "heads"
-    fits = {head: fit_head(n, head, folder=folder, schedules=schedules) for head in ("decay", "policy")}
+    fits = {head: fit_head(n, head, folder=folder, schedules=schedules, settings=cycle_settings(plan, head))
+            for head in ("decay", "policy")}
     value, _ = load_observation_value(folder / "decay.json", schema=schema())
     policy, _ = load_policy_model(folder / "policy.json", "scorer")
     support = support_counts(schedules[0])
@@ -91,12 +104,12 @@ def fit_cycle(root, plan, history):
     dataset = dict(teacher=ScaleActor(plan["teacher"]).describe(), corpora=corpora,
                    train=dict(train, support=support), val=corpora[-1]["splits"]["val"],
                    eval=corpora[-1]["splits"]["eval"])
-    training = dict(version=PHASE2_REPORT_VERSION, cycle=plan["cycle"], games=n,
+    training = dict(version=version, cycle=plan["cycle"], games=n,
                     source_sha256=fits["policy"]["source_sha256"],
                     settings={head: f["settings"] for head, f in fits.items()})
     save_models(root, policy, value, training)
     _, restored, models = load_models(root / "manifest.json")
     offline = probe_support(root, plan, support, restored)
     offline.update(value=fits["decay"]["metrics"], policy=fits["policy"]["metrics"])
-    return dict(version=PHASE2_REPORT_VERSION, dataset=dataset, offline=offline, models=models,
+    return dict(version=version, dataset=dataset, offline=offline, models=models,
                 curves=dict(value=fits["decay"]["curve"], policy=fits["policy"]["curve"]))

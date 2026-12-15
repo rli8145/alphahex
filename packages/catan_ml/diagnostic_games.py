@@ -12,7 +12,7 @@ from catan_engine.replay import _engine_git_info
 from .diagnostic_contract import CORPUS_VERSION, Corpus
 from .leaf import digest
 from .scale import checked
-from .scale_contract import PhaseTeacher, Teacher
+from .scale_contract import PHASE3_PLAN_VERSION, ChampionPlan, PhaseTeacher, Teacher
 from .scale_data import _generate, seeds
 from .self_play import atomic, encode
 
@@ -28,7 +28,31 @@ BLOCKS = {
 }
 
 
+CHAMPION = "tempered-blend:ckpt=data/training/t49/phase2/cycle6/manifest.json"
+CHAMPION_PIN = "f8061e975af2f71a7835be9be7122550a4770ebf6d43f85f1e7fc91af6647928"
+TEACHERS = {"32x6": (32, 6), "128x6": (128, 6), "128x9": (128, 9)}
+
+
+def folder(name):
+    if name.startswith("phase3-"):
+        return ROOT.parent / "phase3" / name.removeprefix("phase3-")
+    return ROOT / name
+
+
 def config(name):
+    if name.startswith("phase3-teacher-"):
+        key = name.removeprefix("phase3-teacher-")
+        full, width = TEACHERS[key]
+        start = 2050000 + 100 * list(TEACHERS).index(key)
+        teacher = PhaseTeacher(spec=CHAMPION, manifest_sha256=CHAMPION_PIN, full=full, cheap=1,
+                               depth=6, breadth=width, cheap_depth=1, cheap_breadth=4)
+        return dict(cycle=name, blocks={"eval": [start, 48]}, teacher=teacher)
+    if name.startswith("phase3-cycle"):
+        p = checked(folder(name) / "plan.json", ChampionPlan, PHASE3_PLAN_VERSION)
+        if name != f"phase3-cycle{p['cycle']}":
+            raise ValueError("misplaced champion plan")
+        blocks = {k: p["blocks"][k] for k in ("train", "val", "eval")}
+        return dict(cycle=name, blocks=blocks, teacher=p["teacher"])
     teacher = Teacher(spec="heuristic", manifest_sha256=None, full=96 if name == "teacher96" else 24,
                       cheap=1, depth=1, breadth=4)
     if name.startswith("cycle"):
@@ -38,7 +62,7 @@ def config(name):
 
 
 def read_corpus(name, *, complete=True):
-    root = ROOT / name
+    root = folder(name)
     doc = checked(root / "corpus.json", Corpus, CORPUS_VERSION)
     plan = config(name)
     expected = [str(seed) for split in plan["blocks"] for seed in seeds(plan, split)]
@@ -52,7 +76,7 @@ def read_corpus(name, *, complete=True):
 def collect(name, workers):
     if not 1 <= workers <= 10:
         raise ValueError("use 1-10 generation workers")
-    root, plan = ROOT / name, config(name)
+    root, plan = folder(name), config(name)
     path = root / "corpus.json"
     if name == "extra" and read_corpus("scale")["seconds"] >= 7200:
         raise ValueError("optional point exceeds preregistered time allowance")
