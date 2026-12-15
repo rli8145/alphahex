@@ -316,3 +316,10 @@ def test_forward_plan_contract():
     assert TIMED_PLAN_VERSION == 4
     assert TimedPlan.__required_keys__ - ChampionPlan.__required_keys__ == {
         "margin_version", "margin_ms", "gc_trace_version", "frozen_cycle", "frozen_sha256"}
+
+
+def test_forward_report_contract():
+    from catan_ml.scale_contract import TIMED_REPORT_VERSION, TimedReport, ChampionReport
+
+    assert TIMED_REPORT_VERSION == 4
+    assert TimedReport.__required_keys__ == ChampionReport.__required_keys__ | {"selection_note"}

@@ -175,3 +175,12 @@ class TimedPlan(ChampionPlan):
     gc_trace_version: int
     frozen_cycle: int | None
     frozen_sha256: str | None
+
+
+TIMED_REPORT_VERSION = 4
+
+
+class TimedReport(ChampionReport):
+    """V4 includes a v4 plan, timed panel GC summaries and any selection caveat."""
+
+    selection_note: str | None
