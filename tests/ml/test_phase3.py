@@ -161,3 +161,18 @@ def test_new_series_ledger_rejects_missing_or_changed_history(tmp_path):
     folder.rename(old / "gone")
     with pytest.raises(ValueError, match="missing"):
         book.ledger(tmp_path)
+
+
+def test_policy_epoch_amendment_is_forward_only():
+    from catan_ml.diagnostic_fit import SETTINGS
+    from catan_ml.phase2_fit import cycle_settings
+
+    original = SETTINGS["policy"].copy()
+    assert (original["epochs"], original["patience"]) == (60, 8)
+    for n in (8, 9, 16):
+        plan = dict(version=3, cycle=n)
+        assert cycle_settings(plan, "policy") == dict(original, epochs=150, patience=15)
+        assert cycle_settings(plan, "decay") == SETTINGS["decay"]
+    assert cycle_settings(dict(version=3, cycle=7), "policy") == original
+    assert cycle_settings(dict(version=2, cycle=6), "policy") == original
+    assert SETTINGS["policy"] == original

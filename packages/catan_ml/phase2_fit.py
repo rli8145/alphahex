@@ -9,7 +9,7 @@ import numpy as np
 
 from .cycle_fit import _probe_game, by_phase, rankings
 from .diagnostic_cache import jobs, prepare, unpack
-from .diagnostic_fit import fit_head
+from .diagnostic_fit import SETTINGS, fit_head
 from .diagnostic_games import config, read_corpus
 from .diagnostics import corpus_card
 from .leaf import load_models, save_models, schema
@@ -71,6 +71,13 @@ def corpus_name(plan, cycle):
     return f"phase3-cycle{cycle}" if plan["version"] == PHASE3_PLAN_VERSION else f"cycle{cycle}"
 
 
+def cycle_settings(plan, head):
+    """Apply the longer validation patience only to phase 3 policy fits from cycle 8."""
+    if head == "policy" and plan["version"] == PHASE3_PLAN_VERSION and plan["cycle"] >= 8:
+        return dict(SETTINGS[head], epochs=150, patience=15)
+    return SETTINGS[head]
+
+
 def fit_cycle(root, plan, history):
     version = PHASE3_REPORT_VERSION if plan["version"] == PHASE3_PLAN_VERSION else PHASE2_REPORT_VERSION
     names = [corpus_name(plan, n) for n in plan["replay_cycles"]]
@@ -86,7 +93,8 @@ def fit_cycle(root, plan, history):
     schedules = [schedule(split) for split in ("train", "val", "eval")]
     n = sum(c["splits"]["train"]["games"] for c in corpora)
     folder = root / "heads"
-    fits = {head: fit_head(n, head, folder=folder, schedules=schedules) for head in ("decay", "policy")}
+    fits = {head: fit_head(n, head, folder=folder, schedules=schedules, settings=cycle_settings(plan, head))
+            for head in ("decay", "policy")}
     value, _ = load_observation_value(folder / "decay.json", schema=schema())
     policy, _ = load_policy_model(folder / "policy.json", "scorer")
     support = support_counts(schedules[0])
