@@ -586,3 +586,19 @@ def test_arena_observer_matches_both_seats_exactly(tmp_path):
                       on_decision_window=lambda start, end: durations.append(end - start))
     assert len(durations) == 6
     assert durations == [d["latency_s"] for g in pair for d in g["decisions"]]
+
+
+def test_decision_window_observer_sees_a_crashed_decision():
+    from catan_eval.runner import play_game
+
+    crashing = create_agent("random")
+
+    def crash(*args, **kwargs):
+        raise RuntimeError("boom")
+
+    crashing.choose_action = crash
+    windows = []
+    result = play_game([crashing, "random"], seed=7, max_actions=4, deadline_s=1.5, starting_player=0,
+                       on_decision_window=lambda start, end: windows.append(end - start))
+    assert result.failure is not None and result.failure.kind == "agent_crash"
+    assert windows == [d.latency_s for d in result.decisions]

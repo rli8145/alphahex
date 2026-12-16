@@ -241,7 +241,12 @@ def play_game(
             else:
                 action = bot.choose_action(observation, legal.copy(), rngs[seat], deadline=deadline)
         except Exception as exc:
-            decisions.append(Decision(seat, phase, perf_counter() - started))
+            ended = perf_counter()
+            # Report the crashed window too, so per-decision observers stay aligned
+            # with the recorded decisions and the crash is journaled, not lost.
+            if on_decision_window is not None:
+                on_decision_window(started, ended)
+            decisions.append(Decision(seat, phase, ended - started))
             failure = GameFailure("agent_crash", seat, phase, f"{type(exc).__name__}: {exc}")
             break
 
