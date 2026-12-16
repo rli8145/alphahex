@@ -1,4 +1,7 @@
-from catan_bots.search import world_probe as probe
+import numpy as np
+import pytest
+
+from catan_bots.search import world_probe as probe, world_report as report
 
 
 def test_locked_training_panel_and_budget():
@@ -16,3 +19,24 @@ def test_resource_hands_alone_do_not_qualify():
     assert probe.category(row) is None
     obs["public_players"][1]["dev_card_count"] = 2
     assert probe.category(row) == "robber"
+
+
+def test_complete_panel_before_scoring(tmp_path, monkeypatch):
+    monkeypatch.setattr(report, "DIRECTORY", tmp_path)
+    with pytest.raises(ValueError, match="incomplete"):
+        report.complete(probe.jobs(probe.REPEATS))
+
+
+def test_reference_tiebreak_and_board_metrics():
+    rows = [dict(action="b", q=.75), dict(action="a", q=.25)] * 4
+    assert report.reference(rows) == "b"
+    assert report.metrics(rows, "b", {"b": .5, "a": .25}) == [1, 1., .5, .125]
+    rows[0]["q"] = .25
+    assert report.reference(rows) == "a"
+
+
+def test_paired_bootstrap_keeps_all_methods_and_budgets_together():
+    panels = np.arange(200)[:, None, None, None] + np.arange(24).reshape(2, 3, 4)
+    draws = np.random.default_rng(4101).integers(200, size=(10000, 200))
+    differences = report.intervals(panels[:, :, 1:] - panels[:, :, :1], draws)
+    assert np.all(differences[:, 0] == 4) and np.all(differences[:, 1] == 8)

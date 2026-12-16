@@ -176,10 +176,11 @@ class HiddenBot(m.MCTSBot):
         decision.phase = obs["phase"]
         seat = obs["player_id"]
         search = m._search_rng(rng)
-        worlds = self._worlds or m._search_rng(search)
+        world_stream = m._search_rng(search)
+        worlds = self._worlds or world_stream
         # Initialize the common shortlist and static values independently
         # of the world stream used in the actual traversals.
-        initial = m._determinized_world(obs, legal_actions, search)
+        initial = m._determinized_world(obs, legal_actions, m._search_rng(world_stream))
         if initial is None:
             decision.determinize_fallback = True
             decision.record_policy({m.action_policy_label(decision.fallback): 1.})
