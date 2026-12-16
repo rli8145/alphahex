@@ -1,0 +1,130 @@
+import random
+from collections import Counter
+
+import pytest
+from search_fixtures import set_dev_cards, trade_heavy_state, winning_road_state
+
+from catan_bots import mcts_bot as m
+from catan_bots.search import hidden
+from catan_engine.actions import ActionType, Phase, action_key
+from catan_engine.dev_cards import DevCard
+from catan_engine.observation import create_observation, determinize
+from catan_engine.rules import get_legal_actions
+
+
+def base(**kwargs):
+    return m.MCTSBot(use_value_network=False, weights=m.DEFAULT_WEIGHTS, **kwargs)
+
+
+def test_redeal_matches_engine_and_retains_old_new_counts():
+    state = trade_heavy_state()
+    set_dev_cards(state, 1, DevCard.MONOPOLY, 1)
+    state.dev_card_deck.remove(DevCard.KNIGHT)
+    state.players[1].new_dev_cards[DevCard.KNIGHT] += 1
+    obs = create_observation(state, 0)
+    for seed in range(30):
+        world = hidden.redeal(state, 0, random.Random(seed))
+        expected = determinize(obs, random.Random(seed))
+        assert world.dev_card_deck == expected.dev_card_deck
+        assert create_observation(world, 1) == create_observation(expected, 1)
+        assert create_observation(world, 0) == obs
+
+
+def test_opposing_policy_cannot_see_private_vp_or_deck_order():
+    state = trade_heavy_state()
+    seen = []
+
+    def policy(obs, actions):
+        seen.append(obs)
+        return [1.] * len(actions)
+
+    player = base(root_policy=policy)
+    choices = []
+    for card in [DevCard.VICTORY_POINT, DevCard.KNIGHT]:
+        world = state.clone()
+        set_dev_cards(world, 1, card, 1)
+        world.dev_card_deck.reverse()
+        choices.append(action_key(hidden.opponent_move(player, world, random.Random(2))))
+    assert len(seen) == 2 and seen[0] == seen[1]
+    assert choices[0] == choices[1]
+
+
+def test_observed_draw_splits_history_and_old_hand_is_preserved():
+    state = trade_heavy_state()
+    set_dev_cards(state, 1, DevCard.MONOPOLY, 1)
+    buy = next(a for a in get_legal_actions(state) if a.type == ActionType.BUY_DEV_CARD)
+    history = hidden.History()
+    cards = set()
+    rng = random.Random(9)
+    for _ in range(100):
+        world = hidden.redeal(state, 0, rng)
+        after, _, _ = history.advance(world, buy, 0, rng)
+        cards.add(world.dev_card_deck[0])
+        assert after.players[1].dev_cards == world.players[1].dev_cards
+        assert after.dev_card_deck == world.dev_card_deck[1:]
+    assert len(history.next) == len(cards) > 1
+
+
+@pytest.mark.parametrize("option", hidden.OPTIONS)
+def test_same_work_and_no_rng_or_default_agent_change(option, monkeypatch):
+    state = trade_heavy_state()
+    set_dev_cards(state, 1, DevCard.KNIGHT, 1)
+    obs, legal = create_observation(state, 0), get_legal_actions(state)
+    rng = random.Random(81)
+    original = rng.getstate()
+    calls = Counter()
+    worlds = []
+
+    def policy(view, actions):
+        calls["policy"] += 1
+        return [1.] * len(actions)
+
+    def leaf(view):
+        calls["leaf"] += 1
+        assert view["player_id"] == 0
+        return .6
+
+    agent = base(iterations=24, rollout_depth=1, root_policy=policy, leaf_value=leaf, leaf_weight=.5)
+    player = hidden.variant(agent, option)
+    iteration = player._iteration
+
+    def track(tree, world, *args):
+        worlds.append(world)
+        return iteration(tree, world, *args)
+
+    monkeypatch.setattr(player, "_iteration", track)
+    action = player.choose_action(obs, legal, rng)
+    info = player.last_decision_info()
+    assert action in legal and rng.getstate() == original
+    assert agent.last_decision_info() is None
+    assert info["iterations"] == sum(c["visits"] for c in info["root_child_visits"]) == 24
+    assert len({id(w) for w in worlds}) == (8 if option == "ensemble-v1" else 24)
+    assert calls["policy"] >= 1 and calls["leaf"] >= 24
+    assert player.choose_action(obs, legal, rng) == action
+
+
+@pytest.mark.parametrize("option", hidden.OPTIONS)
+def test_proven_win_and_expired_deadline(option):
+    state, _ = winning_road_state()
+    obs, legal = create_observation(state, 0), get_legal_actions(state)
+    player = hidden.variant(base(), option)
+    action = player.choose_action(obs, legal, random.Random(6))
+    assert m._apply(state, action, random.Random(6)).winner == 0
+    assert player.last_decision_info()["proven_win"]
+    assert player.choose_action(obs, legal, random.Random(6), deadline=0) is legal[0]
+    assert player.last_decision_info()["iterations"] == 0
+
+
+def test_unversioned_option_rejected():
+    with pytest.raises(ValueError, match="version"):
+        hidden.variant(base(), "ismcts")
+
+
+def test_dice_are_resolved_per_visit():
+    state = trade_heavy_state()
+    state.phase = Phase.ROLL
+    history = hidden.History()
+    rng = random.Random(23)
+    for _ in range(100):
+        history.advance(state, get_legal_actions(state)[0], 0, rng)
+    assert len(history.next) >= 8

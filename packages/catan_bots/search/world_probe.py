@@ -11,6 +11,7 @@ import os
 import random
 import time
 from concurrent.futures import ProcessPoolExecutor
+from contextlib import nullcontext
 from pathlib import Path
 from unittest.mock import patch
 
@@ -106,8 +107,10 @@ def timed(position, method, seconds, repeat):
         from .hidden import variant
 
         player = variant(bot, method + "-v1", worlds=worlds)
+        injection = nullcontext()
     else:
         player = bot
+        injection = patch.object(m, "determinize", lambda o, rng: determinize(o, worlds))
     # Each process runs one decision at a time. Only root sampling is rerouted
     # for the champion. Neither the chooser RNG nor the simulation RNG varies.
     pauses = [0., 0., 0.]
@@ -123,7 +126,7 @@ def timed(position, method, seconds, repeat):
 
     gc.callbacks.append(trace)
     try:
-        with patch.object(m, "determinize", lambda o, rng: determinize(o, worlds)):
+        with injection:
             action = player.choose_action(obs, legal, search, deadline=time.perf_counter() + seconds)
     finally:
         gc.callbacks.remove(trace)
