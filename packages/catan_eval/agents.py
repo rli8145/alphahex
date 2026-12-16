@@ -231,6 +231,7 @@ def create_agent(
     Trainers can borrow an in-memory network held constant for a whole match
     with pin_value_network=False. Only local serving opts into reload.
     Trusted mcts and tempered-blend specs may add margin_ms for timed search.
+    Trusted tempered-blend also accepts hidden=ensemble-v1 or hidden=ismcts-v1.
     Only trusted local callers may opt into file-backed pilot specs. Never
     enable allow_local_checkpoints for a spec taken from an HTTP request.
     """
@@ -253,6 +254,13 @@ def create_agent(
         margin = DeadlineMargin(int(raw))
     if name in PILOT_AGENTS:
         expected = {"ckpt", "margin_ms"} if margin else {"ckpt"}
+        hidden = parsed.options.get("hidden") if name == "tempered-blend" else None
+        if hidden is not None:
+            from catan_bots.search.hidden import OPTIONS, variant
+
+            if hidden not in OPTIONS:
+                raise ValueError("unknown hidden search version")
+            expected.add("hidden")
         if set(parsed.options) != expected or weights is not None or value_network is not None:
             raise ValueError(f"{name} requires only ckpt=PATH and no model overrides")
         # Keep Torch optional for all existing agents.
@@ -262,6 +270,9 @@ def create_agent(
             from catan_ml.pilot_agents import load_pilot as load
 
         player, settings = load(name, parsed.options["ckpt"])
+        if hidden is not None:
+            player = variant(player, hidden)
+            settings["hidden"] = hidden
         bot = player if isinstance(player, MCTSBot) else None
         if bot is not None:
             bot.deadline_margin = margin

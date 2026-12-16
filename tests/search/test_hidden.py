@@ -120,6 +120,32 @@ def test_unversioned_option_rejected():
         hidden.variant(base(), "ismcts")
 
 
+def test_trusted_registry_binds_option_and_preserves_default(monkeypatch):
+    pytest.importorskip("torch")
+    from catan_eval.agents import create_agent
+    from catan_ml import leaf
+
+    monkeypatch.setattr(leaf, "load_search", lambda *args: (base(), {}))
+    spec = "tempered-blend:ckpt=test,margin_ms=250"
+    default = create_agent(spec, allow_local_checkpoints=True)
+    assert type(default._search_bot) is m.MCTSBot
+    identities = {default.describe()["model_digest"]}
+    for option in hidden.OPTIONS:
+        entry = spec + ",hidden=" + option
+        with pytest.raises(ValueError):
+            create_agent(entry)
+        player = create_agent(entry, allow_local_checkpoints=True)
+        identity = player.describe()
+        assert identity["config"] == dict(default.config, hidden=option)
+        assert create_agent(identity["spec"], allow_local_checkpoints=True).describe() == identity
+        identities.add(identity["model_digest"])
+    assert len(identities) == 3
+    with pytest.raises(ValueError, match="version"):
+        create_agent(spec + ",hidden=ismcts", allow_local_checkpoints=True)
+    with pytest.raises(ValueError):
+        create_agent("cycle-blend:ckpt=test,hidden=ismcts-v1", allow_local_checkpoints=True)
+
+
 def test_dice_are_resolved_per_visit():
     state = trade_heavy_state()
     state.phase = Phase.ROLL
