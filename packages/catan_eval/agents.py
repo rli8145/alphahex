@@ -18,6 +18,7 @@ from typing import Any, Protocol, TypedDict
 
 from catan_bots import EvaluationWeights, MCTSBot, ValueNetwork, create_bot, load_value_network
 from catan_bots.mcts_bot import DEFAULT_WEIGHTS, _action_tactical_value, _evaluate_state, _least_valuable_discard
+from catan_bots.mcts_bot import DEADLINE_MARGIN_VERSION, DeadlineMargin
 from catan_bots.search.heuristic import DEFAULT_HEURISTIC_OPTIONS
 from catan_bots.search.lookahead import DEFAULT_BRANCH_LIMIT, LookaheadBot
 from catan_engine.actions import Action, Phase
@@ -229,6 +230,7 @@ def create_agent(
     heuristic uses weights only and MCTS loads the serving checkpoint, if any.
     Trainers can borrow an in-memory network held constant for a whole match
     with pin_value_network=False. Only local serving opts into reload.
+    Trusted mcts and tempered-blend specs may add margin_ms for timed search.
     Only trusted local callers may opt into file-backed pilot specs. Never
     enable allow_local_checkpoints for a spec taken from an HTTP request.
     """
@@ -243,8 +245,15 @@ def create_agent(
         raise ValueError("reload requires mcts or optimal without a network override")
     if search_options is not None and name not in {"heuristic", "mcts", "optimal"}:
         raise ValueError(f"{name} does not accept search options")
+    margin = None
+    if allow_local_checkpoints and name in ("mcts", "tempered-blend") and "margin_ms" in parsed.options:
+        raw = parsed.options["margin_ms"]
+        if not re.fullmatch(r"[1-9][0-9]{0,4}", raw):
+            raise ValueError("invalid margin_ms")
+        margin = DeadlineMargin(int(raw))
     if name in PILOT_AGENTS:
-        if set(parsed.options) != {"ckpt"} or weights is not None or value_network is not None:
+        expected = {"ckpt", "margin_ms"} if margin else {"ckpt"}
+        if set(parsed.options) != expected or weights is not None or value_network is not None:
             raise ValueError(f"{name} requires only ckpt=PATH and no model overrides")
         # Keep Torch optional for all existing agents.
         if name in CYCLE_AGENTS + TEMPERED_AGENTS:
@@ -255,6 +264,7 @@ def create_agent(
         player, settings = load(name, parsed.options["ckpt"])
         bot = player if isinstance(player, MCTSBot) else None
         if bot is not None:
+            bot.deadline_margin = margin
             settings.update(_search_agent(name, spec, bot).config)
             player = partial(_choose_sampled_search, bot.choose_action)
         digest = _digest({"registry_version": AGENT_REGISTRY_VERSION, "name": name, "config": settings})
@@ -265,6 +275,9 @@ def create_agent(
         settings = {}
         flags = {}
         for key, value in parsed.options.items():
+            if key == "margin_ms" and margin:
+                settings["deadline_margin"] = margin
+                continue
             if key in _HEURISTIC_FLAGS:
                 if value not in {"0", "1"}:
                     raise ValueError(f"heuristic option {key} must be 0 or 1")
@@ -574,6 +587,9 @@ def _search_agent(name: str, requested_spec: str, bot: Any, *, reload: bool = Fa
         if name == "heuristic"
         else {}
     )
+    if getattr(bot, "deadline_margin", None) is not None:
+        settings.update(margin_ms=bot.deadline_margin.ms, margin_version=DEADLINE_MARGIN_VERSION)
+        options["margin_ms"] = str(bot.deadline_margin.ms)
     if getattr(bot, "first_visit_main", False):
         from catan_bots.mcts_bot import FIRST_VISIT_VERSION
 

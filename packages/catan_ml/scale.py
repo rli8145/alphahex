@@ -10,7 +10,7 @@ from pathlib import Path
 import torch
 
 from catan_engine.replay import _engine_git_info
-from catan_eval.agents import CYCLE_AGENTS, TEMPERED_AGENTS, create_agent
+from catan_eval.agents import CYCLE_AGENTS, TEMPERED_AGENTS, create_agent, parse_spec
 from catan_eval.arena import ARENA_REPORT_VERSION, SUITE_VERSION
 
 from ._validation import load_json
@@ -85,10 +85,10 @@ def spec_for(root, name):
 
 def resolve(spec, pins):
     identity = create_agent(spec, allow_local_checkpoints=True).describe()
-    if spec == "mcts" and identity["config"]["use_value_network"]:
+    if identity["name"] == "mcts" and identity["config"]["use_value_network"]:
         raise ValueError("model-free mcts required")
     if identity["name"] in CYCLE_AGENTS + TEMPERED_AGENTS:
-        manifest = Path(spec.split(":ckpt=", 1)[1])
+        manifest = Path(parse_spec(spec).options["ckpt"])
         if digest(manifest) != pins[spec] or identity["config"]["manifest"] != load_json(manifest.read_bytes()):
             raise ValueError("changed cycle manifest")
     return identity

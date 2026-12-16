@@ -294,6 +294,23 @@ All three diagnostic blocks were consumed before cycle 7 (144 games).
 and leaf probes respectively. Dev2 used 25646-25657 for qualification
 and 28030-28047 for tracking. No phase 3 held-out claim opened.
 
+[Cycle 8](ml/T4.9-cycle8.md) used 2100000-2102999, 2120000-2120239,
+2130000-2130239 and 2140000-2140059 for training, validation, test
+and leaf probes respectively. Dev2 used 25658-25669 for qualification
+and 28048-28065 for tracking. No phase 3 held-out claim opened.
+
+Under the [cycle 9 amendment](ml/T4.9-phase3-protocol.md), permanently
+retire 2200000-2299999 without generation. Reserve dev2 25670-25681
+for the frozen cycle 8 challenger and 28066-28083 for tracking.
+Only qualification can open 21115-21237. Reserve 25830-25835 for a
+promotion and 25800-25817 for the once-only time comparison.
+
+[Cycle 9](ml/T4.9-cycle9.md) used dev2 25670-25681 and missed the
+score gate. Leave 25830-25835 unused and both phase 3 held-out
+allocations sealed. The incumbent remains cycle 6. Completed fixed-work
+tracking on 28066-28083 and the once-only cycle 6 vs mcts comparison
+on 25800-25817. Phase 3 stopped at three retentions.
+
 Within the T4.7 ML block, [T4.8](ml/T4.8-compute.md) used 64000–64071 for
 matched self-play and fit timing, including 64000–64017 for one-action
 latency probes. Smoke runs used 64960–64961, warm-up used 64980–64991

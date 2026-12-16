@@ -12,7 +12,7 @@ from catan_engine.replay import _engine_git_info
 from .diagnostic_contract import CORPUS_VERSION, Corpus
 from .leaf import digest
 from .scale import checked
-from .scale_contract import PHASE3_PLAN_VERSION, ChampionPlan, PhaseTeacher, Teacher
+from .scale_contract import PHASE3_PLAN_VERSION, TIMED_PLAN_VERSION, ChampionPlan, PhaseTeacher, Teacher, TimedPlan
 from .scale_data import _generate, seeds
 from .self_play import atomic, encode
 
@@ -48,7 +48,11 @@ def config(name):
                                depth=6, breadth=width, cheap_depth=1, cheap_breadth=4)
         return dict(cycle=name, blocks={"eval": [start, 48]}, teacher=teacher)
     if name.startswith("phase3-cycle"):
-        p = checked(folder(name) / "plan.json", ChampionPlan, PHASE3_PLAN_VERSION)
+        n = int(name.removeprefix("phase3-cycle"))
+        if n == 9:
+            raise ValueError("cycle 9 is evaluation only")
+        schema = (TimedPlan, TIMED_PLAN_VERSION) if n >= 10 else (ChampionPlan, PHASE3_PLAN_VERSION)
+        p = checked(folder(name) / "plan.json", *schema)
         if name != f"phase3-cycle{p['cycle']}":
             raise ValueError("misplaced champion plan")
         blocks = {k: p["blocks"][k] for k in ("train", "val", "eval")}

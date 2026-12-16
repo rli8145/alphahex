@@ -150,3 +150,37 @@ class TeacherReport(TypedDict):
     corpora: dict
     comparisons: dict
     selected: str
+
+
+GC_TRACE_VERSION = 1
+
+
+class CollectionTrace(TypedDict):
+    """Per-decision collection count, seconds and events [generation, start offset, seconds]."""
+
+    version: int
+    count: int
+    seconds: float
+    events: list[list[float]]
+
+
+TIMED_PLAN_VERSION = 4
+
+
+class TimedPlan(ChampionPlan):
+    """From cycle 9, pin timing and any evaluation-only source. V3 remains for 7 and 8."""
+
+    margin_version: int
+    margin_ms: int
+    gc_trace_version: int
+    frozen_cycle: int | None
+    frozen_sha256: str | None
+
+
+TIMED_REPORT_VERSION = 4
+
+
+class TimedReport(ChampionReport):
+    """V4 includes a v4 plan, timed panel GC summaries and any selection caveat."""
+
+    selection_note: str | None

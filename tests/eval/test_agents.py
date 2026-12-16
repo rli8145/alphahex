@@ -554,3 +554,35 @@ def test_first_visit_identity_is_opt_in():
     default = config(False)
     assert "first_visit_main" not in default and "first_visit_version" not in default
     assert config(True) == dict(default, first_visit_main=True, first_visit_version=mcts_bot.FIRST_VISIT_VERSION)
+
+
+def test_decision_window_contract():
+    from catan_eval.runner import DECISION_WINDOW_VERSION, DecisionWindowObserver
+
+    assert DECISION_WINDOW_VERSION == 1
+    assert list(signature(DecisionWindowObserver.__call__).parameters) == ["self", "started", "ended"]
+
+
+def test_margin_is_explicit_trusted_and_in_identity(no_live_checkpoint):
+    base = create_agent("mcts").describe()
+    timed = create_agent("mcts:margin_ms=250", allow_local_checkpoints=True)
+    identity = timed.describe()
+    assert identity["config"] == dict(base["config"], margin_ms=250, margin_version=1)
+    assert timed._search_bot.deadline_margin.ms == 250
+    assert create_agent(identity["spec"], allow_local_checkpoints=True).describe() == identity
+    with pytest.raises(ValueError):
+        create_agent("mcts:margin_ms=250")
+    for spec in ("mcts:margin_ms=0", "mcts:margin_ms=2.5", "greedy:margin_ms=250"):
+        with pytest.raises(ValueError):
+            create_agent(spec, allow_local_checkpoints=True)
+
+
+def test_arena_observer_matches_both_seats_exactly(tmp_path):
+    from catan_eval.arena import _play_pair
+
+    durations = []
+    pair = _play_pair(42, specs=("random", "random"), config=None, max_turns=1, max_actions=3,
+                      deadline_s=1.5, directory=tmp_path,
+                      on_decision_window=lambda start, end: durations.append(end - start))
+    assert len(durations) == 6
+    assert durations == [d["latency_s"] for g in pair for d in g["decisions"]]
