@@ -118,6 +118,71 @@ def test_proven_win_and_expired_deadline(option):
 def test_unversioned_option_rejected():
     with pytest.raises(ValueError, match="version"):
         hidden.variant(base(), "ismcts")
+    with pytest.raises(ValueError, match="standard inference"):
+        hidden.variant(base(first_visit_main=True), "ismcts-v1")
+
+
+@pytest.mark.parametrize("option", hidden.OPTIONS)
+def test_search_output_depends_only_on_observation(option, monkeypatch):
+    pytest.importorskip("torch")
+    from catan_eval.agents import _choose_sampled_search, create_agent
+    from catan_ml import leaf
+
+    left = trade_heavy_state()
+    right = left.clone()
+    set_dev_cards(left, 1, DevCard.VICTORY_POINT, 1)
+    set_dev_cards(right, 1, DevCard.KNIGHT, 1)
+    right.dev_card_deck.reverse()
+    assert left.players[1].dev_cards != right.players[1].dev_cards
+    assert left.dev_card_deck != right.dev_card_deck
+    assert create_observation(left, 0) == create_observation(right, 0)
+
+    def choose(state):
+        def policy(obs, actions):
+            assert "_state" not in obs and "state" not in obs
+            return [1.] * len(actions)
+
+        def value(obs):
+            assert "_state" not in obs and "state" not in obs
+            return .5
+
+        def load(*args):
+            return base(iterations=64, rollout_depth=2, root_policy=policy, leaf_value=value, leaf_weight=.5), {}
+
+        monkeypatch.setattr(leaf, "load_search", load)
+        agent = create_agent(f"tempered-blend:ckpt=test,hidden={option}", allow_local_checkpoints=True)
+        bot = agent._search_bot
+        obs = create_observation(state, 0)
+        legal = get_legal_actions(state)
+        for key in ("_state", "state"):
+            with pytest.raises(ValueError, match="seat observation"):
+                bot.choose_action({**obs, key: state}, legal, random.Random(5))
+        private = dict(obs, _state=state)
+        action = agent.choose_action(private, legal, random.Random(5))
+        info = agent.last_decision_info()
+        assert info["iterations"] == 64 and not info["determinize_fallback"]
+        direct = _choose_sampled_search(bot.choose_action, private, legal, random.Random(5))
+        assert direct == action
+        assert bot.last_decision_info()["root_child_visits"] == info["root_child_visits"]
+        return action, info["root_child_visits"]
+
+    assert choose(left) == choose(right)
+
+
+@pytest.mark.parametrize("option", hidden.OPTIONS)
+def test_hidden_opponent_edges_remain_legal(option, monkeypatch):
+    from catan_engine import rules
+
+    monkeypatch.setattr(rules, "CHECK_FAST_PATH", True)
+    state = trade_heavy_state()
+    set_dev_cards(state, 1, DevCard.KNIGHT, 1)
+    set_dev_cards(state, 1, DevCard.MONOPOLY, 1)
+    obs, legal = create_observation(state, 0), get_legal_actions(state)
+    player = hidden.variant(base(iterations=200), option)
+    assert player.choose_action(obs, legal, random.Random(5)) in legal
+    info = player.last_decision_info()
+    assert info["iterations"] == 200 and not info["determinize_fallback"]
+    assert info["max_depth"] > 1
 
 
 def test_trusted_registry_binds_option_and_preserves_default(monkeypatch):

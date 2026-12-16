@@ -27,6 +27,19 @@ def test_complete_panel_before_scoring(tmp_path, monkeypatch):
         report.complete(probe.jobs(probe.REPEATS))
 
 
+def test_margin_probe_pairs_positions_and_balances_simultaneous_workers():
+    from itertools import product
+    from catan_bots.search import world_margin as margin
+
+    schedules = [list(margin.schedule(worker)) for worker in range(margin.WORKERS)]
+    assert margin.MARGINS == {5: 500, 10: 750, 15: 1000}
+    expected = set(product(margin.MARGINS, (False, True), range(12), (0, 1)))
+    assert {job for schedule in schedules for job in schedule} == expected
+    for batch in zip(*schedules, strict=True):
+        assert len({(seconds, stress) for seconds, stress, _, _ in batch}) == 1
+        assert sorted(job[3] for job in batch) == [0, 0, 0, 1, 1, 1]
+
+
 def test_reference_tiebreak_and_board_metrics():
     rows = [dict(action="b", q=.75), dict(action="a", q=.25)] * 4
     assert report.reference(rows) == "b"

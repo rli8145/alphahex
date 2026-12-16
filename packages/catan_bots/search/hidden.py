@@ -27,7 +27,7 @@ def variant(base: m.MCTSBot, option: str, *, worlds: random.Random | None = None
     """Make a separate inference agent. Only offline probes inject a world stream."""
     if option not in OPTIONS:
         raise ValueError("unknown hidden search version")
-    if (base.heuristic_options != m.DEFAULT_HEURISTIC_OPTIONS or base.root_temperature
+    if (base.heuristic_options != m.DEFAULT_HEURISTIC_OPTIONS or base.root_temperature or base.first_visit_main
             or base.root_dirichlet_epsilon or base.value_network is not None):
         raise ValueError("hidden search requires the standard inference configuration")
     return HiddenBot(option, worlds, iterations=base.iterations, rollout_depth=base.rollout_depth,
