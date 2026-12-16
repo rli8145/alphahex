@@ -252,3 +252,25 @@ def test_worker_does_not_replace_journals(tmp_path, monkeypatch, plan):
     assert screen.worker(tmp_path, 27300, plan) == 27300
     with pytest.raises(ValueError, match="already started"):
         screen.worker(tmp_path, 27300, plan)
+
+
+def test_post_review_confirmation_only_runs_by_explicit_call(seeded, plan, upstream, monkeypatch):
+    calls = []
+
+    def play(folder, missing, current):
+        calls.append(list(missing))
+        for seed in missing:
+            write_pair(folder, seed)
+
+    monkeypatch.setattr(screen, "dispatch", play)
+    monkeypatch.setattr(screen, "cpu", lambda: None)
+    monkeypatch.setattr(screen, "make_plan", lambda t49: plan)
+    monkeypatch.setattr(ledger, "BASE", seeded.parents[1])
+    seal = screen.screen(seeded, plan)
+    assert len(calls) == 6 and not (seeded / "21115.json").exists()
+    pin = ledger.digest(encode(seal))
+    result = screen.run_confirmation(approved_screen_sha256=pin)
+    assert result["paired"]["complete_pairs"] == 123 and result["promote"]
+    assert calls[-1] == list(range(21115, 21238))
+    assert screen.run_confirmation(approved_screen_sha256=pin) == result
+    assert len(calls) == 7
