@@ -88,7 +88,7 @@ def test_real_archive_tampering_is_unsafe(actual_pair, tmp_path, field):
 def test_both_stages_pause_by_agent_and_phase_before_scoring(
         actual_pair, tmp_path, monkeypatch, stage, n, field):
     folder, games, original = actual_pair
-    plan = dict(original, stage=stage, confirmation=original["screen"])
+    plan = dict(original, stage=stage, confirmation=dict(original["screen"], block=[21115, 123]))
     # Use a synthetic complete sample for the gate. Its first replay is
     # the real fixture, with one targeted bad telemetry field.
     pairs = [copy.deepcopy(games) for _ in range(n)]
