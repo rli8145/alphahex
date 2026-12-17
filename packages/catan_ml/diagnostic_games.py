@@ -112,7 +112,7 @@ def collect(name, workers):
             subprocess.run(["git", "diff", "--exit-code", "--quiet", doc["revision"], sha, "--",
                             "packages/catan_bots", "packages/catan_engine", "packages/catan_eval",
                             *(f"packages/catan_ml/{f}.py" for f in (
-                                "scale_data", "self_play", "recording", "_validation"))],
+                                "scale_data", "self_play", "recording", "_validation", "p42_contract"))],
                            check=True)
     else:
         doc = Corpus(version=CORPUS_VERSION, name=name, revision=sha, workers=workers, teacher=plan["teacher"],

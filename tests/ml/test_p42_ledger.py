@@ -39,16 +39,36 @@ def upstream(monkeypatch):
     for path, record in (("genesis", prior.GENESIS), ("plan", plan), ("closed", seal),
                          ("21115", claim), ("21115/receipt", receipt)):
         (root / f"{path}.json").write_bytes(encode(record))
+    deployed = prior.BASE / "deployment"
+    (deployed / "replays").mkdir(parents=True)
+    seeds = list(range(27900, 27924))
+    for name in ("schedule", *seeds):
+        (deployed / f"{name}.json").write_bytes(b"{}")
+    (deployed / "27900.lock").write_bytes(b"1")
+    check = dict(seeds=seeds, confirmation_receipt_sha256=ledger.pin(receipt), red_flag=False,
+                 paired=dict(complete_pairs=24, excluded_pairs=0, score=.6))
+    (deployed / "receipt.json").write_bytes(encode(check))
     return root, ledger.pin(receipt)
 
 
-@pytest.mark.parametrize("bad", ["claim", "seal", "plan", "orphan", "pin", "receipt", "pause"])
+@pytest.mark.parametrize("bad", ["claim", "seal", "plan", "orphan", "pin", "receipt", "pause",
+                                 "deployment", "deployment-pause", "deployment-unbound", "deployment-pair"])
 def test_predecessor_must_be_sealed(monkeypatch, bad):
     root, pin = upstream(monkeypatch)
     header = ledger.genesis(pin)
     assert header["first"] == 21238
+    deployed = ledger.prior.BASE / "deployment"
     if bad == "pin":
         pin = "wrong"
+    elif bad == "deployment":
+        (deployed / "receipt.json").unlink()
+    elif bad == "deployment-pause":
+        (deployed / "pause.json").write_bytes(b"{}")
+    elif bad == "deployment-unbound":
+        record = load_json((deployed / "receipt.json").read_bytes())
+        (deployed / "receipt.json").write_bytes(encode(dict(record, confirmation_receipt_sha256="other")))
+    elif bad == "deployment-pair":
+        (deployed / "27923.json").unlink()
     else:
         file = {"claim": "21115", "seal": "closed", "plan": "plan", "orphan": "21238",
                 "receipt": "21115/receipt", "pause": "pause"}[bad]
@@ -225,3 +245,13 @@ def test_staged_cycle_reverifies_and_carries_champion(book, monkeypatch):
     (book / "claims/21238/receipt.json").write_bytes(b"{}")
     with pytest.raises(ValueError, match="changed"):
         p42.run(11, "fit")
+
+
+def test_deployment_red_flag_is_bound_but_does_not_block(monkeypatch):
+    root, pin = upstream(monkeypatch)
+    clean = ledger.genesis(pin)
+    deployed = ledger.prior.BASE / "deployment"
+    record = load_json((deployed / "receipt.json").read_bytes())
+    (deployed / "receipt.json").write_bytes(encode(dict(record, red_flag=True)))
+    flagged = ledger.genesis(pin)
+    assert flagged["previous_sha256"] != clean["previous_sha256"]

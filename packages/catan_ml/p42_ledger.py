@@ -50,8 +50,31 @@ def genesis(approved, *, audit=False):
         pairs, record = panel.sample(folder, seeds, dict(plan, stage="confirmation"), pin(seal),
                                      panel.Safety(), verify=True)
         exact(folder / "receipt.json", dict(**record, paired=arena._paired_analysis(pairs), promote=True))
+    deployment = deployment_check(plan, approved)
     return dict(version=c.VERSION, protocol_sha256=c.PROTOCOL, first=c.FIRST, pairs=heldout.PAIRS,
-                previous_sha256=pin([prior.GENESIS, plan, seal, claim, receipt]), confirmation_sha256=approved)
+                previous_sha256=pin([prior.GENESIS, plan, seal, claim, receipt, deployment]),
+                confirmation_sha256=approved)
+
+
+def deployment_check(plan, approved):
+    """P4.1 closes with its 15 s check. Require it complete, unpaused and bound to the confirmation.
+
+    A red flag is carried in the bound receipt for serving review. It does not block training.
+    """
+    folder = prior.BASE / "deployment"
+    start, count = plan["deployment"]["block"]
+    seeds = list(range(start, start + count))
+    done = {"schedule.json", "receipt.json", "replays"} | {f"{s}.json" for s in seeds}
+    names = entries(folder) if folder.is_dir() else set()
+    check(done <= names <= done | {f"{s}.lock" for s in seeds},
+          "missing, paused or unexpected P4.1 deployment check")
+    record = load_json((folder / "receipt.json").read_bytes())
+    exact(folder / "receipt.json", record)
+    paired = record["paired"]
+    check(record["seeds"] == seeds and record["confirmation_receipt_sha256"] == approved
+          and paired["complete_pairs"] == count and not paired["excluded_pairs"]
+          and type(record["red_flag"]) is bool, "unverified P4.1 deployment check")
+    return record
 
 
 def initialize(approved):
