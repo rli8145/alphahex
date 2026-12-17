@@ -226,9 +226,9 @@ def audit_game(folder, game, plan):
 
 
 def audited_scores(folder, pairs, plan, total):
-    """Audit the complete screen cohort or the entire fixed confirmation."""
+    """Audit the complete screen cohort or an entire fixed confirmation or deployment panel."""
     stage = plan.get("stage", "screen")
-    size = COHORT_SIZE if stage == "screen" else ledger.BLOCK[1]
+    size = COHORT_SIZE if stage == "screen" else plan[stage]["block"][1]
     check(len(pairs) == size and all(len(pair) == 2 for pair in pairs), "incomplete sample")
     games = [g for pair in pairs for g in pair]
     local = Safety()
@@ -404,6 +404,39 @@ def run_confirmation(*, approved_screen_sha256):
             result = dict(**record, paired=paired, promote=paired["score_ci95"][0] > .525)
             publish(receipt, result)
             return result
+
+
+def run_deployment(*, confirmation_receipt_sha256):
+    """Fixed 24-pair 15 s deployment check after a safe completed confirmation.
+
+    Separate explicit entry point. Descriptive only: it can neither reopen the
+    confirmation block nor promote. It reads the sealed confirmation receipt it
+    binds and writes nothing inside the phase 4 ledger.
+    """
+    cpu()
+    plan = make_plan(ledger.T49)
+    root = ledger.BASE / "heldout/phase4"
+    check(not (root / "pause.json").exists(), "paused for review")
+    receipt = root / str(ledger.BLOCK[0]) / "receipt.json"
+    check(receipt.exists() and digest(receipt.read_bytes()) == confirmation_receipt_sha256,
+          "deployment requires the reviewed completed confirmation")
+    panel = plan["deployment"]
+    check(panel["block"] == [27900, 24] and panel["deadline_s"] == 15 and panel["margin_ms"] == 1000,
+          "deployment settings changed")
+    folder = ledger.BASE / "deployment"
+    start, count = panel["block"]
+    seeds = list(range(start, start + count))
+    binding = digest(encode([confirmation_receipt_sha256, digest(encode(plan))]))
+    sealed = folder / "receipt.json"
+    with pause_on_unsafe(folder, "deployment"):
+        pairs, record = sample(folder, seeds, dict(plan, stage="deployment"), binding, Safety(),
+                               verify=sealed.exists())
+    paired = arena._paired_analysis(pairs)
+    check(paired["complete_pairs"] == count and paired["excluded_pairs"] == 0, "incomplete deployment check")
+    result = dict(**record, paired=paired, red_flag=paired["score"] < .5,
+                  confirmation_receipt_sha256=confirmation_receipt_sha256, plan_sha256=digest(encode(plan)))
+    publish(sealed, result)
+    return result
 
 
 def main():

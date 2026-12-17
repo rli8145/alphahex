@@ -70,7 +70,9 @@ def write_pair(folder, seed):
 def plan():
     return dict(sha="fixture", screen=dict(deadline_s=5),
                 confirmation=dict(block=[21115, 123], deadline_s=10, margin_ms=750,
-                                  specs=["a", "b"], agents=[{"name": "a"}, {"name": "b"}]))
+                                  specs=["a", "b"], agents=[{"name": "a"}, {"name": "b"}]),
+                deployment=dict(block=[27900, 24], deadline_s=15, margin_ms=1000,
+                                specs=["a", "b"], agents=[{"name": "a"}, {"name": "b"}]))
 
 
 @pytest.fixture
@@ -274,3 +276,45 @@ def test_post_review_confirmation_only_runs_by_explicit_call(seeded, plan, upstr
     assert calls[-1] == list(range(21115, 21238))
     assert screen.run_confirmation(approved_screen_sha256=pin) == result
     assert len(calls) == 7
+
+
+def test_deployment_check_binds_completed_confirmation_and_stays_outside_ledger(seeded, plan, upstream,
+                                                                                monkeypatch):
+    calls = []
+
+    def play(folder, missing, current):
+        calls.append((current.get("stage", "screen"), list(missing)))
+        for seed in missing:
+            write_pair(folder, seed)
+
+    monkeypatch.setattr(screen, "dispatch", play)
+    monkeypatch.setattr(screen, "cpu", lambda: None)
+    monkeypatch.setattr(screen, "make_plan", lambda t49: plan)
+    base = seeded.parents[1]
+    monkeypatch.setattr(ledger, "BASE", base)
+    with pytest.raises(ValueError, match="completed confirmation"):
+        screen.run_deployment(confirmation_receipt_sha256="missing")
+    seal = screen.screen(seeded, plan)
+    screen.run_confirmation(approved_screen_sha256=ledger.digest(encode(seal)))
+    pin = ledger.digest((seeded / "21115" / "receipt.json").read_bytes())
+    with pytest.raises(ValueError, match="completed confirmation"):
+        screen.run_deployment(confirmation_receipt_sha256="wrong")
+    assert not (base / "deployment").exists()
+    ledger_files = sorted(p.relative_to(seeded) for p in seeded.rglob("*"))
+    result = screen.run_deployment(confirmation_receipt_sha256=pin)
+    assert result["paired"]["complete_pairs"] == 24 and result["red_flag"] is False
+    assert result["confirmation_receipt_sha256"] == pin
+    assert calls[-1] == ("deployment", list(range(27900, 27924)))
+    assert sorted(p.relative_to(seeded) for p in seeded.rglob("*")) == ledger_files
+    assert screen.run_deployment(confirmation_receipt_sha256=pin) == result
+    assert len(calls) == 8
+
+
+def test_deployment_check_refuses_a_paused_ledger(seeded, plan, upstream, monkeypatch):
+    monkeypatch.setattr(screen, "cpu", lambda: None)
+    monkeypatch.setattr(screen, "make_plan", lambda t49: plan)
+    monkeypatch.setattr(ledger, "BASE", seeded.parents[1])
+    (seeded / "pause.json").write_bytes(b"{}")
+    with pytest.raises(ValueError, match="paused"):
+        screen.run_deployment(confirmation_receipt_sha256="any")
+    assert not (seeded.parents[1] / "deployment").exists()
