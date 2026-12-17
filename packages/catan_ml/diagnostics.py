@@ -29,7 +29,7 @@ def corpus_card(name):
         if name in ("teacher24", "teacher96", "prior") or name.startswith("phase3-teacher-"):
             header = load_json(gzip.decompress(path.read_bytes()))["header"]
             finished += int(not header["truncated"])
-    if name in ("scale", "extra") or name.startswith(("cycle", "phase3-cycle")):
+    if name in ("scale", "extra") or name.startswith(("cycle", "phase3-cycle", "p42-cycle")):
         from .diagnostic_cache import jobs, unpack
 
         for split in doc["blocks"]:

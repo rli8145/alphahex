@@ -1,10 +1,12 @@
 """Private P4.2 formats. Old scale plans and fits cannot enter this series."""
 
+from pathlib import Path
 from typing import TypedDict
 
 from .scale_contract import CyclePlan
 
 VERSION = 1
+ROOT = Path.home() / "Downloads/catan/data/training/p42"
 PLAN_VERSION = 5
 FIT_VERSION = 5
 ACTOR_VERSION = 2

@@ -15,6 +15,7 @@ from catan_eval.arena import ML_SCALE_SEEDS
 
 from ._validation import load_json
 from .leaf import digest, load_search
+from .p42_contract import ACTOR_VERSION, HIDDEN, TRAINING
 from .recording import TrainingRecorder
 from .scale_contract import PLAN_VERSION, Teacher
 from .self_play import FULL_RATE, Actor, _collect, _validate, atomic, encode
@@ -36,6 +37,7 @@ class ScaleActor(Actor):
         self.teacher = teacher
         self.bots = {}
         parsed = parse_spec(teacher["spec"])
+        self.hidden = parsed.options.get("hidden")
         depth, breadth = teacher["depth"], teacher["breadth"]
         if teacher["spec"] == "heuristic" and teacher["manifest_sha256"] is None:
             for mode in ("full", "cheap"):
@@ -45,7 +47,10 @@ class ScaleActor(Actor):
                 self.bots[mode] = create_agent(spec, weights=DEFAULT_WEIGHTS)
             self.source = {mode: bot.describe() for mode, bot in self.bots.items()}
         else:
-            if parsed.name not in CYCLE_AGENTS + TEMPERED_AGENTS or set(parsed.options) != {"ckpt"}:
+            expected = {"ckpt"}
+            if parsed.name == "tempered-blend" and self.hidden == HIDDEN:
+                expected.add("hidden")
+            if parsed.name not in CYCLE_AGENTS + TEMPERED_AGENTS or set(parsed.options) != expected:
                 raise ValueError("only a promoted cycle agent may teach")
             path = Path(parsed.options["ckpt"])
             if digest(path) != teacher["manifest_sha256"]:
@@ -53,6 +58,11 @@ class ScaleActor(Actor):
             self.source = create_agent(teacher["spec"], allow_local_checkpoints=True).describe()
             for mode in ("full", "cheap"):
                 bot, settings = load_search(parsed.name, path)
+                if self.hidden:
+                    from catan_bots.search.hidden import variant
+
+                    bot = variant(bot, self.hidden)
+                    settings["hidden"] = self.hidden
                 if any(self.source["config"][k] != v for k, v in settings.items()):
                     raise ValueError("teacher checkpoint changed")
                 bot.iterations = teacher[mode]
@@ -61,13 +71,16 @@ class ScaleActor(Actor):
                 self.bots[mode] = bot
 
     def describe(self):
-        config = dict(version=PLAN_VERSION, rate=FULL_RATE, teacher=self.teacher, source=self.source)
-        return dict(name="scale", spec="ml:scale-v1", config=config, registry_version=AGENT_REGISTRY_VERSION,
+        version = ACTOR_VERSION if self.hidden else PLAN_VERSION
+        spec = f"ml:scale-v{version}" + (f",hidden={self.hidden}" if self.hidden else "")
+        config = dict(version=version, rate=FULL_RATE, teacher=self.teacher, source=self.source)
+        return dict(name="scale", spec=spec, config=config, registry_version=AGENT_REGISTRY_VERSION,
                     model_digest=hashlib.sha256(encode(config)).hexdigest())
 
 
 def recorder(plan, split, seed):
-    if split not in ("train", "val", "eval") or seed not in ML_SCALE_SEEDS or seed not in seeds(plan, split):
+    allocation = TRAINING if str(plan["cycle"]).startswith("p42-cycle") else ML_SCALE_SEEDS
+    if split not in ("train", "val", "eval") or seed not in allocation or seed not in seeds(plan, split):
         raise ValueError("outside scale split")
     prefix = f"scale-{plan['cycle']}"
     return TrainingRecorder(game_id=f"{prefix}-{seed}", seed=seed, board_suite=f"{prefix}-{split}")
