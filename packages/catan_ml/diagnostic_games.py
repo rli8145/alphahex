@@ -9,6 +9,7 @@ from time import perf_counter
 
 from catan_engine.replay import _engine_git_info
 
+from . import p42_contract as p42
 from .diagnostic_contract import CORPUS_VERSION, Corpus
 from .leaf import digest
 from .scale import checked
@@ -34,12 +35,22 @@ TEACHERS = {"32x6": (32, 6), "128x6": (128, 6), "128x9": (128, 9)}
 
 
 def folder(name):
+    if name.startswith("p42-cycle"):
+        return p42.ROOT / name.removeprefix("p42-")
     if name.startswith("phase3-"):
         return ROOT.parent / "phase3" / name.removeprefix("phase3-")
     return ROOT / name
 
 
 def config(name):
+    if name.startswith("p42-cycle"):
+        p = checked(folder(name) / "plan.json", p42.Plan, p42.PLAN_VERSION)
+        if (p["cycle"] not in p42.CYCLES or name != f"p42-cycle{p['cycle']}"
+                or p["protocol_sha256"] != p42.PROTOCOL
+                or not p["teacher"]["spec"].endswith(f",hidden={p42.HIDDEN}")):
+            raise ValueError("misplaced or incompatible P4.2 teacher plan")
+        return dict(cycle=name, teacher=p["teacher"],
+                    blocks={k: p["blocks"][k] for k in ("train", "val", "eval")})
     if name.startswith("phase3-teacher-"):
         key = name.removeprefix("phase3-teacher-")
         full, width = TEACHERS[key]
@@ -101,7 +112,7 @@ def collect(name, workers):
             subprocess.run(["git", "diff", "--exit-code", "--quiet", doc["revision"], sha, "--",
                             "packages/catan_bots", "packages/catan_engine", "packages/catan_eval",
                             *(f"packages/catan_ml/{f}.py" for f in (
-                                "scale_data", "self_play", "recording", "_validation"))],
+                                "scale_data", "self_play", "recording", "_validation", "p42_contract"))],
                            check=True)
     else:
         doc = Corpus(version=CORPUS_VERSION, name=name, revision=sha, workers=workers, teacher=plan["teacher"],

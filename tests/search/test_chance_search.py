@@ -375,20 +375,20 @@ def test_purchase_value_is_the_exact_expectation_when_small(opponent_visible_vp)
             assert value == pytest.approx(brute, rel=1e-12)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "Known limitation (documented): an in-tree draw child stores one conditioned hidden "
-        "re-deal, so hidden cards behind it are frozen for later moves. Exact only for the "
-        "immediate transition; re-determinizing per traversal is the ISMCTS follow-up."
-    ),
-)
-def test_hidden_cards_behind_a_draw_child_are_redealt_per_visit() -> None:
+@pytest.mark.parametrize("mode", [
+    "ismcts-v1",
+    pytest.param("chance", marks=pytest.mark.xfail(
+        strict=True,
+        reason="The unchanged chance=1 search reuses the first hidden hand behind a draw.",
+    )),
+])
+def test_hidden_cards_behind_a_draw_child_are_redealt_per_visit(mode) -> None:
     # Fixture for the ISMCTS follow-up: seat 1 at 2 of 4 VP, one old hidden card, unseen
     # {VP, Knight, Monopoly}. After it draws the Knight its old card is the VP or the
     # Monopoly 50/50 (so a following city would win half the time). Reusing the cached
     # Knight child gives the same old card on every visit (0% or 100% by seed).
     from catan_engine.dev_cards import DevCard
+    from catan_bots.search.hidden import History, redeal
 
     state = trade_heavy_state()
     state.config = replace(state.config, target_vp=4)
@@ -403,11 +403,18 @@ def test_hidden_cards_behind_a_draw_child_are_redealt_per_visit() -> None:
     try:
         node = mcts_bot._Node(state=state.clone(), player_id=0, action=buy, chance_law=_chance_law(state, buy))
         bot, rng = _bot(), random.Random(0)
+        history = History()
         holds_vp = []
         for _ in range(2000):
-            child, _created = bot._chance_step(node, 0, rng)
-            if child.state.players[1].new_dev_cards[DevCard.KNIGHT]:
-                holds_vp.append(child.state.players[1].dev_cards[DevCard.VICTORY_POINT] == 1)
+            if mode == "ismcts-v1":
+                after, _, _ = history.advance(redeal(state, 0, rng), buy, 0, rng)
+            else:
+                child, _created = bot._chance_step(node, 0, rng)
+                after = child.state
+            if after.players[1].new_dev_cards[DevCard.KNIGHT]:
+                holds_vp.append(after.players[1].dev_cards[DevCard.VICTORY_POINT] == 1)
+        if mode == "ismcts-v1":
+            assert len(history.next) == 1  # the draw is private to seat 1
         assert holds_vp
         assert sum(holds_vp) / len(holds_vp) == pytest.approx(0.5, abs=0.05)
     finally:

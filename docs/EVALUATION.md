@@ -154,6 +154,8 @@ each new held-out comparison.
 | T4.7 | 20869–20991 | Cycle one selected NN-MCTS vs model-free mcts, 123 pairs, `--deadline-s 1.5` |
 | T4.9 | 20992–23999 | NN-MCTS vs entering champion, 123 fresh pairs per qualifying cycle at 1.5 s, starting at 20992 |
 | T4.9 | 24000–24999 | Reserved exclusively for final replication vs model-free mcts, first 123 pairs at 1.5 s |
+| P4.1 | 21115–21237 | ISMCTS vs cycle 6 held-out confirmation, 123 pairs at 10 s (750 ms margin). Taken from the closed T4.9 phase 3 reservation |
+| P4.2 | 21238–22098 | ISMCTS nets vs entering champion, 123 fresh pairs per qualifying cycle at 10 s, starting at 21238 (at most seven blocks). Taken from the closed T4.9 phase 3 reservation |
 
 **`dev2` seed log.** Allocate a contiguous, non-overlapping block per task and
 record the task and inclusive range here.
@@ -194,9 +196,13 @@ record the task and inclusive range here.
 | T2.9b | 27200–27229 | `mcts` vs frozen `legacy`, 30 pairs, `--deadline-s 1.5`, before and after (final code, rule 7) |
 | T5.1 | 29000–29016 | Interrupted 1.5 s greedy panel. Discarded unread, including partial pairs. Retire the original 29000–29167 allocation |
 | T5.1 | 29200–29367 | Deferred until after phase 3. Cycle 6 vs greedy, lookahead1, legacy and mcts, respectively, 42 pairs each at 5 s |
+| P4.2 | 27230–27283 | Cycles 10–12, 18 per cycle: 12 qualifier pairs at 5 s, then 6 promotion-check pairs at 15 s |
+| P4.1 | 27300–27899 | ISMCTS vs cycle 6 sequential screen at 5 s, cohorts of 6, cap 600 |
+| P4.1 | 27900–27923 | 15 s deployment check, ISMCTS vs cycle 6, 24 pairs |
+| P4.2 | 27924–27995 | Cycles 13–16, 18 per cycle, the same split as 27230–27283 |
 
 T4.7 used 25538–25555. T4.9 holds 25556–25999 for screens and qualifiers
-and 28000–28999 for fixed-challenger tracking. T5.1 holds 29000–29999. T2.9b holds 27000–27229; its next free seed is 27230. T2.10 holds
+and 28000–28999 for fixed-challenger tracking. T5.1 holds 29000–29999. T2.9b holds 27000–27229. P4.2 and P4.1 hold 27230–27995. Non-arena P4.2 self-play uses runner seeds 4000000–4699999. T2.10 holds
 26000–26999; its next free seed is 26020.
 
 The T1.8 pilot's `greedy` and `heuristic`

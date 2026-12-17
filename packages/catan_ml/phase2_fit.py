@@ -7,6 +7,7 @@ from statistics import mean
 
 import numpy as np
 
+from . import p42_contract as p42
 from .cycle_fit import _probe_game, by_phase, rankings
 from .diagnostic_cache import jobs, prepare, unpack
 from .diagnostic_fit import SETTINGS, fit_head
@@ -56,7 +57,10 @@ def probe_support(root, plan, support, value):
     start = seeds(plan, "probe").start
     tasks = [(root, seed, reader, start + i*3) for i, seed in enumerate(seeds(plan, "eval")[:20])]
     with ProcessPoolExecutor(6) as pool:
-        results = list(pool.map(partial(_probe_game, variant="tempered-pure"), tasks))
+        probe = partial(_probe_game, variant="tempered-pure")
+        if plan["version"] == p42.PLAN_VERSION:
+            probe = partial(probe, hidden=p42.HIDDEN)
+        results = list(pool.map(probe, tasks))
     leaves = [row for group, _ in results for row in group]
     finished = [row for row in leaves if row[2] is not None]
     if not finished:
@@ -68,18 +72,23 @@ def probe_support(root, plan, support, value):
 
 
 def corpus_name(plan, cycle):
+    if plan["version"] == p42.PLAN_VERSION:
+        return f"p42-cycle{cycle}"
     return f"phase3-cycle{cycle}" if plan["version"] in (PHASE3_PLAN_VERSION, TIMED_PLAN_VERSION) else f"cycle{cycle}"
 
 
 def cycle_settings(plan, head):
-    """Apply the longer validation patience only to phase 3 policy fits from cycle 8."""
-    if head == "policy" and plan["version"] in (PHASE3_PLAN_VERSION, TIMED_PLAN_VERSION) and plan["cycle"] >= 8:
+    """Keep cycle 8's longer policy patience for subsequent fits."""
+    if (head == "policy" and plan["version"] in (PHASE3_PLAN_VERSION, TIMED_PLAN_VERSION, p42.PLAN_VERSION)
+            and plan["cycle"] >= 8):
         return dict(SETTINGS[head], epochs=150, patience=15)
     return SETTINGS[head]
 
 
 def fit_cycle(root, plan, history):
     version = PHASE3_REPORT_VERSION if plan["version"] in (PHASE3_PLAN_VERSION, TIMED_PLAN_VERSION) else PHASE2_REPORT_VERSION
+    if plan["version"] == p42.PLAN_VERSION:
+        version = p42.FIT_VERSION
     names = [corpus_name(plan, n) for n in plan["replay_cycles"]]
     prepare([names[-1]])
     corpora = [corpus_card(name) for name in names]
