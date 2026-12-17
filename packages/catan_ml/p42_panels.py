@@ -34,13 +34,23 @@ def settings(plan, candidate, stage):
     return dict(block=plan["blocks"][stage], deadline_s=deadline, margin_ms=margin, specs=specs, agents=agents)
 
 
-def check_substitutions(folder, done):
+def check_wave(folder, done):
     """Read only safety telemetry between waves. Never compute partial scores."""
     safety = panel.Safety()
+    failed = late = False
     for seed in done:
-        safety.add(load_json((folder / f"{seed}.json").read_bytes()))
+        games = load_json((folder / f"{seed}.json").read_bytes())
+        safety.add(games)
+        failed |= len(games) != 2 or any(
+            g["truncated"] is not False or g["stop_reason"] != "finished" or g["failure"]
+            or g["recorder_failure"] or not g["decisions"] for g in games)
+        late |= any(d["late_proven_win"] is not False for g in games for d in g["decisions"])
     if any(safety.fallback.values()):
         raise panel.Unsafe("deadline substitution", safety.report())
+    if failed:
+        raise panel.Unsafe("cap or failed game", safety.report())
+    if late:
+        raise panel.Unsafe("late proven win", safety.report())
 
 
 def run_panel(book, root, plan, candidate, stage, previous, *, verify=False):
@@ -65,7 +75,7 @@ def run_panel(book, root, plan, candidate, stage, previous, *, verify=False):
     check(not missing or not sealed, "incomplete sealed sample")
     with panel.pause_on_unsafe(book, stage):
         if missing:
-            check_substitutions(folder, [s for s in block if s not in missing])
+            check_wave(folder, [s for s in block if s not in missing])
             for i in range(0, len(missing), panel.WORKERS):
                 wave = missing[i:i + panel.WORKERS]
                 ledger.check_header(book)
@@ -73,7 +83,7 @@ def run_panel(book, root, plan, candidate, stage, previous, *, verify=False):
                 if stage == "confirmation":
                     ledger.reserve(book, plan, config, previous, verify=True)
                 panel.dispatch(folder, wave, context)
-                check_substitutions(folder, wave)
+                check_wave(folder, wave)
                 print(stage, len(block) - len(missing) + i + len(wave), "/", len(block), flush=True)
         pairs, record = panel.sample(folder, block, context, binding, panel.Safety(), verify=True)
     paired = arena._paired_analysis(pairs)

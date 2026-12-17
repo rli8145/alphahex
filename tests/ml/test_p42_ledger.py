@@ -158,7 +158,14 @@ def test_gate_order_and_strict_thresholds(book, monkeypatch, score, lower, stage
     assert summary["champion"]["spec"] == ("new" if decision == "promote" else plan["incumbent"])
 
 
-def test_substitution_pauses_before_next_wave_and_before_score(book, monkeypatch):
+@pytest.mark.parametrize("fault,reason", [
+    ("deadline_fallback", "deadline substitution"),
+    ("late_proven_win", "late proven win"),
+    ("truncated", "cap or failed game"),
+    ("failure", "cap or failed game"),
+    ("recorder_failure", "cap or failed game"),
+])
+def test_unsafe_wave_pauses_before_next_wave_and_before_score(book, monkeypatch, fault, reason):
     plan = p42.make_plan(10, [], {}, "a", 1)
     root = c.ROOT / "cycle10"
     root.mkdir()
@@ -170,15 +177,24 @@ def test_substitution_pauses_before_next_wave_and_before_score(book, monkeypatch
     def dispatch(folder, wave, context):
         calls.append(wave)
         for seed in wave:
-            d = dict(seat=1, phase="MAIN", latency_s=5.1, deadline_fallback=True, late_proven_win=False,
+            d = dict(seat=1, phase="MAIN", latency_s=4.1, deadline_fallback=False, late_proven_win=False,
                      gc=dict(version=1, count=0, seconds=0., events=[]))
-            (folder / f"{seed}.json").write_bytes(encode([dict(seed=seed, a_seat=0, decisions=[d])]))
+            game = dict(seed=seed, a_seat=0, decisions=[d], truncated=False, stop_reason="finished",
+                        failure=None, recorder_failure=None)
+            other = dict(game, a_seat=1, decisions=[d.copy()])
+            if fault in d:
+                d.update({fault: True}, latency_s=5.1)
+            else:
+                game[fault] = True
+            (folder / f"{seed}.json").write_bytes(encode([game, other]))
 
     monkeypatch.setattr(ledger.panel, "dispatch", dispatch)
-    with pytest.raises(ledger.panel.Unsafe, match="deadline substitution"):
+    with pytest.raises(ledger.panel.Unsafe, match=reason):
         panels.run_panel(book, root, plan, {}, "qualifier", "fit")
     assert calls == [list(range(27230, 27236))]
-    assert load_json((book / "pause.json").read_bytes())["safety"]["deadline_fallback"] == {"A": 0, "B": 6}
+    pause = load_json((book / "pause.json").read_bytes())
+    assert pause["reason"] == reason
+    assert pause["safety"]["deadline_fallback"] == {"A": 0, "B": 6 if fault == "deadline_fallback" else 0}
     with pytest.raises(ValueError, match="paused"):
         ledger.check_header(book)
 
