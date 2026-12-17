@@ -25,6 +25,9 @@ from .scale import checked, resolve, spec_for
 from .scale_contract import GC_TRACE_VERSION, PhaseTeacher
 from .scale_data import ScaleActor, directory, seeds
 
+TRAIN_GAMES = 3000
+OFFLINE_GAMES = 240  # Per offline split, independent of arena pairs.
+
 
 def model(root, manifest_sha256):
     return dict(spec=spec_for(root, "tempered-blend") + f",hidden={c.HIDDEN}", manifest_sha256=manifest_sha256)
@@ -35,7 +38,7 @@ def blocks(n, confirmations):
     check(n in c.CYCLES and 0 <= confirmations <= i, "invalid cycle or confirmation count")
     base = c.TRAINING.start + 100_000 * i
     dev = 27230 + 18*i if i < 3 else 27924 + 18*(i-3)
-    result = dict(train=[base, 3000], val=[base+20000, 240], eval=[base+30000, 240],
+    result = dict(train=[base, TRAIN_GAMES], val=[base+20000, OFFLINE_GAMES], eval=[base+30000, OFFLINE_GAMES],
                   probe=[base+40000, 60], qualifier=[dev, 12], deployment=[dev+12, 6],
                   confirmation=[c.FIRST + PAIRS*confirmations, PAIRS])
     for key in c.TIMING:
@@ -66,8 +69,8 @@ def verify_fit(root, plan):
     data = fit["dataset"]
     check(fit["version"] == c.FIT_VERSION and fit["models"] == load_models(root / "manifest.json")[2]
           and data["teacher"] == ScaleActor(plan["teacher"]).describe() and supported(fit)
-          and data["train"]["games"] == 3000 * len(plan["replay_cycles"])
-          and data["val"]["games"] == data["eval"]["games"] == 240, "unsupported or mismatched fit")
+          and data["train"]["games"] == TRAIN_GAMES * len(plan["replay_cycles"])
+          and data["val"]["games"] == data["eval"]["games"] == OFFLINE_GAMES, "unsupported or mismatched fit")
     for n, card in zip(plan["replay_cycles"], data["corpora"], strict=True):
         source = directory(c.ROOT, n)
         name = corpus_name(plan, n)
