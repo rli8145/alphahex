@@ -209,7 +209,7 @@ the two blocks above from the closed T4.9 reservation at 25556–25999.
 Skip **25766–25835**. [T4.9 cycle 9](ml/T4.9-cycle9.md) used 25800–25817
 for its time comparison. The preceding 34 seeds cannot fit a 42-seed block.
 Keep the unused cycle 7–9 deployment reservations at 25818–25835 untouched.
-Early stops do not release seeds.
+Early stops do not release seeds. Seeds 25962–25999 stay in the closed T4.9 reservation, unreleased.
 
 T4.9 holds 28000–28999 for fixed-challenger tracking. T5.1 holds 29000–29999. T2.9b holds 27000–27229. P4.2 and P4.1 hold 27230–27995. Non-arena P4.2 self-play uses runner seeds 4000000–4699999. T2.10 holds
 26000–26999; its next free seed is 26020.
@@ -293,7 +293,9 @@ outside the suites at stride 100000 for cycles 7-16. Offsets are
 0-2999 train, 20000-20239 validation, 30000-30239 offline test and
 40000-40059 continuations. Dev2 uses 25646-25765 at stride 12 for
 qualification, 28030-28209 at stride 18 for tracking and 25800-25817
-once for time scaling. Fresh heldout2 confirmations start at 21115
+once for time scaling. Phase 3 stopped at cycle 9, so its unplayed
+25682–25765 and 25836–25877 now belong to P4.2 amendment 1 (see the dev2
+log above). Fresh heldout2 confirmations start at 21115
 in blocks of 123 below 24000. Only a series with a promotion may
 use 24123-24245 once for final replication. Keep 24246-24999 sealed.
 These are reservations, not results.
