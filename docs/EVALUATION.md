@@ -187,6 +187,8 @@ record the task and inclusive range here.
 | T4.7 | 25538–25543 | cycle-pure, cycle-blend and cycle-prior vs greedy, 6 pairs each, 1.5 s |
 | T4.7 | 25544–25549 | Finalist vs lookahead1, 6 pairs, 1.5 s |
 | T4.7 | 25550–25555 | Finalist vs legacy, 6 pairs, fixed work |
+| P4.2 amendment 1 | 25682–25765 | Cycles 12 and 13 start at 25682 and 25724. Each reserves 36 qualifier pairs at 5 s followed by 6 promotion-check pairs at 15 s |
+| P4.2 amendment 1 | 25836–25961 | Cycles 14–16 start at 25836, 25878 and 25920 with the same 36 + 6 split |
 | T2.10 | 26000–26009 | T1.8 round robin, fixed work and `--deadline-s 1.5` |
 | T2.10 | 26010–26019 | `mcts`, `lookahead1` and `lookahead2` vs `greedy`, fixed work and `--deadline-s 1.5` |
 | T2.9b | 27000–27099 | `mcts` vs `greedy`, 100 pairs, `--deadline-s 0.1`, before and after (r2 GC-pause revision) |
@@ -196,13 +198,20 @@ record the task and inclusive range here.
 | T2.9b | 27200–27229 | `mcts` vs frozen `legacy`, 30 pairs, `--deadline-s 1.5`, before and after (final code, rule 7) |
 | T5.1 | 29000–29016 | Interrupted 1.5 s greedy panel. Discarded unread, including partial pairs. Retire the original 29000–29167 allocation |
 | T5.1 | 29200–29367 | Deferred until after phase 3. Cycle 6 vs greedy, lookahead1, legacy and mcts, respectively, 42 pairs each at 5 s |
-| P4.2 | 27230–27283 | Cycles 10–12, 18 per cycle: 12 qualifier pairs at 5 s, then 6 promotion-check pairs at 15 s |
+| P4.2 | 27230–27265 | Cycles 10 and 11 each reserve 12 qualifier pairs at 5 s followed by 6 promotion-check pairs at 15 s |
+| P4.2 | 27266–27283 | Original cycle 12 reservation superseded by amendment 1 |
 | P4.1 | 27300–27899 | ISMCTS vs cycle 6 sequential screen at 5 s, cohorts of 6, cap 600 |
 | P4.1 | 27900–27923 | 15 s deployment check, ISMCTS vs cycle 6, 24 pairs |
-| P4.2 | 27924–27995 | Cycles 13–16, 18 per cycle, the same split as 27230–27283 |
+| P4.2 | 27924–27995 | Original cycles 13–16 reservation superseded by amendment 1 |
 
-T4.7 used 25538–25555. T4.9 holds 25556–25999 for screens and qualifiers
-and 28000–28999 for fixed-challenger tracking. T5.1 holds 29000–29999. T2.9b holds 27000–27229. P4.2 and P4.1 hold 27230–27995. Non-arena P4.2 self-play uses runner seeds 4000000–4699999. T2.10 holds
+T4.7 used 25538–25555. [P4.2 amendment 1](ml/P4.2-amendment-1.md) takes
+the two blocks above from the closed T4.9 reservation at 25556–25999.
+Skip **25766–25835**. [T4.9 cycle 9](ml/T4.9-cycle9.md) used 25800–25817
+for its time comparison. The preceding 34 seeds cannot fit a 42-seed block.
+Keep the unused cycle 7–9 deployment reservations at 25818–25835 untouched.
+Early stops do not release seeds.
+
+T4.9 holds 28000–28999 for fixed-challenger tracking. T5.1 holds 29000–29999. T2.9b holds 27000–27229. P4.2 and P4.1 hold 27230–27995. Non-arena P4.2 self-play uses runner seeds 4000000–4699999. T2.10 holds
 26000–26999; its next free seed is 26020.
 
 The T1.8 pilot's `greedy` and `heuristic`
