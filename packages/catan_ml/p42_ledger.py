@@ -133,13 +133,36 @@ def opened():
         yield book, header, inventory(book)
 
 
+def look_decision(count, score):
+    """Only cumulative, audited amendment 1 boundaries admit a decision."""
+    check(count in c.LOOKS and 0 <= score <= 1, "invalid qualifier look")
+    if count == c.LOOKS[-1]:
+        return "qualify" if score > .525 else "retain"
+    return "retain" if score <= {12: .40, 24: .45}[count] else "continue"
+
+
+def qualified(plan, receipt):
+    score = receipt["paired"]["score"]
+    if plan["cycle"] < c.AMENDMENT_START:
+        return score > .525
+    looks = receipt.get("looks", [])
+    check(receipt.get("version") == c.QUALIFIER_VERSION and 0 < len(looks) <= len(c.LOOKS)
+          and [item["pairs"] for item in looks] == list(c.LOOKS[:len(looks)])
+          and all(item["decision"] == look_decision(item["pairs"], item["score"]) for item in looks)
+          and all(item["decision"] == "continue" for item in looks[:-1])
+          and looks[-1]["decision"] != "continue" and looks[-1]["score"] == score
+          and looks[-1]["pairs"] == receipt["paired"]["complete_pairs"] and not receipt["paired"]["excluded_pairs"],
+          "invalid qualifier evidence")
+    return looks[-1]["decision"] == "qualify"
+
+
 def reserve(book, plan, settings, previous, *, verify):
     """Bind the exact qualified candidate, both identities and the preceding receipt."""
     check_header(book)
     exact(book / "plans" / f"{plan['cycle']}.json", plan)
     cycle_root = c.ROOT / f"cycle{plan['cycle']}"
     qualifier = (cycle_root / "qualifier/receipt.json").read_bytes()
-    check(digest(qualifier) == previous and load_json(qualifier)["paired"]["score"] > .525,
+    check(digest(qualifier) == previous and qualified(plan, load_json(qualifier)),
           "missing or changed qualifying evidence")
     stage = "confirmation"
     binding = dict(plan, qualifier_sha256=previous)

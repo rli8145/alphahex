@@ -1,4 +1,6 @@
-"""Fixed-sample P4.2 gates using P4.1 workers, safety checks and replay audits."""
+"""P4.2 gates using P4.1 workers, safety checks and replay audits."""
+
+from statistics import mean
 
 from catan_bots.search import p41_screen as panel
 from catan_bots.search.p41_ledger import check, entries, exact, publish
@@ -53,42 +55,86 @@ def check_wave(folder, done):
         raise panel.Unsafe("late proven win", safety.report())
 
 
-def run_panel(book, root, plan, candidate, stage, previous, *, verify=False):
-    config = settings(plan, candidate, stage)
-    block = list(seeds(plan, stage))
-    binding = ledger.pin([plan, candidate, stage, config, previous])
+def _sample(book, folder, plan, stage, config, binding, total, *, verify, previous=None):
+    """Dispatch missing waves within one fixed panel or one qualifier group."""
+    start, count = config["block"]
+    block = list(range(start, start + count))
     context = dict(sha=plan["sha"], stage=stage, **{stage: config})
     schedule = dict(version=panel.VERSION, seeds=block, previous_sha256=binding)
-    if stage == "confirmation":
-        folder = ledger.reserve(book, plan, config, previous, verify=verify)
-    else:
-        folder = root / stage
-        if not folder.exists() and not verify:
-            folder.mkdir()
-    receipt = folder / "receipt.json"
-    sealed = receipt.is_file()
-    check(not verify or sealed, "missing sealed panel")
-    if not entries(folder) and not verify:
+    if not verify and not folder.exists():
+        folder.mkdir()
+    if not verify and not entries(folder):
         publish(folder / "schedule.json", schedule)
     exact(folder / "schedule.json", schedule)
     missing = panel.inventory(folder, block)
-    check(not missing or not sealed, "incomplete sealed sample")
-    with panel.pause_on_unsafe(book, stage):
-        if missing:
-            check_wave(folder, [s for s in block if s not in missing])
-            for i in range(0, len(missing), panel.WORKERS):
-                wave = missing[i:i + panel.WORKERS]
-                ledger.check_header(book)
-                exact(book / "plans" / f"{plan['cycle']}.json", plan)
-                if stage == "confirmation":
-                    ledger.reserve(book, plan, config, previous, verify=True)
-                panel.dispatch(folder, wave, context)
-                check_wave(folder, wave)
-                print(stage, len(block) - len(missing) + i + len(wave), "/", len(block), flush=True)
-        pairs, record = panel.sample(folder, block, context, binding, panel.Safety(), verify=True)
+    check(not missing or not verify, "incomplete sealed sample")
+    if missing:
+        check_wave(folder, [s for s in block if s not in missing])
+        for i in range(0, len(missing), panel.WORKERS):
+            wave = missing[i:i + panel.WORKERS]
+            ledger.check_header(book)
+            exact(book / "plans" / f"{plan['cycle']}.json", plan)
+            if stage == "confirmation":
+                ledger.reserve(book, plan, config, previous, verify=True)
+            panel.dispatch(folder, wave, context)
+            check_wave(folder, wave)
+            print(stage, len(block) - len(missing) + i + len(wave), "/", len(block), flush=True)
+    return panel.sample(folder, block, context, binding, total, verify=True)
+
+
+def _paired(pairs):
     paired = arena._paired_analysis(pairs)
-    check(paired["complete_pairs"] == len(block) and not paired["excluded_pairs"], "incomplete panel")
-    result = dict(**record, paired=paired, settings=config)
+    check(paired["complete_pairs"] == len(pairs) and not paired["excluded_pairs"], "incomplete panel")
+    return paired
+
+
+def _qualifier(book, folder, plan, config, binding, *, verify):
+    """Rebuild each look from its journals before allowing the next group."""
+    if not verify and not folder.exists():
+        folder.mkdir()
+    names = entries(folder) - {"receipt.json"}
+    check(names == {str(n) for n in c.LOOKS[:len(names)]}, "unexpected qualifier group or gap")
+    block = list(seeds(plan, "qualifier"))
+    check(len(block) == c.LOOKS[-1], "wrong qualifier size")
+    total = panel.Safety()
+    pairs, scores, looks = [], [], []
+    previous = binding
+    for count in c.LOOKS:
+        group = folder / str(count)
+        receipt = group / "receipt.json"
+        sealed = receipt.is_file()
+        check(sealed or (not verify and len(names) <= len(looks) + 1), "missing sealed group")
+        part = dict(config, block=[block[len(pairs)], count - len(pairs)])
+        batch, record = _sample(book, group, plan, "qualifier", part, previous, total, verify=sealed)
+        pairs.extend(batch)
+        scores.extend(record["pair_scores"])
+        check(len(scores) == len(pairs) == count, "incomplete qualifier look")
+        score = mean(scores)
+        decision = ledger.look_decision(count, score)
+        (exact if sealed else publish)(receipt, record)
+        previous = ledger.pin(record)
+        looks.append(c.Look(pairs=count, score=score, decision=decision, group_sha256=previous))
+        if decision != "continue":
+            check(len(names) <= len(looks), "dispatch past stopping look")
+            return c.Qualifier(version=c.QUALIFIER_VERSION, previous_sha256=binding, settings=config,
+                               looks=looks, paired=_paired(pairs), safety=total.report())
+
+
+def run_panel(book, root, plan, candidate, stage, previous, *, verify=False):
+    config = settings(plan, candidate, stage)
+    binding = ledger.pin([plan, candidate, stage, config, previous])
+    folder = (ledger.reserve(book, plan, config, previous, verify=verify)
+              if stage == "confirmation" else root / stage)
+    receipt = folder / "receipt.json"
+    sealed = receipt.is_file()
+    check(not verify or sealed, "missing sealed panel")
+    with panel.pause_on_unsafe(book, stage):
+        if stage == "qualifier" and plan["cycle"] >= c.AMENDMENT_START:
+            result = _qualifier(book, folder, plan, config, binding, verify=sealed)
+        else:
+            pairs, record = _sample(book, folder, plan, stage, config, binding, panel.Safety(),
+                                    verify=sealed, previous=previous)
+            result = dict(**record, paired=_paired(pairs), settings=config)
     (exact if sealed else publish)(receipt, result)
     return result
 
@@ -102,7 +148,7 @@ def evaluate(book, root, plan, fit_sha, candidate, prior_streak, *, verify=False
     deployed = (root / "deployment").exists()
     qualifier = run_panel(book, root, plan, candidate, "qualifier", fit_sha,
                           verify=verify or claimed or deployed)
-    qualified = qualifier["paired"]["score"] > .525
+    qualified = ledger.qualified(plan, qualifier)
     check(qualified or not claimed, "claim after qualifier miss")
     if through == "qualifier" and qualified:
         return qualifier

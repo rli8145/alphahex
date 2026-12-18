@@ -4,7 +4,7 @@ import pytest
 
 pytest.importorskip("torch")
 
-from catan_ml import heldout, p42, p42_contract as c, p42_ledger as ledger, p42_panels as panels
+from catan_ml import heldout, p42, p42_contract as c, p42_ledger as ledger, p42_panels as panels, phase2_fit
 from catan_ml._validation import load_json
 from catan_ml.self_play import encode
 
@@ -49,6 +49,62 @@ def upstream(monkeypatch):
                  paired=dict(complete_pairs=24, excluded_pairs=0, score=.6))
     (deployed / "receipt.json").write_bytes(encode(check))
     return root, ledger.pin(receipt)
+
+
+def test_original_genesis_and_v5_plans_chain_into_amendment(monkeypatch):
+    _, pin = upstream(monkeypatch)
+    book = c.ROOT / "heldout"
+    for name in ("plans", "claims", "results"):
+        (book / name).mkdir(parents=True)
+    (book / "lock").touch()
+    header = ledger.genesis(pin)
+    protocol = "f239568d071596b02c35161d3fb82d58b8d0d681176c71bcdf5ce440e7506e8d"
+    assert header["protocol_sha256"] == protocol and header["version"] == 1
+    ledger.publish(book / "genesis.json", header)
+    champion = p42.model(ledger.prior.T49 / "phase2/cycle6", ledger.CHAMPION_PIN)
+    history = []
+    for n, base, dev in [(10, 4000000, 27230), (11, 4100000, 27248)]:
+        # Construct the pre-amendment bytes independently of the new plan builder.
+        old = dict(version=5, cycle=n, sha="old", started_ns=n, protocol_sha256=protocol,
+                   previous_sha256=ledger.pin(history[-1] if history else header),
+                   environment=dict(python=p42.platform.python_version(), torch=str(p42.torch.__version__),
+                                    numpy=p42.numpy.__version__, registry=p42.AGENT_REGISTRY_VERSION,
+                                    suite=p42.arena.SUITE_VERSION, arena=p42.arena.ARENA_REPORT_VERSION,
+                                    gc_trace=p42.GC_TRACE_VERSION, threads=1, device="cpu", target_vp=15,
+                                    max_turns=300, max_actions=60000),
+                   timing=dict(qualifier=[5, 500], confirmation=[10, 750], deployment=[15, 1000]),
+                   teacher=dict(**champion, full=90, depth=6, breadth=9, cheap=1, cheap_depth=1, cheap_breadth=4),
+                   incumbent=champion["spec"], gen_workers=10, panel_workers=6,
+                   blocks=dict(train=[base, 3000], val=[base+20000, 240], eval=[base+30000, 240],
+                               probe=[base+40000, 60], qualifier=[dev, 12], deployment=[dev+12, 6],
+                               confirmation=[21238, 123]), replay_cycles=list(range(10, n+1)))
+        path = book / f"plans/{n}.json"
+        ledger.publish(path, old)
+        root = c.ROOT / f"cycle{n}"
+        root.mkdir()
+        ledger.publish(root / "plan.json", old)
+        saved = p42.checked(path, *c.plan_schema(n))
+        plan = p42.make_plan(n, history, ledger.check_header(book), saved["sha"], saved["started_ns"])
+        ledger.exact(path, plan)
+        ledger.exact(root / "plan.json", plan)
+        history.append(dict(champion=champion, confirmation=None, consecutive_retains=n-9, plan_sha256=ledger.pin(plan)))
+
+    amended = p42.make_plan(12, history, ledger.check_header(book), "new", 12)
+    assert amended["version"] == 6 and amended["amendment_sha256"] == c.AMENDMENT
+    assert amended["protocol_sha256"] == protocol and amended["previous_sha256"] == ledger.pin(history[-1])
+    assert phase2_fit.cycle_settings(amended, "policy") == phase2_fit.cycle_settings(old, "policy")
+    path = c.ROOT / "cycle12/plan.json"
+    path.parent.mkdir()
+    ledger.publish(path, amended)
+    names = [phase2_fit.corpus_name(amended, n) for n in amended["replay_cycles"]]
+    assert names == ["p42-cycle11", "p42-cycle12"]
+    assert [p42.games.config(name)["blocks"]["train"][0] for name in names] == [4100000, 4200000]
+    path.write_bytes(encode(dict(amended, amendment_sha256="changed")))
+    with pytest.raises(ValueError, match="incompatible"):
+        p42.games.config(names[-1])
+    monkeypatch.setattr(c, "AMENDMENT", "wrong")
+    with pytest.raises(ValueError, match="amendment changed"):
+        p42.make_plan(12, history, header, "new", 12)
 
 
 @pytest.mark.parametrize("bad", ["claim", "seal", "plan", "orphan", "pin", "receipt", "pause",
@@ -170,7 +226,7 @@ def test_unsafe_wave_pauses_before_next_wave_and_before_score(book, monkeypatch,
     root = c.ROOT / "cycle10"
     root.mkdir()
     ledger.publish(book / "plans/10.json", plan)
-    monkeypatch.setattr(panels, "settings", lambda *a: {})
+    monkeypatch.setattr(panels, "settings", lambda p, a, s: dict(block=p["blocks"][s]))
     monkeypatch.setattr(ledger.panel, "sample", lambda *a, **kw: pytest.fail("scored incomplete sample"))
     calls = []
 
@@ -271,3 +327,165 @@ def test_deployment_red_flag_is_bound_but_does_not_block(monkeypatch):
     (deployed / "receipt.json").write_bytes(encode(dict(record, red_flag=True)))
     flagged = ledger.genesis(pin)
     assert flagged["previous_sha256"] != clean["previous_sha256"]
+
+
+@pytest.mark.parametrize("count,threshold,above", [(12, .40, "continue"), (24, .45, "continue"), (36, .525, "qualify")])
+def test_exact_amended_thresholds(count, threshold, above):
+    # The exact thresholds are not attainable on the discrete pair-score grid.
+    assert ledger.look_decision(count, threshold) == "retain"
+    assert ledger.look_decision(count, threshold + 1e-10) == above
+    with pytest.raises(ValueError, match="invalid qualifier look"):
+        ledger.look_decision(count - 1, .9)
+
+
+@pytest.fixture
+def qualifier(book, monkeypatch):
+    """Exercise real inventory, telemetry, paired scoring and receipts with synthetic journals."""
+    history = [dict(champion=dict(spec="champ", manifest_sha256="pin"), confirmation=None,
+                    consecutive_retains=i) for i in (1, 2)]
+    plan = p42.make_plan(12, history, {}, "new", 1)
+    ledger.publish(book / "plans/12.json", plan)
+    monkeypatch.setattr(panels, "settings", lambda p, a, s: dict(block=p["blocks"][s], deadline_s=5, margin_ms=500))
+    monkeypatch.setattr(ledger.panel, "audit_game", lambda folder, game, context: ledger.pin(game))
+    start = plan["blocks"]["qualifier"][0]
+    dispatched, scored = [], []
+    wins = [24, 24, 24]
+    interrupt = set()
+
+    def dispatch(folder, wave, context):
+        end = int(folder.name)
+        assert context["qualifier"]["block"] == [start + end - 12, 12]
+        assert len(wave) <= 6 and all(start + end - 12 <= s < start + end for s in wave)
+        for seed in wave:
+            if seed in interrupt:
+                raise InterruptedError
+            dispatched.append(seed)
+            group, index = divmod(seed - start, 12)
+            d = dict(seat=0, phase="MAIN", latency_s=4., deadline_fallback=False, late_proven_win=False,
+                     telemetry_error=None, gc=dict(version=1, count=0, seconds=0., events=[]))
+            pair = [dict(seed=seed, a_seat=a, winner=a if 2*index+a < wins[group] else 1-a,
+                         decisions=[d], truncated=False, stop_reason="finished", failure=None, recorder_failure=None)
+                    for a in (0, 1)]
+            ledger.publish(folder / f"{seed}.json", pair)
+
+    original = ledger.arena._game_score
+
+    def score(game):
+        # Even the first individual score must wait for the entire group.
+        boundary = ((game["seed"] - start) // 12 + 1) * 12
+        assert set(range(start, start + boundary)) <= set(dispatched)
+        scored.append(game["seed"])
+        return original(game)
+
+    monkeypatch.setattr(ledger.panel, "dispatch", dispatch)
+    monkeypatch.setattr(ledger.arena, "_game_score", score)
+    root = c.ROOT / "cycle12"
+    root.mkdir()
+
+    def run(*, verify=False):
+        return panels.run_panel(book, root, plan, {}, "qualifier", "fit", verify=verify)
+
+    return run, plan, root, dispatched, scored, wins, interrupt
+
+
+@pytest.mark.parametrize("counts,decisions", [
+    ([9, 24, 24], ["retain"]),
+    ([12, 9, 24], ["continue", "retain"]),
+    ([24, 0, 13], ["continue", "continue", "retain"]),
+    ([10, 12, 16], ["continue", "continue", "qualify"]),
+])
+def test_audited_amended_looks(qualifier, counts, decisions):
+    run, plan, root, dispatched, scored, wins, _ = qualifier
+    wins[:] = counts
+    result = run()
+    assert result["version"] == 2 and [look["decision"] for look in result["looks"]] == decisions
+    n = len(decisions) * 12
+    assert result["paired"]["complete_pairs"] == n
+    for i, look in enumerate(result["looks"], 1):
+        assert look["pairs"] == i * 12 and look["score"] == sum(counts[:i]) / (i * 24)
+        path = root / f"qualifier/{i*12}/receipt.json"
+        assert look["group_sha256"] == ledger.digest(path.read_bytes())
+    assert ledger.qualified(plan, result) == (decisions[-1] == "qualify")
+    assert run(verify=True) == result
+    assert dispatched == list(range(25682, 25682+n)) and set(scored) == set(dispatched)
+    if n < 36:
+        (root / f"qualifier/{n+12}").mkdir()
+        with pytest.raises(ValueError, match="past stopping"):
+            run(verify=True)
+    else:
+        with pytest.raises(ValueError, match="qualifier evidence"):
+            ledger.qualified(plan, dict(result, looks=result["looks"][:1]))
+
+
+def test_resume_amended_qualifier(qualifier, book):
+    run, plan, root, dispatched, scored, wins, interrupt = qualifier
+    wins[:] = [12, 12, 14]
+    interrupt.add(25682 + 17)
+    with pytest.raises(InterruptedError):
+        run()
+    assert dispatched == list(range(25682, 25682+17))
+    assert set(scored) == set(dispatched[:12])
+    first = (root / "qualifier/12/receipt.json").read_bytes()
+    interrupt.clear()
+    resumed = run()
+    assert dispatched == list(range(25682, 25682+36))
+    assert (root / "qualifier/12/receipt.json").read_bytes() == first
+    assert run(verify=True) == resumed
+    other = c.ROOT / "uninterrupted"
+    other.mkdir()
+    dispatched.clear()
+    fresh = panels.run_panel(book, other, plan, {}, "qualifier", "fit")
+    assert encode(resumed) == encode(fresh)
+    (root / "qualifier/24/receipt.json").unlink()
+    with pytest.raises(ValueError, match="missing sealed group"):
+        run()
+
+
+def test_amended_unsafe_second_group_pauses_before_score(qualifier, book):
+    run, plan, root, dispatched, scored, _, interrupt = qualifier
+    interrupt.add(25682 + 13)
+    with pytest.raises(InterruptedError):
+        run()
+    path = root / "qualifier/24/25694.json"
+    pair = load_json(path.read_bytes())
+    pair[0]["decisions"][0]["deadline_fallback"] = True
+    path.write_bytes(encode(pair))
+    interrupt.clear()
+    with pytest.raises(ledger.panel.Unsafe, match="deadline substitution"):
+        panels.evaluate(book, root, plan, "fit", {}, 2)
+    assert len(dispatched) == 13 and set(scored) == set(dispatched[:12])
+    assert (book / "pause.json").is_file() and not (root / "qualifier/receipt.json").exists()
+    assert not ledger.entries(book / "claims") and not ledger.entries(book / "results")
+
+
+def test_futility_counts_as_one_retention_and_never_claims(qualifier, book):
+    _, plan, root, dispatched, _, wins, _ = qualifier
+    wins[:] = [9, 24, 24]
+    summary = panels.evaluate(book, root, plan, "fit", {}, 2)
+    assert summary["decision"] == "retain" and summary["consecutive_retains"] == 3
+    assert summary["confirmation"] is summary["deployment"] is None
+    assert len(dispatched) == 12 and not ledger.entries(book / "claims")
+
+
+def test_legacy_receipt_remains_fixed_sample(book, monkeypatch):
+    plan = p42.make_plan(10, [], {}, "old", 1)
+    config = dict(block=[27230, 12], deadline_s=5, margin_ms=500)
+    binding = ledger.pin([plan, {}, "qualifier", config, "fit"])
+    root = c.ROOT / "cycle10"
+    folder = root / "qualifier"
+    folder.mkdir(parents=True)
+    block = list(range(27230, 27242))
+    schedule = dict(version=1, seeds=block, previous_sha256=binding)
+    ledger.publish(folder / "schedule.json", schedule)
+    for s in block:
+        pair = [dict(seed=s, a_seat=a, winner=0, failure=None) for a in (0, 1)]
+        ledger.publish(folder / f"{s}.json", pair)
+    scores = [.5] * 12
+    journals = [ledger.digest((folder / f"{s}.json").read_bytes()) for s in block]
+    paired = ledger.arena._paired_analysis([load_json((folder / f"{s}.json").read_bytes()) for s in block])
+    old = dict(**schedule, pair_scores=scores, safety={}, journals=journals, replays=[],
+               paired=paired, settings=config)
+    ledger.publish(folder / "receipt.json", old)
+    monkeypatch.setattr(panels, "settings", lambda *a: config)
+    monkeypatch.setattr(ledger.panel, "audited_scores", lambda *a: (scores, {}, []))
+    assert panels.run_panel(book, root, plan, {}, "qualifier", "fit", verify=True) == old

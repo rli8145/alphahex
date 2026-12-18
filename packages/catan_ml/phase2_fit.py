@@ -58,7 +58,7 @@ def probe_support(root, plan, support, value):
     tasks = [(root, seed, reader, start + i*3) for i, seed in enumerate(seeds(plan, "eval")[:20])]
     with ProcessPoolExecutor(6) as pool:
         probe = partial(_probe_game, variant="tempered-pure")
-        if plan["version"] == p42.PLAN_VERSION:
+        if plan["version"] in p42.PLAN_VERSIONS:
             probe = partial(probe, hidden=p42.HIDDEN)
         results = list(pool.map(probe, tasks))
     leaves = [row for group, _ in results for row in group]
@@ -72,14 +72,14 @@ def probe_support(root, plan, support, value):
 
 
 def corpus_name(plan, cycle):
-    if plan["version"] == p42.PLAN_VERSION:
+    if plan["version"] in p42.PLAN_VERSIONS:
         return f"p42-cycle{cycle}"
     return f"phase3-cycle{cycle}" if plan["version"] in (PHASE3_PLAN_VERSION, TIMED_PLAN_VERSION) else f"cycle{cycle}"
 
 
 def cycle_settings(plan, head):
     """Keep cycle 8's longer policy patience for subsequent fits."""
-    if (head == "policy" and plan["version"] in (PHASE3_PLAN_VERSION, TIMED_PLAN_VERSION, p42.PLAN_VERSION)
+    if (head == "policy" and plan["version"] in (PHASE3_PLAN_VERSION, TIMED_PLAN_VERSION, *p42.PLAN_VERSIONS)
             and plan["cycle"] >= 8):
         return dict(SETTINGS[head], epochs=150, patience=15)
     return SETTINGS[head]
@@ -87,7 +87,7 @@ def cycle_settings(plan, head):
 
 def fit_cycle(root, plan, history):
     version = PHASE3_REPORT_VERSION if plan["version"] in (PHASE3_PLAN_VERSION, TIMED_PLAN_VERSION) else PHASE2_REPORT_VERSION
-    if plan["version"] == p42.PLAN_VERSION:
+    if plan["version"] in p42.PLAN_VERSIONS:
         version = p42.FIT_VERSION
     names = [corpus_name(plan, n) for n in plan["replay_cycles"]]
     prepare([names[-1]])
