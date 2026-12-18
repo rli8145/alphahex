@@ -44,9 +44,11 @@ def folder(name):
 
 def config(name):
     if name.startswith("p42-cycle"):
-        p = checked(folder(name) / "plan.json", p42.Plan, p42.PLAN_VERSION)
+        cycle = int(name.removeprefix("p42-cycle"))
+        p = checked(folder(name) / "plan.json", *p42.plan_schema(cycle))
         if (p["cycle"] not in p42.CYCLES or name != f"p42-cycle{p['cycle']}"
                 or p["protocol_sha256"] != p42.PROTOCOL
+                or (cycle >= p42.AMENDMENT_START and p["amendment_sha256"] != p42.AMENDMENT)
                 or not p["teacher"]["spec"].endswith(f",hidden={p42.HIDDEN}")):
             raise ValueError("misplaced or incompatible P4.2 teacher plan")
         return dict(cycle=name, teacher=p["teacher"],

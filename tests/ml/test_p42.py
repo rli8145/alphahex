@@ -224,9 +224,15 @@ def test_recorded_corpus_through_fit_and_hidden_probe(plan, monkeypatch):
 
 def test_disjoint_allocations():
     used = set(range(25000, 27230)) | set(range(27300, 27924)) | set(range(28000, 30000))
+    # Only these closed T4.9 reservations are released. In particular the
+    # cycle 9 time comparison at 25800–25817 stays off limits.
+    used.difference_update(range(25682, 25766), range(25836, 25962))
     used |= set(range(20000, 21238)) | set(range(24000, 25000))
     for i, n in enumerate(c.CYCLES):
         blocks = p42.blocks(n, i)
+        dev = [27230, 27248, 25682, 25724, 25836, 25878, 25920][i]
+        size = 12 if n <= 11 else 36
+        assert blocks["qualifier"] == [dev, size] and blocks["deployment"] == [dev + size, 6]
         assert [blocks[k][1] for k in ("train", "val", "eval")] == [3000, 240, 240]
         for name, (start, count) in blocks.items():
             block = seeds({"blocks": blocks}, name)

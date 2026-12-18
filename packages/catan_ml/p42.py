@@ -37,9 +37,14 @@ def blocks(n, confirmations):
     i = n - c.CYCLES.start
     check(n in c.CYCLES and 0 <= confirmations <= i, "invalid cycle or confirmation count")
     base = c.TRAINING.start + 100_000 * i
-    dev = 27230 + 18*i if i < 3 else 27924 + 18*(i-3)
+    if n < c.AMENDMENT_START:
+        dev, count = 27230 + 18*i, 12
+    else:
+        # Skip 25766–25835, including the T4.9 cycle 9 time comparison.
+        dev = (25682, 25724, 25836, 25878, 25920)[n - c.AMENDMENT_START]
+        count = c.LOOKS[-1]
     result = dict(train=[base, TRAIN_GAMES], val=[base+20000, OFFLINE_GAMES], eval=[base+30000, OFFLINE_GAMES],
-                  probe=[base+40000, 60], qualifier=[dev, 12], deployment=[dev+12, 6],
+                  probe=[base+40000, 60], qualifier=[dev, count], deployment=[dev+count, 6],
                   confirmation=[c.FIRST + PAIRS*confirmations, PAIRS])
     for key in c.TIMING:
         suite = "heldout2" if key == "confirmation" else "dev2"
@@ -56,7 +61,13 @@ def make_plan(n, history, header, sha, started_ns):
                        registry=AGENT_REGISTRY_VERSION, suite=arena.SUITE_VERSION, arena=arena.ARENA_REPORT_VERSION,
                        gc_trace=GC_TRACE_VERSION, threads=1, device="cpu", target_vp=15,
                        max_turns=300, max_actions=60000)
-    return c.Plan(version=c.PLAN_VERSION, cycle=n, sha=sha, started_ns=started_ns,
+    schema, version = c.plan_schema(n)
+    amendment = {}
+    if n >= c.AMENDMENT_START:
+        path = Path(__file__).resolve().parents[2] / "docs/ml/P4.2-amendment-1.md"
+        check(prior.digest(path.read_bytes().replace(b"\r\n", b"\n")) == c.AMENDMENT, "amendment changed")
+        amendment = dict(amendment_sha256=c.AMENDMENT)
+    return schema(version=version, cycle=n, sha=sha, started_ns=started_ns, **amendment,
                   protocol_sha256=c.PROTOCOL, previous_sha256=ledger.pin(history[-1] if history else header),
                   environment=environment, timing={k: list(v) for k, v in c.TIMING.items()},
                   teacher=teacher, incumbent=teacher["spec"], gen_workers=10, panel_workers=p41_screen.WORKERS,
@@ -114,7 +125,7 @@ def run(n, through=None):
             result = book / "results" / name
             sealed = result.is_file()
             if path.exists():
-                saved = checked(path, c.Plan, c.PLAN_VERSION)
+                saved = checked(path, *c.plan_schema(cycle))
                 plan = make_plan(cycle, history, header, saved["sha"] if sealed else sha, saved["started_ns"])
                 exact(path, plan)
                 exact(root / "plan.json", plan)
