@@ -301,7 +301,8 @@ def create_agent(
             player = partial(_choose_sampled_search, bot.choose_action)
         digest = _digest({"registry_version": AGENT_REGISTRY_VERSION, "name": name, "config": settings})
         return _RegisteredAgent(name, spec, str(parsed), settings, player, _model_digest=digest,
-                                _search_bot=bot, _forwards_deadline=True)
+                                _search_bot=bot, _forwards_deadline=True,
+                                _handles_expired_deadline=settings.get("workers", 1) > 1)
     exploration = asdict(search_options) if search_options is not None else {}
     if name in {"heuristic", "mcts", "optimal"}:
         settings = {}
@@ -487,6 +488,11 @@ class _RegisteredAgent:
             return None
         read_info = getattr(self._search_bot, "last_decision_info", None)
         info = deepcopy(read_info() or {}) if read_info is not None else {}
+        # A clock can expire before dispatch, even before determinization.
+        # Preserve the audit signal without inventing worker iteration counts.
+        if (self._config.get("workers", 1) > 1 and info.get("stopped_by_deadline")
+                and "worker_iterations" not in info):
+            info["parallel_fallback"] = True
         if "policy_distribution" in info:
             # One snapshot from the bot: timing and policy of the same decision.
             if info["policy_distribution"] is None:
