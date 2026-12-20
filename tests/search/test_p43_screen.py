@@ -292,7 +292,7 @@ def test_pause_before_score_and_no_more_dispatch(gate_run, fault, monkeypatch, c
         assert case.calls[2:4] == ["warm", (10000, 0)]
     assert (10001, 0) not in case.calls
     pause = (case.root / "pause.json").read_bytes()
-    assert load_json(pause)["stage"] == "screen"
+    assert load_json(pause)["stage"] == "screen" and load_json(pause)["version"] == gate.VERSION == 2
     with pytest.raises(ValueError, match="paused"):
         gate.run(case.root, case.plan, "screen")
     captured = capsys.readouterr()
@@ -320,9 +320,9 @@ def test_v2_partial_pool_is_allowed_but_unsearched_pool_pauses():
 
     # One late worker: five searched roots still make a real, weaker search.
     assert gate.inspect_decision("A", "SETUP_ROAD", info([3, None, 3, 3, 3, 3], 5, 15), None) == 15
-    # A timely static preview (zero iterations) still counts as a returned root.
-    assert gate.inspect_decision("A", "SETUP_ROAD", info([0, 4, 4, 4, 4, 4], 6, 20), None) == 20
     for counts, returned, iterations in [
+        ([0, 4, 4, 4, 4, 4], 6, 20),           # a static-only root could steer the choice
+        ([0, None, None, None, None, 10], 2, 10),
         ([None] * 6, 0, 0),                    # no searched root
         ([0] * 6, 6, 0),                       # only static previews
         ([3, None, 3, 3, 3, 3], 6, 15),        # count disagrees with non-null entries
@@ -337,9 +337,10 @@ def test_v2_receipt_reports_partial_pools():
     safety = gate.Safety()
     safety.times = {"A": [1.], "B": [1.]}
     safety.returned.update({6: 98, 5: 2})
+    safety.restarts = 1
     report = safety.report()["workers_returned"]
     assert report["histogram"] == {"5": 2, "6": 98}
-    assert report["partial"] == 2 and report["partial_share"] == .02
+    assert report["partial"] == 2 and report["partial_share"] == .02 and report["restarts"] == 1
 
 
 def test_blind_resume_bootstrap_and_bound_deployment(gate_run, capsys):

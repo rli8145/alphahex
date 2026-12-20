@@ -36,7 +36,7 @@ from .world_probe import PIN
 
 VERSION = 2
 BASE = REPO / "data/training/p43-v2"  # v1 stays paused under data/training/p43
-PROTOCOL = "c6ec7aeccfeaf66f06755f423f83be9457686ebc6be493029fd7dd3f669ffac2"
+PROTOCOL = "a8fff7ea22cc5ebce2743bdc324e51a77b5020c028bb416b10b7edca6a8f2304"
 WORKERS = 6
 CAP = 120
 STAGES = ("screen", "deploy")
@@ -170,14 +170,14 @@ def inspect_decision(role, phase, info, before):
     require(info["iterations"] > 0, "zero search iterations", **context)
     if role == "A":
         returned, counts = info.get("workers_returned"), info.get("worker_iterations")
-        # v2: a partial pool is a real search with fewer iterations, so it
-        # can only weaken A. Pause only when no root was searched.
+        # v2: partial pools are allowed, but every pooled root must come from
+        # a real search. A static-only root (0 iterations) can steer the final
+        # choice through its preview, so it pauses.
         require(type(returned) is int and 1 <= returned <= WORKERS, "workers_returned", **context)
         require(isinstance(counts, list) and len(counts) == WORKERS and
-                all(n is None or type(n) is int and n >= 0 for n in counts), "worker_iterations", **context)
+                all(n is None or type(n) is int and n > 0 for n in counts), "worker_iterations", **context)
         found = [n for n in counts if n is not None]
-        require(len(found) == returned and any(n > 0 for n in found) and sum(found) == info["iterations"],
-                "worker_iterations", **context)
+        require(len(found) == returned and sum(found) == info["iterations"], "worker_iterations", **context)
         require(info.get("parallel_fallback") is False, "missing parallel telemetry", **context)
     return info["iterations"]
 
@@ -189,6 +189,7 @@ class Safety:
         self.times = {"A": [], "B": []}
         self.main = {"A": [], "B": []}
         self.returned = Counter()
+        self.restarts = 0
         self.gc_max = 0.
 
     def audit(self, folder, game, plan, stage):
@@ -233,6 +234,7 @@ class Safety:
             if iterations is not None:
                 if role == "A":
                     self.returned[info["workers_returned"]] += 1
+                    self.restarts += len(info.get("workers_restarted") or ())
                 if d["phase"] == "MAIN":
                     self.main[role].append(iterations)
         expected = panel["agents"][::-1] if seat else panel["agents"]
@@ -248,7 +250,8 @@ class Safety:
             "count": self.returned.total(), "histogram": {str(k): v for k, v in sorted(self.returned.items())},
             "partial": self.returned.total() - self.returned[WORKERS],
             "partial_share": ((self.returned.total() - self.returned[WORKERS]) / self.returned.total()
-                              if self.returned.total() else 0.)},
+                              if self.returned.total() else 0.),
+            "restarts": self.restarts},
             agents={role: dict(decisions=len(times), max_s=max(times), p95_s=arena._percentile(sorted(times), .95),
                                searched_main=len(self.main[role]),
                                median_main_iterations=median(self.main[role]) if self.main[role] else None)
@@ -459,12 +462,12 @@ def run(root, plan, mode):
         validate(root, plan)
         if "deployment-claim.json" not in entries(root):
             check(entries(root / "deploy") == {"schedule.json"}, "unclaimed deployment")
-        with pause_on_unsafe(root, "screen"):
+        with pause_on_unsafe(root, "screen", VERSION):
             screen = run_stage(root, plan, "screen", verify=mode != "screen" or
                                (root / "deployment-claim.json").exists())
         if mode == "deploy" or (mode == "verify" and (root / "deployment-claim.json").exists()):
             check(screen["decision"] == "H1" and screen["safety"]["findings"] == 0, "safe H1 required")
-            with pause_on_unsafe(root, "deploy"):
+            with pause_on_unsafe(root, "deploy", VERSION):
                 return run_stage(root, plan, "deploy", verify=mode == "verify", screen_sha=digest(encode(screen)))
         return screen
 
