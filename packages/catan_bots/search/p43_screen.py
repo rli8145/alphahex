@@ -34,9 +34,9 @@ from .p41_ledger import check, digest, entries, exact, publish
 from .p41_screen import REPO, Unsafe, cpu, inventory, pause_on_unsafe
 from .world_probe import PIN
 
-VERSION = 1
-BASE = REPO / "data/training/p43"
-PROTOCOL = "1feb444c992dea77f7c5a069cf5f92b5d16e9ae8b9bb94e4c862f793eb725365"
+VERSION = 2
+BASE = REPO / "data/training/p43-v2"  # v1 stays paused under data/training/p43
+PROTOCOL = "c6ec7aeccfeaf66f06755f423f83be9457686ebc6be493029fd7dd3f669ffac2"
 WORKERS = 6
 CAP = 120
 STAGES = ("screen", "deploy")
@@ -126,11 +126,11 @@ def make_plan(manifest):
 
     sha, dirty = _engine_git_info() or (None, None)
     check(sha and dirty is False, "clean checkout required")
-    protocol = REPO / "docs/search/P4.3-protocol.md"
+    protocol = REPO / "docs/search/P4.3-protocol-v2.md"
     check(digest(protocol.read_bytes().replace(b"\r\n", b"\n")) == PROTOCOL, "protocol changed")
     manifest = manifest.resolve()
     check(digest(manifest.read_bytes()) == PIN, "changed cycle 6 manifest")
-    check(arena.SUITE_VERSION == 4 and set(range(22099, 22223)) <= set(arena.SUITES["heldout2"])
+    check(arena.SUITE_VERSION == 4 and set(range(22223, 22347)) <= set(arena.SUITES["heldout2"])
           and agents.DECISION_TELEMETRY_VERSION == 4 and arena.BOOTSTRAP_REPLICATES == 2000,
           "unexpected suite or telemetry or bootstrap version")
     return dict(version=VERSION, sha=sha, protocol_sha256=PROTOCOL, manifest_sha256=PIN,
@@ -142,8 +142,8 @@ def make_plan(manifest):
                 suite="heldout2", suite_version=arena.SUITE_VERSION, workers=WORKERS,
                 device="cpu", target_vp=15, max_turns=300, max_actions=60000, seat_order=[0, 1],
                 threshold=20, arithmetic="exact products", bootstrap_replicates=2000, bootstrap_seed=0,
-                screen=settings(manifest, range(22099, 22219), 5, 500),
-                deploy=settings(manifest, range(22219, 22223), 15, 1000), **host_settings())
+                screen=settings(manifest, range(22223, 22343), 5, 500),
+                deploy=settings(manifest, range(22343, 22347), 15, 1000), **host_settings())
 
 
 def require(ok, reason, **context):
@@ -170,9 +170,13 @@ def inspect_decision(role, phase, info, before):
     require(info["iterations"] > 0, "zero search iterations", **context)
     if role == "A":
         returned, counts = info.get("workers_returned"), info.get("worker_iterations")
-        require(returned == WORKERS and type(returned) is int, "workers_returned", **context)
+        # v2: a partial pool is a real search with fewer iterations, so it
+        # can only weaken A. Pause only when no root was searched.
+        require(type(returned) is int and 1 <= returned <= WORKERS, "workers_returned", **context)
         require(isinstance(counts, list) and len(counts) == WORKERS and
-                all(type(n) is int and n > 0 for n in counts) and sum(counts) == info["iterations"],
+                all(n is None or type(n) is int and n >= 0 for n in counts), "worker_iterations", **context)
+        found = [n for n in counts if n is not None]
+        require(len(found) == returned and any(n > 0 for n in found) and sum(found) == info["iterations"],
                 "worker_iterations", **context)
         require(info.get("parallel_fallback") is False, "missing parallel telemetry", **context)
     return info["iterations"]
@@ -241,7 +245,10 @@ class Safety:
 
     def report(self):
         return dict(findings=0, gc_max_s=self.gc_max, workers_returned={
-            "count": self.returned.total(), "histogram": {str(k): v for k, v in self.returned.items()}},
+            "count": self.returned.total(), "histogram": {str(k): v for k, v in sorted(self.returned.items())},
+            "partial": self.returned.total() - self.returned[WORKERS],
+            "partial_share": ((self.returned.total() - self.returned[WORKERS]) / self.returned.total()
+                              if self.returned.total() else 0.)},
             agents={role: dict(decisions=len(times), max_s=max(times), p95_s=arena._percentile(sorted(times), .95),
                                searched_main=len(self.main[role]),
                                median_main_iterations=median(self.main[role]) if self.main[role] else None)

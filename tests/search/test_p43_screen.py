@@ -313,6 +313,35 @@ def test_shortcuts_and_non_main_pool_audit(monkeypatch):
         gate.inspect_decision("A", "MOVE_ROBBER", info, None)
 
 
+def test_v2_partial_pool_is_allowed_but_unsearched_pool_pauses():
+    def info(counts, returned, iterations):
+        return dict(phase="SETUP_ROAD", mode="deadline", determinize_fallback=False, parallel_fallback=False,
+                    workers_returned=returned, worker_iterations=counts, iterations=iterations)
+
+    # One late worker: five searched roots still make a real, weaker search.
+    assert gate.inspect_decision("A", "SETUP_ROAD", info([3, None, 3, 3, 3, 3], 5, 15), None) == 15
+    # A timely static preview (zero iterations) still counts as a returned root.
+    assert gate.inspect_decision("A", "SETUP_ROAD", info([0, 4, 4, 4, 4, 4], 6, 20), None) == 20
+    for counts, returned, iterations in [
+        ([None] * 6, 0, 0),                    # no searched root
+        ([0] * 6, 6, 0),                       # only static previews
+        ([3, None, 3, 3, 3, 3], 6, 15),        # count disagrees with non-null entries
+        ([3, None, 3, 3, 3, 3], 5, 18),        # entries do not sum to iterations
+        ([3, 3, 3, 3, 3], 5, 15),              # wrong length
+    ]:
+        with pytest.raises(gate.Unsafe):
+            gate.inspect_decision("A", "SETUP_ROAD", info(counts, returned, iterations), None)
+
+
+def test_v2_receipt_reports_partial_pools():
+    safety = gate.Safety()
+    safety.times = {"A": [1.], "B": [1.]}
+    safety.returned.update({6: 98, 5: 2})
+    report = safety.report()["workers_returned"]
+    assert report["histogram"] == {"5": 2, "6": 98}
+    assert report["partial"] == 2 and report["partial_share"] == .02
+
+
 def test_blind_resume_bootstrap_and_bound_deployment(gate_run, capsys):
     case = gate_run
     root, plan = case.root, case.plan
