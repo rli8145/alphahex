@@ -283,7 +283,8 @@ class ParallelSearch:
                 # proves the child is responsive. Only replace lost slots.
                 missed = futures[i] in pending or worker.pipe is None
                 worker.misses = worker.misses + 1 if missed and results[i] is None else 0
-                if worker.misses >= _MISS_LIMIT:
+                # A closed pipe already proves the child is gone. Restart now.
+                if worker.misses >= _MISS_LIMIT or (missed and worker.pipe is None):
                     _LOG.warning("Restarting ISMCTS slot %d after %d misses", i, worker.misses)
                     worker.stop()
                     worker.abort()

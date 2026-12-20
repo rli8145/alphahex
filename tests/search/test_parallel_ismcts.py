@@ -261,12 +261,12 @@ def test_warm_first_timed_move_reuse_killed_slot_recovery_and_shutdown(spec):
         assert [worker.process.pid for worker in pool] == pids
         pool[0].process.kill()
         pool[0].process.join(timeout=5)
-        for miss in range(parallel._MISS_LIMIT):
-            _, partial = choose(agent, state)
-            assert partial["workers_returned"] == 1
-            assert partial["worker_iterations"] == [None, 4]
-            assert not partial["parallel_fallback"] and partial["iterations"] == 4
-            assert partial["workers_restarted"] == ([0] if miss + 1 == parallel._MISS_LIMIT else [])
+        # A killed child closes its pipe, so the slot restarts after one miss.
+        _, partial = choose(agent, state)
+        assert partial["workers_returned"] == 1
+        assert partial["worker_iterations"] == [None, 4]
+        assert not partial["parallel_fallback"] and partial["iterations"] == 4
+        assert partial["workers_restarted"] == [0]
         _, restored = choose(agent, state)
         assert restored["worker_iterations"] == [4, 4]
         assert pool[0].process.pid != pids[0] and pool[1].process.pid == pids[1]
