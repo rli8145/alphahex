@@ -108,6 +108,9 @@ class DecisionTelemetry(TypedDict, total=False):
     budget_s: float | None
     overshoot_s: float | None
     iterations: int
+    worker_iterations: list[int | None]  # slot order, None for a missing search
+    workers_returned: int
+    deadline_fallback: bool  # no usable root before the internal stop
     stopped_by_deadline: bool
     root_child_visits: list[RootChildVisits]
     root_coverage: float
@@ -232,6 +235,7 @@ def create_agent(
     with pin_value_network=False. Only local serving opts into reload.
     Trusted mcts and tempered-blend specs may add margin_ms for timed search.
     Trusted tempered-blend also accepts hidden=ensemble-v1 or hidden=ismcts-v1.
+    Only the latter accepts workers=1..12 for root-parallel search.
     Only trusted local callers may opt into file-backed pilot specs. Never
     enable allow_local_checkpoints for a spec taken from an HTTP request.
     """
@@ -261,6 +265,11 @@ def create_agent(
             if hidden not in OPTIONS:
                 raise ValueError("unknown hidden search version")
             expected.add("hidden")
+        workers = parsed.options.get("workers")
+        if workers is not None:
+            if hidden != "ismcts-v1" or not re.fullmatch(r"[1-9]|1[0-2]", workers):
+                raise ValueError("workers requires hidden=ismcts-v1 and an integer from 1 to 12")
+            expected.add("workers")
         if set(parsed.options) != expected or weights is not None or value_network is not None:
             raise ValueError(f"{name} requires only ckpt=PATH and no model overrides")
         # Keep Torch optional for all existing agents.
@@ -273,6 +282,12 @@ def create_agent(
         if hidden is not None:
             player = variant(player, hidden)
             settings["hidden"] = hidden
+        if workers is not None:
+            from catan_bots.search.parallel import PARALLEL_VERSION, ParallelSearch
+
+            child = AgentSpec(name, {k: v for k, v in parsed.options.items() if k != "workers"})
+            player.parallel = ParallelSearch(int(workers), str(child), settings["manifest"])
+            settings.update(workers=int(workers), parallel_version=PARALLEL_VERSION)
         bot = player if isinstance(player, MCTSBot) else None
         if bot is not None:
             bot.deadline_margin = margin
@@ -425,6 +440,11 @@ class _RegisteredAgent:
 
     def reset(self, seat: int) -> None:
         self._store(None, None)
+
+    def close(self) -> None:
+        close = getattr(self._search_bot, "close", None)
+        if close is not None:
+            close()
 
     def _call(self, observation: dict, legal_actions: list[Action], rng: random.Random, deadline: float | None) -> Action:
         if deadline is not None and self._forwards_deadline:
