@@ -158,6 +158,8 @@ each new held-out comparison.
 | P4.2 | 21238–22098 | ISMCTS nets vs entering champion, 123 fresh pairs per qualifying cycle at 10 s, starting at 21238 (at most seven blocks). Taken from the closed T4.9 phase 3 reservation |
 | P4.3 | 22099–22218 | Root-parallel ISMCTS (`workers=6`) vs single-core ISMCTS, same cycle 6 model. Sequential screen at 5 s (500 ms margin), cap 120 pairs. Taken from the closed T4.9 phase 3 reservation |
 | P4.3 | 22219–22222 | Deployment check at 15 s (1,000 ms margin), 4 pairs, only after a screen H1 |
+| P4.3 v2 | 22223–22342 | v2 sequential screen, started after v1 paused at 11 pairs on a partial worker pool. Same matchup and stopping rule. v1's 22099–22222 stays retired |
+| P4.3 v2 | 22343–22346 | v2 deployment check at 15 s (1,000 ms margin), 4 pairs, only after a v2 H1 |
 
 **`dev2` seed log.** Allocate a contiguous, non-overlapping block per task and
 record the task and inclusive range here.

@@ -34,9 +34,9 @@ from .p41_ledger import check, digest, entries, exact, publish
 from .p41_screen import REPO, Unsafe, cpu, inventory, pause_on_unsafe
 from .world_probe import PIN
 
-VERSION = 1
-BASE = REPO / "data/training/p43"
-PROTOCOL = "1feb444c992dea77f7c5a069cf5f92b5d16e9ae8b9bb94e4c862f793eb725365"
+VERSION = 2
+BASE = REPO / "data/training/p43-v2"  # v1 stays paused under data/training/p43
+PROTOCOL = "a8fff7ea22cc5ebce2743bdc324e51a77b5020c028bb416b10b7edca6a8f2304"
 WORKERS = 6
 CAP = 120
 STAGES = ("screen", "deploy")
@@ -126,11 +126,11 @@ def make_plan(manifest):
 
     sha, dirty = _engine_git_info() or (None, None)
     check(sha and dirty is False, "clean checkout required")
-    protocol = REPO / "docs/search/P4.3-protocol.md"
+    protocol = REPO / "docs/search/P4.3-protocol-v2.md"
     check(digest(protocol.read_bytes().replace(b"\r\n", b"\n")) == PROTOCOL, "protocol changed")
     manifest = manifest.resolve()
     check(digest(manifest.read_bytes()) == PIN, "changed cycle 6 manifest")
-    check(arena.SUITE_VERSION == 4 and set(range(22099, 22223)) <= set(arena.SUITES["heldout2"])
+    check(arena.SUITE_VERSION == 4 and set(range(22223, 22347)) <= set(arena.SUITES["heldout2"])
           and agents.DECISION_TELEMETRY_VERSION == 4 and arena.BOOTSTRAP_REPLICATES == 2000,
           "unexpected suite or telemetry or bootstrap version")
     return dict(version=VERSION, sha=sha, protocol_sha256=PROTOCOL, manifest_sha256=PIN,
@@ -142,8 +142,8 @@ def make_plan(manifest):
                 suite="heldout2", suite_version=arena.SUITE_VERSION, workers=WORKERS,
                 device="cpu", target_vp=15, max_turns=300, max_actions=60000, seat_order=[0, 1],
                 threshold=20, arithmetic="exact products", bootstrap_replicates=2000, bootstrap_seed=0,
-                screen=settings(manifest, range(22099, 22219), 5, 500),
-                deploy=settings(manifest, range(22219, 22223), 15, 1000), **host_settings())
+                screen=settings(manifest, range(22223, 22343), 5, 500),
+                deploy=settings(manifest, range(22343, 22347), 15, 1000), **host_settings())
 
 
 def require(ok, reason, **context):
@@ -170,10 +170,14 @@ def inspect_decision(role, phase, info, before):
     require(info["iterations"] > 0, "zero search iterations", **context)
     if role == "A":
         returned, counts = info.get("workers_returned"), info.get("worker_iterations")
-        require(returned == WORKERS and type(returned) is int, "workers_returned", **context)
+        # v2: partial pools are allowed, but every pooled root must come from
+        # a real search. A static-only root (0 iterations) can steer the final
+        # choice through its preview, so it pauses.
+        require(type(returned) is int and 1 <= returned <= WORKERS, "workers_returned", **context)
         require(isinstance(counts, list) and len(counts) == WORKERS and
-                all(type(n) is int and n > 0 for n in counts) and sum(counts) == info["iterations"],
-                "worker_iterations", **context)
+                all(n is None or type(n) is int and n > 0 for n in counts), "worker_iterations", **context)
+        found = [n for n in counts if n is not None]
+        require(len(found) == returned and sum(found) == info["iterations"], "worker_iterations", **context)
         require(info.get("parallel_fallback") is False, "missing parallel telemetry", **context)
     return info["iterations"]
 
@@ -185,6 +189,7 @@ class Safety:
         self.times = {"A": [], "B": []}
         self.main = {"A": [], "B": []}
         self.returned = Counter()
+        self.restarts = 0
         self.gc_max = 0.
 
     def audit(self, folder, game, plan, stage):
@@ -229,6 +234,7 @@ class Safety:
             if iterations is not None:
                 if role == "A":
                     self.returned[info["workers_returned"]] += 1
+                    self.restarts += len(info.get("workers_restarted") or ())
                 if d["phase"] == "MAIN":
                     self.main[role].append(iterations)
         expected = panel["agents"][::-1] if seat else panel["agents"]
@@ -241,7 +247,11 @@ class Safety:
 
     def report(self):
         return dict(findings=0, gc_max_s=self.gc_max, workers_returned={
-            "count": self.returned.total(), "histogram": {str(k): v for k, v in self.returned.items()}},
+            "count": self.returned.total(), "histogram": {str(k): v for k, v in sorted(self.returned.items())},
+            "partial": self.returned.total() - self.returned[WORKERS],
+            "partial_share": ((self.returned.total() - self.returned[WORKERS]) / self.returned.total()
+                              if self.returned.total() else 0.),
+            "restarts": self.restarts},
             agents={role: dict(decisions=len(times), max_s=max(times), p95_s=arena._percentile(sorted(times), .95),
                                searched_main=len(self.main[role]),
                                median_main_iterations=median(self.main[role]) if self.main[role] else None)
@@ -452,12 +462,12 @@ def run(root, plan, mode):
         validate(root, plan)
         if "deployment-claim.json" not in entries(root):
             check(entries(root / "deploy") == {"schedule.json"}, "unclaimed deployment")
-        with pause_on_unsafe(root, "screen"):
+        with pause_on_unsafe(root, "screen", VERSION):
             screen = run_stage(root, plan, "screen", verify=mode != "screen" or
                                (root / "deployment-claim.json").exists())
         if mode == "deploy" or (mode == "verify" and (root / "deployment-claim.json").exists()):
             check(screen["decision"] == "H1" and screen["safety"]["findings"] == 0, "safe H1 required")
-            with pause_on_unsafe(root, "deploy"):
+            with pause_on_unsafe(root, "deploy", VERSION):
                 return run_stage(root, plan, "deploy", verify=mode == "verify", screen_sha=digest(encode(screen)))
         return screen
 
