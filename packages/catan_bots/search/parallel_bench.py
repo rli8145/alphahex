@@ -45,9 +45,10 @@ def p95(values):
 
 
 def measure(agent, workers, panel, seconds):
-    # Include model load and spawn in a separate first fixed-work call.
+    # Include the ready handshake and one fixed-work call outside the timed panel.
     _, obs, legal = panel[0]
     start = perf_counter()
+    agent.warm()
     agent.choose_action(obs, legal, random.Random(0))
     warmup = perf_counter() - start
     if agent.last_decision_info()["workers_returned"] != workers:

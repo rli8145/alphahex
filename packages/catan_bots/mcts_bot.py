@@ -287,6 +287,7 @@ class _Decision:
     depth_max: int = 0
     # Opt-in root parallelism. None in a worker slot means no usable reply.
     worker_iterations: list[int | None] | None = None
+    workers_restarted: list[int] | None = None
 
     def search_shape(self) -> dict[str, Any]:
         """root_child_visits (canonical action, visits, prior, search_estimate), root_coverage,
@@ -535,7 +536,7 @@ class MCTSBot(Bot):
         if decision.worker_iterations is not None:
             returned = sum(count is not None for count in decision.worker_iterations)
             info.update(worker_iterations=decision.worker_iterations, workers_returned=returned,
-                        deadline_fallback=not returned and decision.stopped_by_deadline)
+                        parallel_fallback=not returned, workers_restarted=decision.workers_restarted or [])
         # Publish the debug views first: replacing them may free a tree another call stored
         # meanwhile (T2.9b), and that release must count in this call's time.
         self.last_root_evaluations = decision.root_evaluations

@@ -201,15 +201,17 @@ class HiddenBot(m.MCTSBot):
             decision.proven_win = True
             decision.record_policy({m.action_policy_label(wins[0]): 1.})
             return wins[0]
-        if self.parallel is not None:
-            decision.worker_iterations = [None] * self.parallel.workers
-            if self.parallel.workers > 1:
-                return self.parallel.search(decision, state, seat, legal, search)
         budget = m._effective_budget(state, seat, legal, iterations=self.iterations,
                                      rollout_depth=self.rollout_depth, branch_limit=self.branch_limit)
-        candidates = m._candidates_with_priors(state, seat, legal, budget.branch_limit,
-                                               self.weights, None, search)
-        candidates = policy(self, obs, candidates)
+
+        def shortlist():
+            candidates = m._candidates_with_priors(state, seat, legal, budget.branch_limit,
+                                                   self.weights, None, search)
+            return policy(self, obs, candidates)
+
+        if self.parallel is not None and self.parallel.workers > 1:
+            return self.parallel.search(decision, state, seat, legal, search, shortlist)
+        candidates = shortlist()
         decision.root_candidates = candidates
         decision.fallback = candidates[0][0]
         if state.phase == Phase.MAIN:
@@ -245,7 +247,7 @@ class HiddenBot(m.MCTSBot):
 
         root = pool_visits(roots) if ensemble else roots[0]
         if self.parallel is not None:
-            decision.worker_iterations = [decision.iterations]
+            decision.worker_iterations = [decision.iterations if root.children else None]
         decision.root = decision.search_root = root
         decision.record_policy(m._root_label_distribution(root.children)
                                or m._candidate_label_distribution(candidates))
