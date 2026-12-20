@@ -7,6 +7,7 @@ import math
 import os
 import platform
 import random
+import shutil
 import subprocess
 import sys
 from collections import Counter
@@ -366,8 +367,13 @@ def initialize(root, plan):
     (root / "lock").write_bytes(b"1")
 
 
+# Keep pause.json writable: a full disk must never hide an unsafe pause.
+MIN_FREE_BYTES = 2 * 1024 ** 3
+
+
 def validate(root, plan):
     check(_engine_git_info() == (plan["sha"], False), "checkout changed")
+    check(shutil.disk_usage(root).free >= MIN_FREE_BYTES, "less than 2 GiB free for the ledger")
     names = entries(root)
     check("pause.json" not in names, "paused for review")
     required = {"plan.json", "claim.json", "lock", *STAGES}

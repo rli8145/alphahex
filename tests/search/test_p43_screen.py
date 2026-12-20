@@ -197,6 +197,15 @@ def test_disk_full_is_operational(live_gate, monkeypatch, target):
     assert not (live_gate.root / "screen/10000.json").exists()
 
 
+def test_low_disk_stops_before_a_pair_without_pausing(live_gate, monkeypatch):
+    usage = gate.shutil.disk_usage(live_gate.root)
+    monkeypatch.setattr(gate.shutil, "disk_usage", lambda _: usage._replace(free=gate.MIN_FREE_BYTES - 1))
+    with pytest.raises(ValueError, match="2 GiB free"):
+        gate.run(live_gate.root, live_gate.plan, "screen")
+    assert not (live_gate.root / "pause.json").exists()
+    assert not (live_gate.root / "screen/replays").exists()
+
+
 @pytest.mark.parametrize("fault", ["missing", "dirty"])
 def test_archived_replay_failure_still_pauses(live_gate, fault):
     root, plan = live_gate.root, live_gate.plan
