@@ -4,8 +4,11 @@ from __future__ import annotations
 
 import argparse
 import math
+import os
 import platform
 import random
+import subprocess
+import sys
 from collections import Counter
 from contextlib import ExitStack, closing, contextmanager
 from dataclasses import asdict, dataclass
@@ -32,10 +35,15 @@ from .world_probe import PIN
 
 VERSION = 1
 BASE = REPO / "data/training/p43"
-PROTOCOL = "671566b9c98ded55695c132cb3f4a905bdd4beeb0aae2d248023d56a4a6f22f5"
+PROTOCOL = "1feb444c992dea77f7c5a069cf5f92b5d16e9ae8b9bb94e4c862f793eb725365"
 WORKERS = 6
 CAP = 120
 STAGES = ("screen", "deploy")
+THREAD_ENV = dict(OMP_NUM_THREADS="1", MKL_NUM_THREADS="1", OPENBLAS_NUM_THREADS="1")
+
+
+class CheckoutError(RuntimeError):
+    """The live recorder could not attest to the pinned checkout."""
 
 
 @dataclass(frozen=True)
@@ -85,11 +93,37 @@ def settings(manifest, seeds, deadline, margin):
     return dict(seeds=list(seeds), deadline_s=deadline, margin_ms=margin, specs=specs, agents=identities)
 
 
+def host_settings():
+    import torch
+
+    if sys.platform == "win32":
+        # platform.processor() on Windows only identifies the family and stepping.
+        import winreg
+
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"HARDWARE\DESCRIPTION\System\CentralProcessor\0") as key:
+            processor = winreg.QueryValueEx(key, "ProcessorNameString")[0].strip()
+    else:
+        processor = platform.processor()
+    intra, inter = torch.get_num_threads(), torch.get_num_interop_threads()
+    check(intra == inter == 1, "Torch must be single-threaded")
+    try:
+        from threadpoolctl import threadpool_info
+    except ImportError:
+        blas = None
+    else:
+        blas = [dict(api=p["internal_api"], threads=p["num_threads"])
+                for p in threadpool_info() if p["user_api"] == "blas"]
+        check(all(p["threads"] == 1 for p in blas), "BLAS must be single-threaded")
+        blas.sort(key=lambda p: p["api"])
+    return dict(cpu_count=os.cpu_count(), processor=processor, torch_threads=intra,
+                torch_interop_threads=inter, blas_threads=blas)
+
+
 def make_plan(manifest):
     import numpy
     import torch
 
-    sha, dirty = _engine_git_info()
+    sha, dirty = _engine_git_info() or (None, None)
     check(sha and dirty is False, "clean checkout required")
     protocol = REPO / "docs/search/P4.3-protocol.md"
     check(digest(protocol.read_bytes().replace(b"\r\n", b"\n")) == PROTOCOL, "protocol changed")
@@ -104,11 +138,11 @@ def make_plan(manifest):
                 rules=arena.RULES_VERSION, replay=arena.REPLAY_VERSION, observation=arena.OBSERVATION_VERSION,
                 chance=arena.CHANCE_VERSION, runner_telemetry=RUNNER_TELEMETRY_VERSION,
                 decision_telemetry=agents.DECISION_TELEMETRY_VERSION, gc_trace_version=GC_TRACE_VERSION,
-                suite="heldout2", suite_version=arena.SUITE_VERSION, workers=WORKERS, torch_threads=1,
+                suite="heldout2", suite_version=arena.SUITE_VERSION, workers=WORKERS,
                 device="cpu", target_vp=15, max_turns=300, max_actions=60000, seat_order=[0, 1],
                 threshold=20, arithmetic="exact products", bootstrap_replicates=2000, bootstrap_seed=0,
                 screen=settings(manifest, range(22099, 22219), 5, 500),
-                deploy=settings(manifest, range(22219, 22223), 15, 1000))
+                deploy=settings(manifest, range(22219, 22223), 15, 1000), **host_settings())
 
 
 def require(ok, reason, **context):
@@ -132,8 +166,7 @@ def inspect_decision(role, phase, info, before):
             if len(get_legal_actions(state)) == 1 or _immediate_winning_actions(state, [action]):
                 return None
     require(info and type(info.get("iterations")) is int, "missing search telemetry", **context)
-    if phase == "MAIN":
-        require(info["iterations"] > 0, "zero MAIN iterations", **context)
+    require(info["iterations"] > 0, "zero search iterations", **context)
     if role == "A":
         returned, counts = info.get("workers_returned"), info.get("worker_iterations")
         require(returned == WORKERS and type(returned) is int, "workers_returned", **context)
@@ -162,7 +195,10 @@ class Safety:
               "missing replay or decisions")
         trace = gc_trace.summarize([game])
         self.gc_max = max(self.gc_max, trace["longest_s"])
-        raw = (folder / path).read_bytes()
+        try:
+            raw = (folder / path).read_bytes()
+        except FileNotFoundError:
+            raise Unsafe("missing replay", dict(seed=seed, a_seat=seat)) from None
         replay = load_json(raw)
         initial = replay["header"]["initial_state"]
         check(initial["rng_seed"] == derive_seed(seed, "board") and initial["config"] == game["config"] ==
@@ -232,6 +268,11 @@ def play_seat(folder, seed, seat, bots, plan, stage):
     require(all(not d.deadline_fallback for d in result.decisions), "deadline substitution")
     path = f"replays/{seed}-a{seat}.json"
     save_replay(result.replay, str(folder / path))
+    # Preserve the orphan for blind quarantine. Only a fresh recorder's Git
+    # probe is operational. A changed archived header still fails the audit.
+    header = result.replay.header
+    if header.engine_git_sha != plan["sha"] or header.engine_git_dirty is not False:
+        raise CheckoutError("live replay checkout changed or unavailable")
     game = dict(report_version=arena.ARENA_REPORT_VERSION, seed=seed, a_seat=seat,
                 starting_seat=result.state.config.starting_player, config=result.state.config.to_dict(),
                 agents_by_seat=list(result.agents), versions=dict(engine_git_sha=result.replay.header.engine_git_sha),
@@ -253,7 +294,6 @@ def play_pair(folder, seed, plan, stage, safety):
         except Exception as exc:
             raise Unsafe("warm failure", dict(error=type(exc).__name__)) from None
         for seat in plan["seat_order"]:
-            check(_engine_git_info() == (plan["sha"], False), "checkout changed")
             game = play_seat(folder, seed, seat, bots, plan, stage)
             game["replay_sha256"] = safety.audit(folder, game, plan, stage)
             pair.append(game)
@@ -372,6 +412,10 @@ def run_stage(root, plan, stage, *, verify=False, screen_sha=None):
         except Unsafe as exc:
             exc.report.update(seed=seed, completed_pairs=index)
             raise
+        except (CheckoutError, OSError):
+            # Host I/O must not burn the protocol. warm() and play_game
+            # already classify agent exceptions (including OSError) above.
+            raise
         except Exception as exc:
             raise Unsafe("pair or replay audit failed", dict(seed=seed, completed_pairs=index,
                                                             error=type(exc).__name__)) from None
@@ -417,6 +461,12 @@ def main():
     parser.add_argument("mode", choices=("plan", "screen", "deploy", "verify"))
     parser.add_argument("--ckpt", type=Path, default=ledger.T49 / "phase2/cycle6/manifest.json")
     args = parser.parse_args()
+    # python -m imports catan_bots (and thus NumPy and Torch) before this
+    # module. Start a fresh interpreter if native pools could be initialized
+    # with the wrong limits. Only that interpreter may touch the ledger.
+    if any(os.environ.get(k) != v for k, v in THREAD_ENV.items()):
+        raise SystemExit(subprocess.call([sys.executable, "-m", __spec__.name, *sys.argv[1:]],
+                                         env={**os.environ, **THREAD_ENV}))
     cpu()
     run(BASE, make_plan(args.ckpt), args.mode)
 

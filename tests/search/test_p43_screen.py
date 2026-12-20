@@ -1,10 +1,13 @@
-"""Synthetic P4.3 journals use dev seeds only. Never dispatch a reserved game."""
+"""P4.3 runner tests use dev seeds only. Never dispatch a reserved game."""
 
+import errno
+import sys
 from types import SimpleNamespace
 
 import pytest
 
 from catan_bots.search import p43_screen as gate
+from catan_engine import replay as engine_replay
 from catan_engine.chance import derive_seed
 from catan_engine.state import GameConfig
 from catan_ml._validation import load_json
@@ -64,7 +67,7 @@ def archive(game):
 
 
 @pytest.fixture
-def gate_run(tmp_path, monkeypatch):
+def dev_gate(tmp_path, monkeypatch):
     def panel(start, count, seconds):
         return dict(seeds=list(range(start, start + count)), deadline_s=seconds, specs=["A", "B"],
                     agents=[{"name": "A"}, {"name": "B"}])
@@ -73,6 +76,13 @@ def gate_run(tmp_path, monkeypatch):
     plan = dict(sha="clean", suite="dev", seat_order=[0, 1], screen=panel(10000, 120, 5),
                 deploy=panel(10120, 4, 15), max_turns=300, max_actions=60000)
     fixture = SimpleNamespace(root=root, plan=plan, calls=[], edit=lambda *args: None)
+    monkeypatch.setattr(gate, "_engine_git_info", lambda: ("clean", False))
+    return fixture
+
+
+@pytest.fixture
+def gate_run(dev_gate, monkeypatch):
+    fixture = dev_gate
 
     def play(folder, seed, seat, bots, current, stage):
         assert seed in gate.arena.SUITES["dev"]
@@ -85,11 +95,123 @@ def gate_run(tmp_path, monkeypatch):
         return game
 
     monkeypatch.setattr(gate.agents, "create_agent", lambda spec, **kw: Bot(spec, fixture.calls))
-    monkeypatch.setattr(gate, "_engine_git_info", lambda: ("clean", False))
     monkeypatch.setattr(gate, "play_seat", play)
     monkeypatch.setattr(gate.cycle_arena, "_audit", lambda *args: True)
-    gate.run(root, plan, "plan")
+    gate.run(fixture.root, fixture.plan, "plan")
     return fixture
+
+
+@pytest.fixture
+def live_gate(dev_gate, monkeypatch):
+    case = dev_gate
+    case.plan["max_actions"] = 12
+    case.plan["screen"]["seeds"] = [10000, 10001]
+    assert set(case.plan["screen"]["seeds"]) <= set(gate.arena.SUITES["dev"])
+
+    class LiveBot(Bot):
+        def choose_action(self, observation, legal_actions, rng, *, deadline):
+            phase = observation["phase"]
+            search = len(legal_actions) > 1 and phase not in ("DISCARD", "ROLL", "STEAL")
+            self.info = dict(phase=phase, mode="deadline", legal_actions=len(legal_actions),
+                             iterations=2 if search else 0, determinize_fallback=False,
+                             proven_win=False, stopped_by_deadline=False)
+            if search and self.spec == "A":
+                self.info.update(workers_returned=6, worker_iterations=[2] * 6, iterations=12,
+                                 parallel_fallback=False, workers_restarted=[])
+            case.edit(self.spec, self.info)
+            return legal_actions[0]
+
+        def last_decision_info(self):
+            return self.info
+
+    monkeypatch.setattr(gate.agents, "create_agent", lambda spec, **kw: LiveBot(spec, case.calls))
+    monkeypatch.setattr(engine_replay, "_engine_git_info", lambda: ("clean", False))
+    gate.run(case.root, case.plan, "plan")
+    return case
+
+
+def test_live_pair_windows_telemetry_replays_and_gc(live_gate, monkeypatch):
+    root, plan = live_gate.root, live_gate.plan
+    probes = []
+
+    def checkout():
+        probes.append(True)
+        return "clean", False
+
+    monkeypatch.setattr(gate, "_engine_git_info", checkout)
+    live_gate.edit = lambda *_: (root / "STOP").touch()
+    assert gate.run(root, plan, "screen") is None
+    assert len(probes) == 2  # entry and pre-pair, never between seats
+    safety = gate.Safety()
+    pair = gate.read_pair(root / "screen", 10000, plan, "screen", safety)
+    assert gate.gc_trace.summarize(pair)["decisions"] == 24
+    assert safety.returned[6] > 0 and all(safety.times.values())
+    for game in pair:
+        replay = load_json((root / "screen" / game["replay_path"]).read_bytes())
+        assert all(e["telemetry"]["fallback"] is False for e in replay["events"])
+        assert all(d["deadline_fallback"] is False for d in game["decisions"])
+
+
+@pytest.mark.parametrize("fault", ["zero", "fallback", "crash"])
+def test_live_fault_stops_before_saving_seat(live_gate, fault):
+    def edit(role, info):
+        if role == "B" and info["phase"] == "SETUP_SETTLEMENT":
+            if fault == "crash":
+                raise OSError("agent fault")
+            if fault == "zero":
+                info["iterations"] = 0
+            else:
+                info["determinize_fallback"] = True
+
+    live_gate.edit = edit
+    with pytest.raises(gate.Unsafe, match={"zero": "zero search", "fallback": "determinize",
+                                          "crash": "agent crash"}[fault]):
+        gate.run(live_gate.root, live_gate.plan, "screen")
+    assert (live_gate.root / "pause.json").is_file()
+    assert not (live_gate.root / "screen/replays").exists()
+
+
+@pytest.mark.parametrize("checkout", [("clean", True), (None, None), ("clean", None), ("other", False)])
+def test_live_recorder_checkout_failure_leaves_orphans(live_gate, monkeypatch, checkout):
+    probes = iter([("clean", False), checkout])
+    monkeypatch.setattr(engine_replay, "_engine_git_info", lambda: next(probes))
+    root, plan = live_gate.root, live_gate.plan
+    with pytest.raises(gate.CheckoutError):
+        gate.run(root, plan, "screen")
+    assert not (root / "pause.json").exists()
+    assert not (root / "screen/10000.json").exists()
+    assert len(list((root / "screen/replays").glob("*.json"))) == 2
+    with pytest.raises(ValueError, match="orphan"):
+        gate.run(root, plan, "screen")
+
+
+@pytest.mark.parametrize("target", ["save_replay", "publish"])
+def test_disk_full_is_operational(live_gate, monkeypatch, target):
+    def fail(*args):
+        raise OSError(errno.ENOSPC, "disk full")
+
+    monkeypatch.setattr(gate, target, fail)
+    with pytest.raises(OSError, match="disk full"):
+        gate.run(live_gate.root, live_gate.plan, "screen")
+    assert not (live_gate.root / "pause.json").exists()
+    assert not (live_gate.root / "screen/10000.json").exists()
+
+
+@pytest.mark.parametrize("fault", ["missing", "dirty"])
+def test_archived_replay_failure_still_pauses(live_gate, fault):
+    root, plan = live_gate.root, live_gate.plan
+    live_gate.edit = lambda *_: (root / "STOP").touch()
+    gate.run(root, plan, "screen")
+    path = root / "screen/replays/10000-a0.json"
+    if fault == "missing":
+        path.unlink()
+    else:
+        replay = load_json(path.read_bytes())
+        replay["header"]["engine_git_dirty"] = True
+        path.write_bytes(encode(replay))
+    with pytest.raises(gate.Unsafe):
+        gate.run(root, plan, "screen")
+    assert (root / "pause.json").is_file()
 
 
 @pytest.mark.parametrize("fault", [
@@ -262,6 +384,64 @@ def test_orphan_unread_and_dirty_checkout_refused(gate_run, monkeypatch):
     with pytest.raises(ValueError, match="checkout"):
         gate.run(case.root, case.plan, "screen")
     assert not case.calls
+
+
+@pytest.mark.parametrize("checkout", [None, (None, None), ("clean", None), ("clean", True)])
+def test_pre_pair_checkout_stop_is_resumable(gate_run, monkeypatch, checkout):
+    case = gate_run
+    with monkeypatch.context() as patch:
+        probes = iter([("clean", False), checkout])
+        patch.setattr(gate, "_engine_git_info", lambda: next(probes))
+        with pytest.raises(ValueError, match="checkout"):
+            gate.run(case.root, case.plan, "screen")
+    assert not case.calls and not (case.root / "pause.json").exists()
+    case.edit = lambda *_: (case.root / "STOP").touch()
+    gate.run(case.root, case.plan, "screen")
+    assert (case.root / "screen/10000.json").is_file()
+
+
+def test_cli_restarts_before_play_with_native_thread_limits(monkeypatch):
+    monkeypatch.setattr(sys, "argv", ["p43_screen.py", "verify", "--ckpt", "test path"])
+    for name in gate.THREAD_ENV:
+        monkeypatch.setenv(name, "12")
+
+    def launch(command, *, env):
+        assert command == [sys.executable, "-m", gate.__name__, *sys.argv[1:]]
+        assert env["OMP_NUM_THREADS"] == env["MKL_NUM_THREADS"] == env["OPENBLAS_NUM_THREADS"] == "1"
+        return 3
+
+    monkeypatch.setattr(gate.subprocess, "call", launch)
+    monkeypatch.setattr(gate, "cpu", lambda: pytest.fail("unlimited process continued"))
+    with pytest.raises(SystemExit) as exit_info:
+        gate.main()
+    assert exit_info.value.code == 3
+
+
+def test_host_and_measured_threads_pinned_on_resume(dev_gate, monkeypatch):
+    torch = pytest.importorskip("torch")
+    monkeypatch.setattr(torch, "get_num_threads", lambda: 1)
+    monkeypatch.setattr(torch, "get_num_interop_threads", lambda: 1)
+    pool = dict(user_api="blas", internal_api="openblas", num_threads=1)
+    monkeypatch.setitem(sys.modules, "threadpoolctl", SimpleNamespace(threadpool_info=lambda: [pool]))
+    manifest = dev_gate.root.parent / "manifest.json"
+    manifest.write_bytes(b"{}")
+    monkeypatch.setattr(gate, "PIN", gate.digest(b"{}"))
+    monkeypatch.setattr(gate, "settings", lambda *args: dev_gate.plan["screen"])
+    plan = gate.make_plan(manifest)
+    assert plan["cpu_count"] == gate.os.cpu_count() and isinstance(plan["processor"], str)
+    assert plan["torch_threads"] == plan["torch_interop_threads"] == 1
+    assert plan["blas_threads"] == [dict(api="openblas", threads=1)]
+    gate.run(dev_gate.root, plan, "plan")
+    for changed in (dict(cpu_count=999), dict(processor="another CPU"), dict(blas_threads=None)):
+        with pytest.raises(ValueError, match="plan.json"):
+            gate.run(dev_gate.root, dict(plan, **changed), "screen")
+        assert not (dev_gate.root / "pause.json").exists()
+    pool["num_threads"] = 12
+    with pytest.raises(ValueError, match="BLAS"):
+        gate.make_plan(manifest)
+    monkeypatch.setattr(torch, "get_num_threads", lambda: 6)
+    with pytest.raises(ValueError, match="Torch"):
+        gate.make_plan(manifest)
 
 
 def test_protocol_manifest_and_config_pins(tmp_path, monkeypatch):
