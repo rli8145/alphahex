@@ -54,7 +54,7 @@ class AgentIdentity(TypedDict):
     model_digest: str | None
 
 
-DECISION_TELEMETRY_VERSION = 3
+DECISION_TELEMETRY_VERSION = 4
 
 
 class RootChildVisits(TypedDict):
@@ -68,7 +68,7 @@ class RootChildVisits(TypedDict):
 
 
 class DecisionTelemetry(TypedDict, total=False):
-    """Keys an agent's ``last_decision_info()`` may report (DECISION_TELEMETRY_VERSION 3).
+    """Keys an agent's ``last_decision_info()`` may report (DECISION_TELEMETRY_VERSION 4).
 
     All keys are optional and values must be JSON-serializable. Runners act on one key:
 
@@ -98,6 +98,11 @@ class DecisionTelemetry(TypedDict, total=False):
     decisions, concurrent calls on other threads, other agents and other games never change
     it. If reading a decision's telemetry fails, the decision stands and
     ``last_decision_info()`` raises (runners record a ``telemetry_error``).
+
+    Version 4 adds optional per-slot iteration counts, usable root count, the
+    indices of slots restarted after repeated misses, and parallel_fallback.
+    A static preview is usable even with zero iterations. Older snapshots lack
+    these guarantees and must be rejected for parallel fallback audits.
     """
 
     proven_win: bool
@@ -108,6 +113,10 @@ class DecisionTelemetry(TypedDict, total=False):
     budget_s: float | None
     overshoot_s: float | None
     iterations: int
+    worker_iterations: list[int | None]  # slot order, None for a missing search
+    workers_returned: int
+    parallel_fallback: bool  # no usable root, independent of runner deadline substitution
+    workers_restarted: list[int]  # zero-based slots replaced after this search
     stopped_by_deadline: bool
     root_child_visits: list[RootChildVisits]
     root_coverage: float
@@ -232,6 +241,7 @@ def create_agent(
     with pin_value_network=False. Only local serving opts into reload.
     Trusted mcts and tempered-blend specs may add margin_ms for timed search.
     Trusted tempered-blend also accepts hidden=ensemble-v1 or hidden=ismcts-v1.
+    Only the latter accepts workers=1..12 for root-parallel search.
     Only trusted local callers may opt into file-backed pilot specs. Never
     enable allow_local_checkpoints for a spec taken from an HTTP request.
     """
@@ -261,6 +271,11 @@ def create_agent(
             if hidden not in OPTIONS:
                 raise ValueError("unknown hidden search version")
             expected.add("hidden")
+        workers = parsed.options.get("workers")
+        if workers is not None:
+            if hidden != "ismcts-v1" or not re.fullmatch(r"[1-9]|1[0-2]", workers):
+                raise ValueError("workers requires hidden=ismcts-v1 and an integer from 1 to 12")
+            expected.add("workers")
         if set(parsed.options) != expected or weights is not None or value_network is not None:
             raise ValueError(f"{name} requires only ckpt=PATH and no model overrides")
         # Keep Torch optional for all existing agents.
@@ -273,6 +288,12 @@ def create_agent(
         if hidden is not None:
             player = variant(player, hidden)
             settings["hidden"] = hidden
+        if workers is not None:
+            from catan_bots.search.parallel import PARALLEL_VERSION, ParallelSearch
+
+            child = AgentSpec(name, {k: v for k, v in parsed.options.items() if k != "workers"})
+            player.parallel = ParallelSearch(int(workers), str(child), settings["manifest"])
+            settings.update(workers=int(workers), parallel_version=PARALLEL_VERSION)
         bot = player if isinstance(player, MCTSBot) else None
         if bot is not None:
             bot.deadline_margin = margin
@@ -280,7 +301,8 @@ def create_agent(
             player = partial(_choose_sampled_search, bot.choose_action)
         digest = _digest({"registry_version": AGENT_REGISTRY_VERSION, "name": name, "config": settings})
         return _RegisteredAgent(name, spec, str(parsed), settings, player, _model_digest=digest,
-                                _search_bot=bot, _forwards_deadline=True)
+                                _search_bot=bot, _forwards_deadline=True,
+                                _handles_expired_deadline=settings.get("workers", 1) > 1)
     exploration = asdict(search_options) if search_options is not None else {}
     if name in {"heuristic", "mcts", "optimal"}:
         settings = {}
@@ -426,6 +448,17 @@ class _RegisteredAgent:
     def reset(self, seat: int) -> None:
         self._store(None, None)
 
+    def warm(self, timeout: float = 120.) -> None:
+        """Wait for parallel workers before starting a move clock. Safe to repeat."""
+        parallel = getattr(self._search_bot, "parallel", None)
+        if parallel is not None:
+            parallel.warm(timeout)
+
+    def close(self) -> None:
+        close = getattr(self._search_bot, "close", None)
+        if close is not None:
+            close()
+
     def _call(self, observation: dict, legal_actions: list[Action], rng: random.Random, deadline: float | None) -> Action:
         if deadline is not None and self._forwards_deadline:
             return self._choose(observation, legal_actions, rng, deadline=deadline)
@@ -455,6 +488,11 @@ class _RegisteredAgent:
             return None
         read_info = getattr(self._search_bot, "last_decision_info", None)
         info = deepcopy(read_info() or {}) if read_info is not None else {}
+        # A clock can expire before dispatch, even before determinization.
+        # Preserve the audit signal without inventing worker iteration counts.
+        if (self._config.get("workers", 1) > 1 and info.get("stopped_by_deadline")
+                and "worker_iterations" not in info):
+            info["parallel_fallback"] = True
         if "policy_distribution" in info:
             # One snapshot from the bot: timing and policy of the same decision.
             if info["policy_distribution"] is None:
