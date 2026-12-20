@@ -60,3 +60,27 @@ def test_phase2_report():
 def test_ledger_genesis():
     record = c.LedgerGenesis(version=1, first=20992, final=24000, pairs=123)
     check(record, c.LedgerGenesis, c.GENESIS_VERSION)
+
+
+def test_champion_plan():
+    plan = c.ChampionPlan(version=3, cycle=7, sha="abc", started_ns=1, teacher={}, incumbent="blend",
+                          blocks={}, replay_cycles=[7], gen_workers=10, panel_workers=6, seed_version=2)
+    assert plan.keys() == c.ChampionPlan.__required_keys__
+    assert json.loads(json.dumps(plan))["version"] == c.PHASE3_PLAN_VERSION
+
+
+def test_champion_report():
+    assert c.ChampionReport.__required_keys__ == c.ScaleReport.__required_keys__ | {"time_scaling"}
+    assert c.PHASE3_REPORT_VERSION == 3
+
+
+def test_series_header():
+    header = c.SeriesGenesis(version=2, first=21115, final=24123, pairs=123, previous_sha256="a"*64)
+    assert header.keys() == c.SeriesGenesis.__required_keys__
+    assert json.loads(json.dumps(header))["version"] == c.PHASE3_GENESIS_VERSION
+
+
+def test_teacher_report():
+    report = c.TeacherReport(version=1, revision="a", champion="s", manifest_sha256="a"*64,
+                             corpora={}, comparisons={}, selected="32x6")
+    check(report, c.TeacherReport, c.TEACHER_REPORT_VERSION)

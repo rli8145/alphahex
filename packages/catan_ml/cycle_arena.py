@@ -13,7 +13,9 @@ from catan_eval.pilot import _pair_scores
 
 from ._validation import load_json
 from .cycle_contract import CYCLE_VERSION
+from .gc_trace import DecisionCollections, summarize
 from .pilot_report import replay_diagnostics
+from .scale_contract import GC_TRACE_VERSION
 from .self_play import atomic, encode
 
 PROTOCOL = dict(version=CYCLE_VERSION, margin=.025, pairs=123, deadline_s=1.5, max_turns=300, max_actions=60000,
@@ -21,9 +23,15 @@ PROTOCOL = dict(version=CYCLE_VERSION, margin=.025, pairs=123, deadline_s=1.5, m
                 screen_pairs=6, confirmation_start=20869, suite_version=SUITE_VERSION, arena=ARENA_REPORT_VERSION)
 
 
-def _play(seed, directory, specs, identities, deadline):
-    pair = _play_pair(seed, specs=specs, config=GameConfig(target_vp=15), max_turns=300, max_actions=60000,
-                      deadline_s=deadline, directory=directory, expected_agents=identities)
+def _play(seed, directory, specs, identities, deadline, trace=False):
+    args = dict(specs=specs, config=GameConfig(target_vp=15), max_turns=300, max_actions=60000,
+                deadline_s=deadline, directory=directory, expected_agents=identities)
+    if trace:
+        with DecisionCollections() as observer:
+            pair = _play_pair(seed, **args, on_decision_window=observer.window)
+        observer.attach(pair)
+    else:
+        pair = _play_pair(seed, **args)
     atomic(directory / f"{seed}.json", encode(pair))
     return seed
 
@@ -67,6 +75,9 @@ def paired_match(root, workers, label, specs, identities, seeds, suite, deadline
     """Journal a strict, trusted local matchup independently of agent names."""
     if not seeds or len(set(seeds)) != len(seeds) or not set(seeds) <= set(SUITES[suite]):
         raise ValueError("outside registered suite or repeated seeds")
+    trace = "gc_trace_version" in protocol
+    if trace and (deadline is None or protocol["gc_trace_version"] != GC_TRACE_VERSION):
+        raise ValueError("invalid timed collection tracing protocol")
     n = len(seeds)
     sha, dirty = _engine_git_info()
     if revision is not None and sha != revision:
@@ -83,7 +94,7 @@ def paired_match(root, workers, label, specs, identities, seeds, suite, deadline
     atomic(path, encode(plan))
     missing = [s for s in seeds if not (directory / f"{s}.json").exists()]
     with ProcessPoolExecutor(workers) as pool:
-        jobs = [pool.submit(_play, s, directory, specs, identities, deadline) for s in missing]
+        jobs = [pool.submit(_play, s, directory, specs, identities, deadline, trace) for s in missing]
         for i, future in enumerate(as_completed(jobs), n - len(jobs) + 1):
             future.result()
             print(label, i, "/", n, flush=True)
@@ -93,6 +104,8 @@ def paired_match(root, workers, label, specs, identities, seeds, suite, deadline
     if [(g["seed"], g["a_seat"]) for g in games] != [(s, seat) for s in seeds for seat in (0, 1)]:
         raise ValueError("missing or reordered games")
     metrics = _summarize(pairs)
+    if trace:
+        metrics["gc"] = summarize(games)
     verified = 0
     for g in games:
         expected = list(identities[::(-1 if g["a_seat"] else 1)])

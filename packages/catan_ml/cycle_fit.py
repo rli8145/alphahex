@@ -108,11 +108,15 @@ def rankings(model, probes, support):
     return report
 
 
-def _probe_game(job, *, variant="cycle-pure"):
+def _probe_game(job, *, variant="cycle-pure", hidden=None):
     """Sample rollout endpoints and play independent continuations for outcome labels."""
     root, seed, reader, trial_start = job
     torch.set_num_threads(1)
     bot, _ = load_search(variant, root / "manifest.json")
+    if hidden is not None:
+        from catan_bots.search.hidden import variant as hidden_search
+
+        bot = hidden_search(bot, hidden)
     evaluate = bot.leaf_value
     endpoints = []
 

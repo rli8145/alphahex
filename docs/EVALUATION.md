@@ -154,6 +154,8 @@ each new held-out comparison.
 | T4.7 | 20869–20991 | Cycle one selected NN-MCTS vs model-free mcts, 123 pairs, `--deadline-s 1.5` |
 | T4.9 | 20992–23999 | NN-MCTS vs entering champion, 123 fresh pairs per qualifying cycle at 1.5 s, starting at 20992 |
 | T4.9 | 24000–24999 | Reserved exclusively for final replication vs model-free mcts, first 123 pairs at 1.5 s |
+| P4.1 | 21115–21237 | ISMCTS vs cycle 6 held-out confirmation, 123 pairs at 10 s (750 ms margin). Taken from the closed T4.9 phase 3 reservation |
+| P4.2 | 21238–22098 | ISMCTS nets vs entering champion, 123 fresh pairs per qualifying cycle at 10 s, starting at 21238 (at most seven blocks). Taken from the closed T4.9 phase 3 reservation |
 
 **`dev2` seed log.** Allocate a contiguous, non-overlapping block per task and
 record the task and inclusive range here.
@@ -185,6 +187,8 @@ record the task and inclusive range here.
 | T4.7 | 25538–25543 | cycle-pure, cycle-blend and cycle-prior vs greedy, 6 pairs each, 1.5 s |
 | T4.7 | 25544–25549 | Finalist vs lookahead1, 6 pairs, 1.5 s |
 | T4.7 | 25550–25555 | Finalist vs legacy, 6 pairs, fixed work |
+| P4.2 amendment 1 | 25682–25765 | Cycles 12 and 13 start at 25682 and 25724. Each reserves 36 qualifier pairs at 5 s followed by 6 promotion-check pairs at 15 s |
+| P4.2 amendment 1 | 25836–25961 | Cycles 14–16 start at 25836, 25878 and 25920 with the same 36 + 6 split |
 | T2.10 | 26000–26009 | T1.8 round robin, fixed work and `--deadline-s 1.5` |
 | T2.10 | 26010–26019 | `mcts`, `lookahead1` and `lookahead2` vs `greedy`, fixed work and `--deadline-s 1.5` |
 | T2.9b | 27000–27099 | `mcts` vs `greedy`, 100 pairs, `--deadline-s 0.1`, before and after (r2 GC-pause revision) |
@@ -194,9 +198,20 @@ record the task and inclusive range here.
 | T2.9b | 27200–27229 | `mcts` vs frozen `legacy`, 30 pairs, `--deadline-s 1.5`, before and after (final code, rule 7) |
 | T5.1 | 29000–29016 | Interrupted 1.5 s greedy panel. Discarded unread, including partial pairs. Retire the original 29000–29167 allocation |
 | T5.1 | 29200–29367 | Deferred until after phase 3. Cycle 6 vs greedy, lookahead1, legacy and mcts, respectively, 42 pairs each at 5 s |
+| P4.2 | 27230–27265 | Cycles 10 and 11 each reserve 12 qualifier pairs at 5 s followed by 6 promotion-check pairs at 15 s |
+| P4.2 | 27266–27283 | Original cycle 12 reservation superseded by amendment 1 |
+| P4.1 | 27300–27899 | ISMCTS vs cycle 6 sequential screen at 5 s, cohorts of 6, cap 600 |
+| P4.1 | 27900–27923 | 15 s deployment check, ISMCTS vs cycle 6, 24 pairs |
+| P4.2 | 27924–27995 | Original cycles 13–16 reservation superseded by amendment 1 |
 
-T4.7 used 25538–25555. T4.9 holds 25556–25999 for screens and qualifiers
-and 28000–28999 for fixed-challenger tracking. T5.1 holds 29000–29999. T2.9b holds 27000–27229; its next free seed is 27230. T2.10 holds
+T4.7 used 25538–25555. [P4.2 amendment 1](ml/P4.2-amendment-1.md) takes
+the two blocks above from the closed T4.9 reservation at 25556–25999.
+Skip **25766–25835**. [T4.9 cycle 9](ml/T4.9-cycle9.md) used 25800–25817
+for its time comparison. The preceding 34 seeds cannot fit a 42-seed block.
+Keep the unused cycle 7–9 deployment reservations at 25818–25835 untouched.
+Early stops do not release seeds. Seeds 25962–25999 stay in the closed T4.9 reservation, unreleased.
+
+T4.9 holds 28000–28999 for fixed-challenger tracking. T5.1 holds 29000–29999. T2.9b holds 27000–27229. P4.2 and P4.1 hold 27230–27995. Non-arena P4.2 self-play uses runner seeds 4000000–4699999. T2.10 holds
 26000–26999; its next free seed is 26020.
 
 The T1.8 pilot's `greedy` and `heuristic`
@@ -272,6 +287,46 @@ confirmation and 24000-24122 for the single final replication, 123
 complete pairs each. Cycles 4 and 5 used no held-out seeds. The series
 is closed. Seeds 21115-23999 remain unused and 24123-24999 stay sealed.
 All listed cycle 4-6 development and training blocks were used.
+
+[T4.9 phase 3](ml/T4.9-phase3-protocol.md) reserves 2000000-2999999
+outside the suites at stride 100000 for cycles 7-16. Offsets are
+0-2999 train, 20000-20239 validation, 30000-30239 offline test and
+40000-40059 continuations. Dev2 uses 25646-25765 at stride 12 for
+qualification, 28030-28209 at stride 18 for tracking and 25800-25817
+once for time scaling. Phase 3 stopped at cycle 9, so its unplayed
+25682–25765 and 25836–25877 now belong to P4.2 amendment 1 (see the dev2
+log above). Fresh heldout2 confirmations start at 21115
+in blocks of 123 below 24000. Only a series with a promotion may
+use 24123-24245 once for final replication. Keep 24246-24999 sealed.
+These are reservations, not results.
+
+The phase 3 teacher comparison uses 2050000-2050047, 2050100-2050147
+and 2050200-2050247 only for non-arena diagnostic games. Every promotion
+in cycle n gets six distinct dev2 pairs at 15 s vs the displaced champion
+starting at 25818 + 6 (n - 7), within 25818-25877.
+All three diagnostic blocks were consumed before cycle 7 (144 games).
+
+[Cycle 7](ml/T4.9-cycle7.md) used 2000000-2002999, 2020000-2020239,
+2030000-2030239 and 2040000-2040059 for training, validation, test
+and leaf probes respectively. Dev2 used 25646-25657 for qualification
+and 28030-28047 for tracking. No phase 3 held-out claim opened.
+
+[Cycle 8](ml/T4.9-cycle8.md) used 2100000-2102999, 2120000-2120239,
+2130000-2130239 and 2140000-2140059 for training, validation, test
+and leaf probes respectively. Dev2 used 25658-25669 for qualification
+and 28048-28065 for tracking. No phase 3 held-out claim opened.
+
+Under the [cycle 9 amendment](ml/T4.9-phase3-protocol.md), permanently
+retire 2200000-2299999 without generation. Reserve dev2 25670-25681
+for the frozen cycle 8 challenger and 28066-28083 for tracking.
+Only qualification can open 21115-21237. Reserve 25830-25835 for a
+promotion and 25800-25817 for the once-only time comparison.
+
+[Cycle 9](ml/T4.9-cycle9.md) used dev2 25670-25681 and missed the
+score gate. Leave 25830-25835 unused and both phase 3 held-out
+allocations sealed. The incumbent remains cycle 6. Completed fixed-work
+tracking on 28066-28083 and the once-only cycle 6 vs mcts comparison
+on 25800-25817. Phase 3 stopped at three retentions.
 
 Within the T4.7 ML block, [T4.8](ml/T4.8-compute.md) used 64000–64071 for
 matched self-play and fit timing, including 64000–64017 for one-action

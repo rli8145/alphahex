@@ -11,14 +11,14 @@ from ._validation import load_json
 from .diagnostic_cache import prepare
 from .diagnostic_contract import DIAGNOSTIC_VERSION, DiagnosticReport
 from .diagnostic_fit import SETTINGS, fit_head, paired_changes, paths
-from .diagnostic_games import ROOT, read_corpus
+from .diagnostic_games import ROOT, folder as corpus_folder, read_corpus
 from .diagnostic_probes import probe
 from .leaf import digest
 from .self_play import atomic
 
 
 def corpus_card(name):
-    folder = ROOT / name
+    folder = corpus_folder(name)
     doc = read_corpus(name)
     finished = 0
     splits = {}
@@ -26,10 +26,10 @@ def corpus_card(name):
         path = folder / "games" / f"{seed}.json.gz"
         if digest(path) != pin:
             raise ValueError("changed self-play game")
-        if name in ("teacher24", "teacher96", "prior"):
+        if name in ("teacher24", "teacher96", "prior") or name.startswith("phase3-teacher-"):
             header = load_json(gzip.decompress(path.read_bytes()))["header"]
             finished += int(not header["truncated"])
-    if name in ("scale", "extra") or name.startswith("cycle"):
+    if name in ("scale", "extra") or name.startswith(("cycle", "phase3-cycle", "p42-cycle")):
         from .diagnostic_cache import jobs, unpack
 
         for split in doc["blocks"]:

@@ -218,3 +218,47 @@ def test_pins_verified_heads_and_rejects_later_corruption(client, model, head):
     assert client.get("/bots/version", params={"game_id": game_id}).json() == version
     step = client.post("/games/bot-step", json={"game_id": game_id, "ply": 0}).json()
     assert step["ply"] == 1 and step["analysis"] is None
+
+
+def test_failed_heuristic_recovery_still_plays_a_legal_move(client, monkeypatch, caplog):
+    game_id = client.post("/games/new", json={"opponent": "heuristic"}).json()["game_id"]
+    game = routes_games._games[game_id]
+
+    def broken(obs, actions, rng, *, deadline):
+        raise RuntimeError("private failure detail")
+
+    def backup(spec):
+        fresh = local_play.create_agent(spec)
+        fresh.choose_action = broken
+        return fresh
+
+    monkeypatch.setattr(game.agents[1], "choose_action", broken)
+    monkeypatch.setattr(routes_games, "create_agent", backup)
+    legal = routes_games.get_legal_actions(game.state)
+    step = client.post("/games/bot-step", json={"game_id": game_id, "ply": 0}).json()
+    assert step["ply"] == 1 and step["heuristic_fallback"] and step["action"] == legal[0].to_dict()
+    assert "Heuristic recovery failed" in caplog.text and "private failure detail" not in json.dumps(step)
+
+
+def test_unreadable_model_is_not_reported_as_missing_torch(client, monkeypatch):
+    def unreadable():
+        raise PermissionError("access denied")
+
+    monkeypatch.setattr(local_play, "_neural_agent", unreadable)
+    version = client.get("/bots/version?opponent=tempered-blend").json()
+    assert version["bot"] == "heuristic" and version["fallback_reason"] == "checkpoint_unreadable"
+
+
+@pytest.mark.parametrize("params", [{"opponent": "heuristic"}, {"difficulty": "quick"}])
+def test_game_version_rejects_extra_selectors(client, params):
+    game_id = client.post("/games/new", json={"opponent": "heuristic"}).json()["game_id"]
+    response = client.get("/bots/version", params={"game_id": game_id, **params})
+    assert response.status_code == 400 and "already pins" in response.json()["detail"]
+
+
+def test_watch_session_and_mcts_difficulty_are_rejected(client):
+    watch = client.post("/games/new", json={"spectator": True}).json()["game_id"]
+    response = client.get("/bots/version", params={"game_id": watch})
+    assert response.status_code == 400 and "watch sessions" in response.json()["detail"]
+    response = client.get("/bots/version", params={"opponent": "mcts", "difficulty": "quick"})
+    assert response.status_code == 400 and "requires a human opponent" in response.json()["detail"]

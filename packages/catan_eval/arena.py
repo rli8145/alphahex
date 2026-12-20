@@ -20,7 +20,7 @@ from catan_engine.observation import OBSERVATION_VERSION
 from catan_engine.replay import REPLAY_VERSION, _engine_git_info, save_replay
 from catan_engine.state import RULES_VERSION, GameConfig
 from catan_eval.agents import AgentIdentity, create_agent as _create_agent
-from catan_eval.runner import GameFailure, play_game
+from catan_eval.runner import DecisionWindowObserver, GameFailure, play_game
 
 # v5: run metadata records deadline_s (null for fixed work).
 # v4: decision records carry late_proven_win (a late action kept because it wins whatever
@@ -28,8 +28,9 @@ from catan_eval.runner import GameFailure, play_game
 # late_proven_win=False (catan_eval.pilot) and reject any other version.
 ARENA_REPORT_VERSION = 5
 SUITE_VERSION = 4
-# Reserved outside all arena suites for T4.9 self-play, splits and probes.
-ML_SCALE_SEEDS = range(1_000_000, 2_000_000)
+# Independent of arena suites and agent identities. V2 adds phase 3 at 2M.
+ML_SCALE_SEEDS_VERSION = 2
+ML_SCALE_SEEDS = range(1_000_000, 3_000_000)
 SUITES = {
     "dev": tuple(range(10_000, 10_500)),
     "dev2": tuple(range(25_000, 30_000)),
@@ -65,6 +66,7 @@ def _play_pair(
     deadline_s: float | None,
     directory: Path,
     expected_agents: tuple[AgentIdentity, AgentIdentity] | None = None,
+    on_decision_window: DecisionWindowObserver | None = None,
 ) -> tuple[dict, dict]:
     agents = _trusted_create_agent(specs[0]), _trusted_create_agent(specs[1])
     if expected_agents is not None and tuple(agent.describe() for agent in agents) != expected_agents:
@@ -74,7 +76,7 @@ def _play_pair(
         seats = agents if a_seat == 0 else agents[::-1]
         result = play_game(
             seats, seed=seed, config=config, max_turns=max_turns, max_actions=max_actions, record_replay=True,
-            deadline_s=deadline_s,
+            deadline_s=deadline_s, on_decision_window=on_decision_window,
         )
         replay = result.replay
         replay_path = save_error = None

@@ -112,3 +112,75 @@ class LedgerGenesis(TypedDict):
     first: int
     final: int
     pairs: int
+
+PHASE3_PLAN_VERSION = 3
+
+
+class ChampionPlan(CyclePlan):
+    """V3 pins the expanded training reservation and all disjoint panel blocks."""
+
+    seed_version: int
+
+PHASE3_REPORT_VERSION = 3
+
+
+class ChampionReport(ScaleReport):
+    """V3 has no variant screens. Time scaling and tracking never select a winner."""
+
+    time_scaling: list[dict]
+
+PHASE3_GENESIS_VERSION = 2
+
+
+class SeriesGenesis(LedgerGenesis):
+    """V2 anchors the new ledger to the sealed v1 header and both phase 2 reservations."""
+
+    previous_sha256: str
+
+TEACHER_REPORT_VERSION = 1
+
+
+class TeacherReport(TypedDict):
+    """Matched champion teacher calibration, fixed before training and separate from arena gates."""
+
+    version: int
+    revision: str
+    champion: str
+    manifest_sha256: str
+    corpora: dict
+    comparisons: dict
+    selected: str
+
+
+GC_TRACE_VERSION = 1
+
+
+class CollectionTrace(TypedDict):
+    """Per-decision collection count, seconds and events [generation, start offset, seconds]."""
+
+    version: int
+    count: int
+    seconds: float
+    events: list[list[float]]
+
+
+TIMED_PLAN_VERSION = 4
+
+
+class TimedPlan(ChampionPlan):
+    """From cycle 9, pin timing and any evaluation-only source. V3 remains for 7 and 8."""
+
+    margin_version: int
+    margin_ms: int
+    gc_trace_version: int
+    frozen_cycle: int | None
+    frozen_sha256: str | None
+
+
+TIMED_REPORT_VERSION = 4
+
+
+class TimedReport(ChampionReport):
+    """V4 includes a v4 plan, timed panel GC summaries and any selection caveat."""
+
+    selection_note: str | None

@@ -235,12 +235,20 @@ def bot_step(request: BotStepRequest, user_id: str | None = Depends(current_user
                 _LOGGER.exception("Bot failed at ply %d, using heuristic for this move", ply)
                 # Rebuild inputs in case the failed agent mutated or consumed them.
                 # Allow a quick search even if the original budget has expired.
-                backup = create_agent("heuristic")
-                action = backup.choose_action(
-                    create_observation(state, seat), get_legal_actions(state),
-                    random.Random(derive_seed(game.agent_seed, f"fallback/{seat}", str(ply))),
-                    deadline=max(deadline, perf_counter() + DIFFICULTIES["quick"]),
-                )
+                fresh_legal = get_legal_actions(state)
+                try:
+                    backup = create_agent("heuristic")
+                    action = backup.choose_action(
+                        create_observation(state, seat), list(fresh_legal),
+                        random.Random(derive_seed(game.agent_seed, f"fallback/{seat}", str(ply))),
+                        deadline=max(deadline, perf_counter() + DIFFICULTIES["quick"]),
+                    )
+                    if action not in fresh_legal:
+                        raise ValueError("heuristic returned an illegal action")
+                except Exception:
+                    # Never strand a human game: the first legal action keeps it moving.
+                    _LOGGER.exception("Heuristic recovery failed at ply %d, playing the first legal action", ply)
+                    action = fresh_legal[0]
                 recovered = True
             overshoot = max(0.0, perf_counter() - deadline)
             if overshoot:

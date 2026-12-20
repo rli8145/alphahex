@@ -161,6 +161,20 @@ _HEURISTIC_OPTIONS = ContextVar("catan_heuristic_options", default=HeuristicOpti
 _DEADLINE_MARGIN_FRACTION = 0.1
 _DEADLINE_MARGIN_MIN_S = 0.01
 _DEADLINE_MARGIN_MAX_S = 0.1
+DEADLINE_MARGIN_VERSION = 1
+
+
+@dataclass(frozen=True)
+class DeadlineMargin:
+    """Optional fixed soft stop in milliseconds, capped at half the available time."""
+
+    ms: int
+
+    def __post_init__(self):
+        if type(self.ms) is not int or not 1 <= self.ms <= 60000:
+            raise ValueError("expected a positive millisecond margin up to 60000")
+
+
 # Iteration ceiling in deadline mode (the clock, not this, normally ends the search).
 _DEADLINE_MODE_MAX_ITERATIONS = 100_000
 
@@ -196,9 +210,11 @@ def _check_deadline() -> None:
         raise _DeadlineReached
 
 
-def _soft_deadline(start: float, deadline: float) -> float:
+def _soft_deadline(start: float, deadline: float, fixed: DeadlineMargin | None = None) -> float:
     budget = max(0.0, deadline - start)
     margin = min(_DEADLINE_MARGIN_MAX_S, max(_DEADLINE_MARGIN_MIN_S, _DEADLINE_MARGIN_FRACTION * budget))
+    if fixed is not None:
+        margin = fixed.ms / 1000
     return deadline - min(margin, 0.5 * budget)
 
 
@@ -338,7 +354,9 @@ class MCTSBot(Bot):
         leaf_value: Callable[[dict], float] | None = None,
         leaf_weight: float = 1.0,
         first_visit_main: bool = False,
+        deadline_margin: DeadlineMargin | None = None,
     ) -> None:
+        self.deadline_margin = deadline_margin
         # Opt-in MAIN root experiment. Visit every eager child before revisiting.
         self.first_visit_main = first_visit_main
         # Optional registry-v7 adapter. Given the seat observation and ordered
@@ -432,7 +450,7 @@ class MCTSBot(Bot):
             decision.stopped_by_deadline = True
             action = legal_actions[0]
         else:
-            token = _SEARCH_DEADLINE.set(_soft_deadline(start, deadline) if deadline_mode else None)
+            token = _SEARCH_DEADLINE.set(_soft_deadline(start, deadline, self.deadline_margin) if deadline_mode else None)
             seat_token = _SEARCH_SEAT.set(observation.get("player_id"))
             heuristic_token = _HEURISTIC_OPTIONS.set(self.heuristic_options)
             try:
@@ -1812,6 +1830,8 @@ def _rollout(
     rng: random.Random,
     leaf_value: Callable[[dict], float] | None = None,
     leaf_weight: float = 1.0,
+    *,
+    chooser_view: Callable[[GameState, int, random.Random], GameState] | None = None,
 ) -> float:
     current = state
     for _ in range(depth):
@@ -1829,12 +1849,17 @@ def _rollout(
         legal_actions = get_legal_actions(current)
         if not legal_actions:
             break
+        trajectory = current
         if current.phase in {Phase.ROLL, Phase.STEAL}:
             action = legal_actions[0]
         elif len(legal_actions) == 1:
             action = legal_actions[0]
         else:
             mover = _chooser(current, legal_actions)
+            if chooser_view is not None:
+                # Only the policy sees this re-deal. Resolve the selected legal
+                # action in the original trajectory, preserving earlier draws.
+                current = chooser_view(current, mover, rng)
             policy_probs = _policy_probs(current, value_network, mover)
             if current.phase == Phase.MAIN:
                 # Candidates come back scored with the same _action_values, so reuse them.
@@ -1844,7 +1869,7 @@ def _rollout(
                 candidates = _candidate_actions(current, mover, legal_actions, branch_limit, weights, value_network, rng, policy_probs)
                 action_scores = _action_values(current, mover, candidates, weights, value_network, rng, policy_probs)
                 action = max(zip(candidates, action_scores, strict=True), key=lambda item: item[1])[0]
-        current = _rollout_step(current, action, rng)
+        current = _rollout_step(trajectory, action, rng)
     return _reward(current, player_id, weights, value_network, leaf_value, leaf_weight)
 
 

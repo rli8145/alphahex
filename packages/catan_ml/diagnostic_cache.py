@@ -13,7 +13,7 @@ import torch
 from ._validation import load_json
 from .action_features import decode_action_id, scorer_action_schema, scorer_feature_schema
 from .diagnostic_contract import CHUNK_VERSION, EncodedChunk
-from .diagnostic_games import ROOT, config, read_corpus
+from .diagnostic_games import config, folder, read_corpus
 from .leaf import digest, features, schema
 from .observation_value import ValueSamples
 from .policy_samples import PolicySample, policy_sample
@@ -104,12 +104,12 @@ def jobs(name, split, corpus):
         chunk = block[offset:offset + CHUNK]
         pins = [corpus["games"][str(seed)] for seed in chunk]
         source = hashlib.sha256(encode([CHUNK_VERSION, schemas, plan, split, chunk.start, pins])).hexdigest()
-        yield ROOT / name / "chunks" / f"{chunk.start}.npz", source, name, split, chunk, pins
+        yield folder(name) / "chunks" / f"{chunk.start}.npz", source, name, split, chunk, pins
 
 
 def _encode(job):
     path, source, name, split, chunk, pins = job
-    plan, root = config(name), ROOT / name
+    plan, root = config(name), folder(name)
     if path.exists():
         return unpack(path, source)[0]
     identity = ScaleActor(plan["teacher"]).describe()
