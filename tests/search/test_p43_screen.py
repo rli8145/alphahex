@@ -318,7 +318,7 @@ def test_v2_partial_pool_is_allowed_but_unsearched_pool_pauses():
         return dict(phase="SETUP_ROAD", mode="deadline", determinize_fallback=False, parallel_fallback=False,
                     workers_returned=returned, worker_iterations=counts, iterations=iterations)
 
-    # One late worker: five searched roots still make a real, weaker search.
+    # One late worker: five searched roots still are still a real search.
     assert gate.inspect_decision("A", "SETUP_ROAD", info([3, None, 3, 3, 3, 3], 5, 15), None) == 15
     for counts, returned, iterations in [
         ([0, 4, 4, 4, 4, 4], 6, 20),           # a static-only root could steer the choice
