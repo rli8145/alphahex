@@ -156,6 +156,8 @@ each new held-out comparison.
 | T4.9 | 24000–24999 | Reserved exclusively for final replication vs model-free mcts, first 123 pairs at 1.5 s |
 | P4.1 | 21115–21237 | ISMCTS vs cycle 6 held-out confirmation, 123 pairs at 10 s (750 ms margin). Taken from the closed T4.9 phase 3 reservation |
 | P4.2 | 21238–22098 | ISMCTS nets vs entering champion, 123 fresh pairs per qualifying cycle at 10 s, starting at 21238 (at most seven blocks). Taken from the closed T4.9 phase 3 reservation |
+| P4.3 | 22099–22218 | Root-parallel ISMCTS (`workers=6`) vs single-core ISMCTS, same cycle 6 model. Sequential screen at 5 s (500 ms margin), cap 120 pairs. Taken from the closed T4.9 phase 3 reservation |
+| P4.3 | 22219–22222 | Deployment check at 15 s (1,000 ms margin), 4 pairs, only after a screen H1 |
 
 **`dev2` seed log.** Allocate a contiguous, non-overlapping block per task and
 record the task and inclusive range here.
