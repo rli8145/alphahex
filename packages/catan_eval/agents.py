@@ -54,7 +54,7 @@ class AgentIdentity(TypedDict):
     model_digest: str | None
 
 
-DECISION_TELEMETRY_VERSION = 3
+DECISION_TELEMETRY_VERSION = 4
 
 
 class RootChildVisits(TypedDict):
@@ -68,7 +68,7 @@ class RootChildVisits(TypedDict):
 
 
 class DecisionTelemetry(TypedDict, total=False):
-    """Keys an agent's ``last_decision_info()`` may report (DECISION_TELEMETRY_VERSION 3).
+    """Keys an agent's ``last_decision_info()`` may report (DECISION_TELEMETRY_VERSION 4).
 
     All keys are optional and values must be JSON-serializable. Runners act on one key:
 
@@ -98,6 +98,11 @@ class DecisionTelemetry(TypedDict, total=False):
     decisions, concurrent calls on other threads, other agents and other games never change
     it. If reading a decision's telemetry fails, the decision stands and
     ``last_decision_info()`` raises (runners record a ``telemetry_error``).
+
+    Version 4 adds optional per-slot iteration counts, usable root count, the
+    indices of slots restarted after repeated misses, and parallel_fallback.
+    A static preview is usable even with zero iterations. Older snapshots lack
+    these guarantees and must be rejected for parallel fallback audits.
     """
 
     proven_win: bool
@@ -110,7 +115,8 @@ class DecisionTelemetry(TypedDict, total=False):
     iterations: int
     worker_iterations: list[int | None]  # slot order, None for a missing search
     workers_returned: int
-    deadline_fallback: bool  # no usable root before the internal stop
+    parallel_fallback: bool  # no usable root, independent of runner deadline substitution
+    workers_restarted: list[int]  # zero-based slots replaced after this search
     stopped_by_deadline: bool
     root_child_visits: list[RootChildVisits]
     root_coverage: float
@@ -440,6 +446,12 @@ class _RegisteredAgent:
 
     def reset(self, seat: int) -> None:
         self._store(None, None)
+
+    def warm(self, timeout: float = 120.) -> None:
+        """Wait for parallel workers before starting a move clock. Safe to repeat."""
+        parallel = getattr(self._search_bot, "parallel", None)
+        if parallel is not None:
+            parallel.warm(timeout)
 
     def close(self) -> None:
         close = getattr(self._search_bot, "close", None)
