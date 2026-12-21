@@ -78,6 +78,10 @@ def _measure(replay: Replay) -> list[Row]:
         }
         win = _win(state, seat)
         row.update(win if seat == state.winner else dict.fromkeys(win))
+        # Award holder at game end over ALL seat-games, wins and losses. VINCO's
+        # award shares may use this denominator rather than wins only.
+        army, road = state.largest_army_owner == seat, state.longest_road_owner == seat
+        row.update(game_army=army, game_road=road, game_both=army and road, game_neither=not (army or road))
         rows.append(row)
     return rows
 
@@ -194,6 +198,14 @@ def analyze(paths: Iterable[Path], agent_filter: str | None = None) -> dict:
     }
 
 
+def _is_archive_file(path: Path) -> bool:
+    """Only a readable replay archive is protected. Empty or non-JSON output files may be replaced."""
+    try:
+        return _looks_like_archive(json.loads(path.read_bytes()))
+    except ValueError:
+        return False
+
+
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("paths", nargs="+", type=Path, help="archive files or recursive JSON directories")
@@ -201,7 +213,7 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--json", type=Path, metavar="OUT", help="write the versioned report")
     args = parser.parse_args(argv)
     try:
-        if args.json and args.json.exists() and _looks_like_archive(json.loads(args.json.read_bytes())):
+        if args.json and args.json.exists() and _is_archive_file(args.json):
             raise ValueError(f"refusing to overwrite replay archive: {args.json}")
         report = analyze(args.paths, args.agent_filter)
         if args.json:

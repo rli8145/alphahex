@@ -69,6 +69,17 @@ def test_identity_includes_digest_and_reconstruction_rejects_corruption(tmp_path
         style_stats.analyze([path])
 
 
+def test_cli_replaces_empty_or_non_json_output(tmp_path, archive):
+    source = tmp_path / "source"
+    source.mkdir()
+    (source / "game.json").write_text(json.dumps(archive))
+    for content in ("", "not json"):
+        out = tmp_path / "report.json"
+        out.write_text(content)
+        style_stats.main([str(source), "--json", str(out)])
+        assert json.loads(out.read_text())["report_version"] == style_stats.STYLE_STATS_VERSION
+
+
 @pytest.mark.parametrize("city_first", [True, False])
 def test_synthetic_events_and_terminal_ownership(monkeypatch, city_first):
     # Feed a short sequence of post-action snapshots without a long legal game.
@@ -78,7 +89,8 @@ def test_synthetic_events_and_terminal_ownership(monkeypatch, city_first):
     def action(seat, kind, rate=None):
         if kind == "ROLL_DICE":
             state.chance_counters.roll += 1
-            state.turn_number = state.chance_counters.roll
+            # Keep the two clocks distinct so a turn/roll swap cannot pass.
+            state.turn_number = 10 * state.chance_counters.roll
         move = Action(ActionType[kind], seat, {"give_count": rate} if rate else {})
         events.append(ReplayEvent(len(events) + 1, move, seat))
         snapshots.append(state.clone())
@@ -109,12 +121,14 @@ def test_synthetic_events_and_terminal_ownership(monkeypatch, city_first):
     assert (a["trades_2"], a["trades_3"], b["trades_4"]) == (2, 1, 1)
     assert a["any_port"] and a["port_2"] and a["port_3"] and not b["any_port"]
     assert a["city_first"] is city_first and not b["city_first"]
-    assert (a["first_settlement_turn"], b["first_settlement_roll"]) == (3, 2)
+    assert (a["first_settlement_turn"], a["first_settlement_roll"]) == (30, 3)
+    assert (b["first_settlement_turn"], b["first_settlement_roll"]) == (20, 2)
     assert a["both_expand_roll"] == (None if city_first else 3)
     assert a["opponent_both_expand_roll"] == (None if city_first else 2)
-    assert a["game_turns"] == b["game_rolls"] == 3
+    assert (a["game_turns"], a["game_rolls"]) == (b["game_turns"], b["game_rolls"]) == (30, 3)
     assert a["army"] and a["road"] and a["both"] and not a["army_only"] and not a["road_only"]
     assert b["road"] is None and b["vp_cards"] is None
+    assert a["game_both"] and b["game_neither"] and not (b["game_army"] or b["game_road"])
     assert [a["vp_" + source] for source in ("settlements", "cities", "cards", "army", "road")] == [1, 8, 2, 2, 2]
 
 
