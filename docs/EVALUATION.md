@@ -171,7 +171,8 @@ record the task and inclusive range here.
 | T3.4 | 25040–25059 | `lookahead1` vs `mcts`, fixed work |
 | T3.4 | 25060–25079 | `lookahead2` vs `mcts`, fixed work |
 | T3.4 | 25080–25099 | `lookahead2` vs `mcts`, `--deadline-s 0.1` |
-| T3.3 | 25100–25101 | Self-play telemetry probes (`mcts:widen=1`, `mcts:widen=0`), not arenas. 25102–25199 unused |
+| T3.3 | 25100–25101 | Self-play telemetry probes (`mcts:widen=1`, `mcts:widen=0`), not arenas. |
+| P5.1 bridge smoke | 25102–25106 | [Catanatron AlphaBeta vs greedy](eval/P5.1-catanatron-bridge.md), both seats, including repeat integration checks. 25107–25199 unused |
 | T3.3 | 25200–25219 | `mcts:widen=1` vs `mcts:widen=0`, fixed work |
 | T3.3 | 25220–25239 | `mcts:widen=1` vs `legacy` and `mcts:widen=0` vs `legacy`, fixed work |
 | T3.3 | 25240–25259 | `mcts:widen=1` vs `lookahead1` and `mcts:widen=0` vs `lookahead1`, fixed work |
