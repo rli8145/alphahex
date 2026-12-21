@@ -43,7 +43,7 @@ from .world_probe import PIN
 
 VERSION = 1
 BASE = REPO / "data/training/p53"
-PROTOCOL = "0" * 64  # replaced by the committed protocol digest
+PROTOCOL = "f67d7ec22ef8adef742977120e5ef64e3b3129fceaa90058017b23dbcc26ce58"
 CAP = 120
 POOL = 3  # pairs in flight per arm; two arms use six game processes on six cores
 STAGES = ("screen", "deploy")

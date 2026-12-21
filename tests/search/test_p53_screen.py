@@ -193,3 +193,21 @@ def test_quarantine_never_parses_files(tmp_path):
     disposition = json.loads((target / "DISPOSITION.json").read_text())
     assert set(disposition["files"]) == {"7.json", "replays/7-a0.json"}
     assert (folder / "6.json").exists() and not (folder / "7.json").exists()
+
+
+def test_protocol_digest_is_pinned():
+    from catan_bots.search.p41_ledger import digest
+
+    raw = (p53.REPO / "docs/search/P5.3-protocol.md").read_bytes().replace(b"\r\n", b"\n")
+    assert digest(raw) == p53.PROTOCOL
+
+
+def test_arm_identities_differ_only_by_declared_change():
+    from catan_bots.search.p41_ledger import T49
+
+    manifest = (T49 / "phase2/cycle6/manifest.json").resolve()
+    if not manifest.exists():
+        pytest.skip("cycle 6 manifest not on this host")
+    for arm in p53.ARMS:
+        result = p53.panel(manifest, arm, [1], 5, 500)
+        assert result["agents"][1]["config"]["leaf_weight"] == .5
