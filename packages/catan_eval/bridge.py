@@ -119,6 +119,13 @@ def decode(move: list, seat: int, phase: str) -> Action:
     return canonicalize_action(Action(Kind[name], seat, payload))
 
 
+def robber_targets(legal: list[Action]) -> list | None:
+    """Referee-legal robber tiles, so the shim can drop friendly-robber targets before search."""
+    coords = sorted({TILES[a.payload["hex_id"] if a.type == Kind.MOVE_ROBBER else a.payload["robber_hex_id"]]
+                     for a in legal if a.type in (Kind.MOVE_ROBBER, Kind.PLAY_KNIGHT)})
+    return coords or None
+
+
 def resolve(choice: Action, legal: list[Action]) -> tuple[Action, str | None]:
     """Enforce referee legality. Robber distance is cube distance with an id tie break."""
     if choice in legal:

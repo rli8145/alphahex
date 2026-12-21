@@ -161,6 +161,8 @@ def compound(game, action, choose=None):
     if choose:
         actions = [choose(game)]
     for move in actions:
+        if move is None:
+            raise ValueError("no native follow-up move")
         if action.action_type == Kind.PLAY_KNIGHT_CARD:
             coord, victim, _ = move.value
             yield [action.action_type.name, [coord, COLORS.index(victim) if victim else None]]
@@ -169,7 +171,10 @@ def compound(game, action, choose=None):
             child.execute(move)
             if child.state.is_road_building:
                 seconds = [choose(child)] if choose else child.state.playable_actions
-                for second in seconds:
+                if seconds == [None]:
+                    # The first free road already won the game and no native second road remains.
+                    yield [action.action_type.name, [move.value]]
+                for second in filter(None, seconds):
                     yield [action.action_type.name, [move.value, second.value]]
             else:
                 yield [action.action_type.name, [move.value]]
@@ -196,12 +201,28 @@ def respond(request):
     player = (minimax.AlphaBetaPlayer(color, depth=request["depth"]) if request["player"] == "alphabeta"
               else minimax.ValueFunctionPlayer(color))
 
+    allowed = request.get("robber")
+    allowed = None if allowed is None else {tuple(coord) for coord in allowed}
+
     def choose(current):
-        deadline = request["deadline"]
-        # Upstream checks this at recursive entry, not during expansion.
-        minimax.MAX_SEARCH_TIME_SECS = 20 if deadline is None else max(0, (deadline - perf_counter()) * .75)
         moves = current.state.playable_actions
+        if allowed is not None:
+            # The referee's friendly robber forbids some native targets. Upstream
+            # search reads state.playable_actions, not its argument, so filter there.
+            moves = [m for m in moves if m.action_type != Kind.MOVE_ROBBER or tuple(m.value[0]) in allowed] or moves
+            current.state.playable_actions = moves
+        if current.winning_color() is not None:
+            # Upstream search returns None once the game is decided, e.g. on the
+            # robber prompt after a winning Knight. The follow-up cannot change the result.
+            return moves[0] if moves else None
+        deadline = request["deadline"]
+        # Upstream checks this at recursive entry, not during expansion. Both
+        # processes read the same system-wide monotonic perf_counter clock on
+        # this host (checked on Windows), so the parent's deadline is comparable.
+        minimax.MAX_SEARCH_TIME_SECS = 20 if deadline is None else max(0, (deadline - perf_counter()) * .75)
         selected = player.decide(current, moves)
+        if selected is None and minimax.MAX_SEARCH_TIME_SECS == 0:
+            raise TimeoutError("search budget exhausted")
         if selected not in moves:
             raise ValueError("player returned no native legal move")
         return selected
@@ -221,6 +242,10 @@ def send(**fields):
 
 
 if __name__ == "__main__":
+    if sys.flags.hash_randomization:
+        # Upstream builds some action lists from sets of str and Enum values.
+        send(error="hash randomization is on; start the shim with PYTHONHASHSEED=0")
+        sys.exit(2)
     sources = b"".join(Path(m.__file__).read_bytes().replace(b"\r\n", b"\n")
                        for m in (minimax, tree_search_utils))
     send(core=version("catanatron"), features=version("catanatron-gym"),

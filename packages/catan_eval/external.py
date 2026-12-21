@@ -14,7 +14,7 @@ import weakref
 
 from catan_eval.agents import AgentSpec, _RegisteredAgent
 from catan_eval.bridge import (
-    BRIDGE_VERSION, CORE_VERSION, PLAYER_REVISION, PROTOCOL_VERSION, decode, position, resolve,
+    BRIDGE_VERSION, CORE_VERSION, PLAYER_REVISION, PROTOCOL_VERSION, decode, position, resolve, robber_targets,
 )
 
 SHIM = Path(__file__).resolve().parents[2] / "tools" / "eval" / "catanatron_shim.py"
@@ -76,9 +76,14 @@ class Pipe:
         if self.ready:
             return
         if self.stop is None:
+            # Not -I: that ignores PYTHONHASHSEED, and upstream iterates sets of
+            # strings, so replies would vary per process. Use an explicit minimal
+            # environment instead, with no user site and no script dir on sys.path.
+            env = {"PYTHONHASHSEED": "0"}
+            env.update({k: os.environ[k] for k in ("SYSTEMROOT",) if k in os.environ})
             process = subprocess.Popen(
-                [self.python, "-I", "-u", str(SHIM)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                text=True, encoding="utf-8", creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                [self.python, "-s", "-P", "-u", str(SHIM)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                text=True, encoding="utf-8", env=env, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             )
             self.requests, self.replies = Queue(), Queue()
             self.stop = weakref.finalize(self, _stop, process, self.requests)
@@ -154,7 +159,7 @@ class BridgeAgent(_RegisteredAgent):
             if limit is not None and perf_counter() >= limit:
                 raise TimeoutError("no budget")
             payload = {"position": position(observation, rng), "player": self._config["player"],
-                       "depth": self._config["depth"]}
+                       "depth": self._config["depth"], "robber": robber_targets(legal_actions)}
             if not self._serial.acquire(timeout=-1 if limit is None else max(0, limit - perf_counter())):
                 raise TimeoutError("bridge busy")
             try:
@@ -172,6 +177,7 @@ class BridgeAgent(_RegisteredAgent):
         except TimeoutError:
             info.update(bridge_substitution=True, bridge_reason="deadline", stopped_by_deadline=True)
         except Exception as exc:
-            info.update(bridge_substitution=True, bridge_reason="translation",
+            reason = "deadline" if "search budget exhausted" in str(exc) else "translation"
+            info.update(bridge_substitution=True, bridge_reason=reason,
                         bridge_error=f"{type(exc).__name__}: {exc}")
         return legal_actions[0]

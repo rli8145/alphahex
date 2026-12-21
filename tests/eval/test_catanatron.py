@@ -1,6 +1,7 @@
 """The unit half of the bridge suite runs without the GPL environment."""
 
 from collections import Counter
+from dataclasses import replace
 import json
 import os
 from random import Random
@@ -19,7 +20,7 @@ from catan_engine.robber import can_place_robber_on_hex
 from catan_engine.rules import apply_action, get_legal_actions
 from catan_engine.state import initialize_game
 from catan_eval.agents import create_agent
-from catan_eval.bridge import EDGES, NODES, RESOURCE, TILES, decode, position, resolve
+from catan_eval.bridge import EDGES, NODES, RESOURCE, TILES, decode, position, resolve, robber_targets
 from catan_eval.runner import play_game
 
 external = pytest.mark.skipif(not os.getenv("CATANATRON_PYTHON"), reason="requires external Catanatron venv")
@@ -110,6 +111,29 @@ def test_friendly_robber_substitution(initial):
     assert reason == "robber_restricted"
     assert replacement in legal and (replacement, reason) == resolve(choice, legal)
     assert resolve(replacement, legal) == (replacement, None)
+
+
+def test_robber_targets_follow_referee_legality(initial):
+    s = after_setup(initial)
+    assert robber_targets(get_legal_actions(s)) is None
+    s.phase = Phase.MOVE_ROBBER
+    legal = get_legal_actions(s)
+    assert robber_targets(legal) == sorted(TILES[a.payload["hex_id"]] for a in legal)
+    assert len(robber_targets(legal)) < len(TILES) - 1
+
+
+def winning_knight(initial):
+    """Seat to move holds an old Knight; a third Knight takes Largest Army and wins at 4 VP."""
+    s = after_setup(initial)
+    s.config = replace(s.config, target_vp=4)
+    s.phase, s.dice_roll = Phase.MAIN, 8
+    p = s.players[s.current_player]
+    p.resources = {r: 0 for r in Resource}
+    for _ in range(3):
+        s.dev_card_deck.remove(DevCard.KNIGHT)
+    p.played_knights = 2
+    p.dev_cards[DevCard.KNIGHT] = 1
+    return s
 
 
 def test_sample_never_depends_on_true_deck_or_opponent_cards(initial):
@@ -273,3 +297,50 @@ def test_full_alphabeta_game():
                 assert len(dict(payload)["edge_ids"]) == 1 or not (hand[Resource.LUMBER] and hand[Resource.BRICK])
     finally:
         bot.close()
+
+
+@external
+def test_winning_knight_is_kept(initial):
+    # Upstream search returns None on the robber prompt once the Knight has won.
+    s = winning_knight(initial)
+    bot = create_agent(ALPHA, allow_local_checkpoints=True)
+    try:
+        bot.reset(s.current_player)
+        legal = get_legal_actions(s)
+        assert {a.type for a in legal} >= {K.PLAY_KNIGHT}
+        choice = bot.choose_action(view(s), legal, Random(1))
+        info = bot.last_decision_info()
+        assert not info["bridge_substitution"], info
+        assert choice.type == K.PLAY_KNIGHT
+        assert apply_action(s, choice).winner == s.current_player
+    finally:
+        bot.close()
+
+
+@external
+def test_friendly_robber_filtered_before_search(initial):
+    s = after_setup(initial)
+    s.phase = Phase.MOVE_ROBBER
+    legal = get_legal_actions(s)
+    bot = create_agent(ALPHA, allow_local_checkpoints=True)
+    try:
+        bot.reset(s.current_player)
+        for seed in range(3):
+            assert bot.choose_action(view(s), legal, Random(seed)) in legal
+            assert not bot.last_decision_info()["bridge_substitution"]
+    finally:
+        bot.close()
+
+
+@external
+def test_bridge_games_repeat_across_processes():
+    # Each game starts a fresh shim process. Hash randomization would reorder native actions.
+    runs = []
+    for _ in range(2):
+        bot = create_agent(ALPHA, allow_local_checkpoints=True)
+        try:
+            result = play_game([bot, "greedy"], seed=25104, record_replay=True)
+        finally:
+            bot.close()
+        runs.append([action_key(e.action) for e in result.replay.events])
+    assert runs[0] == runs[1]
