@@ -44,7 +44,10 @@ RESOURCES = (Resource.BRICK, Resource.LUMBER, Resource.WOOL, Resource.GRAIN, Res
 DEVS = (DevCard.KNIGHT, DevCard.VICTORY_POINT, DevCard.ROAD_BUILDING, DevCard.YEAR_OF_PLENTY, DevCard.MONOPOLY)
 HEX_TYPES = {0: HexType.BRICK, 1: HexType.LUMBER, 2: HexType.WOOL, 3: HexType.GRAIN, 4: HexType.ORE,
              None: HexType.DESERT}
-RULES = {"discard_limit": 9, "friendly_robber": True, "friendly_robber_min_public_vp": 3, "victory_points": 15}
+# The full rule set seen on 2026-12-21. Any change stops the client.
+RULES = {"avoid_adjacent_red": True, "bank_visible": False, "dice_profile": "colonist_public_2024",
+         "discard_limit": 9, "friendly_robber": True, "friendly_robber_min_public_vp": 3,
+         "name": "colonist-1v1-public-2024", "shortage_policy": "all_or_none", "victory_points": 15}
 SQRT3 = math.sqrt(3)
 
 
@@ -175,13 +178,20 @@ class HandBelief:
         self._set((tuple(a - b for a, b in zip(h, lost)), w)
                   for h, w in self.hands.items() for lost in _multisets(count, h))
 
+    def take(self, resource):
+        """We stole one card of `resource` from VINCO: weight each hand by how many it holds."""
+        self._set((tuple(n - (i == resource) for i, n in enumerate(h)), w * h[resource])
+                  for h, w in self.hands.items() if h[resource] > 0)
+
     def reset(self, total, limits):
         """Last resort when the site's total contradicts every hypothesis."""
         self.resets += 1
         self._set(((h, 1.) for h in _multisets(total, limits)))
 
-    def best(self):
-        return max(self.hands.items(), key=lambda item: (item[1], item[0]))[0]
+    def best(self, rng=None):
+        top = max(self.hands.values())
+        ties = sorted(h for h, w in self.hands.items() if w >= top * (1 - 1e-9))
+        return ties[0] if rng is None or len(ties) == 1 else ties[rng.randrange(len(ties))]
 
 
 # --- Game history -----------------------------------------------------------------------
@@ -204,6 +214,7 @@ class Tracker:
     draws: int = 0
     belief: HandBelief = field(default_factory=HandBelief)
     hand: tuple[int, ...] = (0,) * 5
+    free_roads: int = 0
 
     @property
     def vinco(self) -> int:
@@ -229,17 +240,31 @@ class Tracker:
         residual = [now - before - seen for now, before, seen in zip(hand, self.hand, visible)]
         stolen = [r for r, n in enumerate(residual) for _ in range(-n) if n < 0]
         taken = [r for r, n in enumerate(residual) for _ in range(n) if n > 0]
-        for e in fresh:
-            self._event(e, stolen, taken)
-        if stolen or taken:
+        # The order of several steals in one batch is unknown. Credit all of
+        # VINCO's at its first steal (an early gain never blocks a later
+        # spend) and charge all of ours at our last one.
+        robbers = [i for i, e in enumerate(fresh) if e["kind"] == "move_robber"]
+        first_v = next((i for i in robbers if fresh[i]["seat"] == self.vinco), None)
+        last_us = next((i for i in reversed(robbers) if fresh[i]["seat"] == mine), None)
+        if (stolen and first_v is None) or (taken and last_us is None):
             raise BridgeError("unexplained change in our hand")
+        for i, e in enumerate(fresh):
+            self._event(e)
+            if i == first_v and stolen:
+                gain = [0] * 5
+                for r in stolen:
+                    gain[r] += 1
+                self.belief.add(gain)
+            if i == last_us:
+                for r in taken:
+                    self.belief.take(r)
         self.hand = hand
         total = view["players"][self.vinco]["resources"]
         if self.belief.total != total:
             limits = tuple(19 - h for h in hand)
             self.belief.reset(total, limits)
 
-    def _event(self, e, stolen, taken):
+    def _event(self, e):
         seat, kind = e["seat"], e["kind"]
         self.revision = e["revision"]
         if self.starting_player is None:
@@ -252,6 +277,8 @@ class Tracker:
             self.belief.add(deltas[v])
         if kind == "build_settlement":
             self.last_settlement[seat] = e["args"][0]
+        elif kind == "build_road" and seat == self.human and self.free_roads:
+            self.free_roads -= 1
         elif kind == "roll":
             self.rolls += 1
         elif kind == "buy_dev":
@@ -260,24 +287,19 @@ class Tracker:
             self.played_this_turn[seat] = True
             if kind != "play_knight":
                 self.played[seat][kind] += 1
+            if kind == "play_road_building" and seat == self.human:
+                self.free_roads = 2
             if kind == "play_year_of_plenty" and seat == v and (not deltas or deltas[v] is None):
                 self.belief.gain_unknown(2, tuple(19 - h for h in self.hand))
         elif kind == "discard" and seat == v and (not deltas or deltas[v] is None):
             self.belief.lose_unknown(self.belief.total // 2)
         elif kind == "move_robber":
             self.steals += 1
-            if seat == v and stolen:
-                gain = [0] * 5
-                gain[stolen.pop(0)] += 1
-                self.belief.add(gain)
-            elif seat == self.human and taken:
-                loss = [0] * 5
-                loss[taken.pop(0)] -= 1
-                self.belief.add(loss)
         elif kind == "end_turn":
             self.turn += 1
             self.played_this_turn = [False, False]
             self.turn_owner = 1 - seat
+            self.free_roads = 0
 
 
 # --- Snapshot ------------------------------------------------------------------------------
@@ -309,7 +331,7 @@ def snapshot(view: dict, tracker: Tracker, topo: Topology, rng: random.Random) -
             DevCard.MONOPOLY: tracker.played[seat]["play_monopoly"],
         }
     players[me].resources = {r: int(n) for r, n in zip(RESOURCES, view["players"][me]["resource_hand"])}
-    players[v].resources = {r: int(n) for r, n in zip(RESOURCES, tracker.belief.best())}
+    players[v].resources = {r: int(n) for r, n in zip(RESOURCES, tracker.belief.best(rng))}
     players[me].dev_cards = normalize_dev_cards({d: int(n) for d, n in zip(DEVS, view["dev_old"])})
     players[me].new_dev_cards = normalize_dev_cards({d: int(n) for d, n in zip(DEVS, view["dev_new"])})
     # Unseen cards: neither ours nor publicly played. VINCO holds some, the deck the rest.
@@ -333,6 +355,10 @@ def snapshot(view: dict, tracker: Tracker, topo: Topology, rng: random.Random) -
     deck = pool[held:]
     rng.shuffle(deck)
     phase, step, setup_node, discards, robber_player, dice = _phase(view, tracker, players)
+    if tracker.starting_player is None:
+        if not view["phase"].startswith("setup"):
+            raise BridgeError("starting player unknown outside setup")
+        tracker.starting_player = me  # nothing has been played, so we move first
     state = GameState(
         board=board, config=GameConfig(target_vp=15, starting_player=tracker.starting_player),
         players=players, current_player=me, phase=phase, turn_number=tracker.turn, setup_step=step,
@@ -341,6 +367,7 @@ def snapshot(view: dict, tracker: Tracker, topo: Topology, rng: random.Random) -
         largest_army_owner=next((s for s, p in enumerate(view["players"]) if p["largest_army"]), None),
         winner=None, dev_card_deck=deck, action_log=[], rng_seed=0, pending_setup_node=setup_node,
         chance_counters=ChanceCounters(roll=tracker.rolls, steal=tracker.steals, draw=tracker.draws),
+        pending_road_building=tracker.free_roads if view["phase"] == "free_road" else 0,
     )
     return state
 
@@ -362,8 +389,14 @@ def _phase(view, tracker, players):
         return Phase.MAIN, 8, None, set(), None, view["last_roll"]
     if phase == "robber":
         return Phase.MOVE_ROBBER, 8, None, set(), me, 7
+    if phase == "free_road":
+        if not tracker.free_roads:
+            raise BridgeError("free road without our Road Building")
+        return Phase.MAIN, 8, None, set(), None, view["last_roll"]
     if phase == "discard":
-        return Phase.DISCARD, 8, None, {me}, tracker.turn_owner, 7
+        # VINCO still owes its discard if it holds more than the limit.
+        owing = {me} | ({tracker.vinco} if view["players"][tracker.vinco]["resources"] > RULES["discard_limit"] else set())
+        return Phase.DISCARD, 8, None, owing, tracker.turn_owner, 7
     raise BridgeError(f"unsupported decision phase {phase}")
 
 
@@ -479,7 +512,9 @@ class Client:
                 try:
                     result = json.loads(exc.read())
                 except ValueError:
-                    result = {"error": "non-JSON error"}
+                    result = None
+                if not isinstance(result, dict):
+                    result = {"error": "non-object error body"}
             except (urllib.error.URLError, TimeoutError, ConnectionError) as exc:
                 status, result = None, {"error": type(exc).__name__}
             self.jar.save(ignore_discard=True, ignore_expires=True)
@@ -531,7 +566,7 @@ def play(client: Client, agent, *, deadline_s: float, seed: int, record: Path, p
     match = client.create()
     game_id = match["id"]
     view = match["view"]
-    if any(view["rules"].get(k) != v for k, v in RULES.items()):
+    if view["rules"] != RULES:
         raise BridgeError(f"site rules changed: {view['rules']}")
     topo = Topology.from_board(view["board"])
     tracker = Tracker(human=view["human"])
@@ -565,16 +600,24 @@ def play(client: Client, agent, *, deadline_s: float, seed: int, record: Path, p
         for index, (kind, args) in enumerate(steps):
             if index:
                 # Follow-up prompts (robber after a Knight, free roads) arrive in the next view.
+                # A play that wins ends the game before its prompt.
+                if not our_turn(view):
+                    stats["followup_skipped_game_over" if view.get("winner") is not None else "followup_skipped"] += 1
+                    break
                 if kind == "build_road" and view["phase"] != "free_road":
                     stats["dropped_free_road"] += 1
                     break
-            if kind != "discard" and match_remote(kind, args, view["actions"]) is None:
-                stats["substituted"] += 1
-                fallback = view["actions"][0]
-                note(kind="substitution", wanted=[kind, args], used=[fallback["kind"], fallback["args"]])
-                kind, args = fallback["kind"], fallback["args"]
-            elif kind == "play_year_of_plenty":
-                args = match_remote(kind, args, view["actions"])["args"]
+            if kind == "discard":
+                if sum(args) != view["discard_required"] or any(a > h for a, h in zip(args, view["players"][tracker.human]["resource_hand"])):
+                    raise BridgeError("discard does not match the site's requirement")
+            else:
+                remote = match_remote(kind, args, view["actions"])
+                if remote is None:
+                    # Never send a different move silently: the game is excluded and reported.
+                    note(kind="untranslatable", wanted=[kind, args], phase=view["phase"],
+                         site=[[a["kind"], a["args"]] for a in view["actions"]][:40])
+                    raise BridgeError(f"site does not offer {kind} {args}")
+                args = remote["args"]
             match = client.act(game_id, view["revision"], kind, args)
             view = match["view"]
             tracker.absorb(view, match.get("events", []) + view.get("log", []))
@@ -604,11 +647,43 @@ def budget_used(root: Path) -> int:
 
 def claim_game(root: Path) -> int:
     """Count a game against the agreed budget before it starts. Never decremented."""
+    import os
+
     used = budget_used(root)
     if used >= GAME_BUDGET:
         raise BridgeError(f"agreed budget of {GAME_BUDGET} games used")
-    (root / "games_started.txt").write_text(str(used + 1))
+    temp = root / "games_started.tmp"
+    temp.write_text(str(used + 1))
+    os.replace(temp, root / "games_started.txt")
     return used + 1
+
+
+class RunLock:
+    """At most one client per budget root, so games never overlap. A crash releases the lock."""
+
+    def __init__(self, root: Path):
+        self.path = root / "client.lock"
+
+    def __enter__(self):
+        import os
+
+        if not self.path.exists():
+            self.path.write_bytes(b"1")
+        self.file = self.path.open("r+b")
+        try:
+            if os.name == "nt":
+                import msvcrt
+                msvcrt.locking(self.file.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(self.file, fcntl.LOCK_NB | fcntl.LOCK_EX)
+        except OSError:
+            self.file.close()
+            raise BridgeError("another VINCO client is running") from None
+        return self
+
+    def __exit__(self, *exc):
+        self.file.close()
 
 
 def resign_stale(client: Client, folder: Path) -> None:
@@ -631,13 +706,17 @@ def main(argv=None):
     parser.add_argument("--games", type=int, required=True, help="games to finish in this run folder")
     parser.add_argument("--deadline-s", type=float, required=True)
     parser.add_argument("--out", type=Path, required=True, help="run folder (results, records, cookies)")
-    parser.add_argument("--root", type=Path, default=Path("data/vinco"), help="budget counter location")
+    parser.add_argument("--root", type=Path, required=True,
+                        help="absolute folder holding the game budget counter and the run lock")
     parser.add_argument("--seed", type=int, default=0)
     args = parser.parse_args(argv)
     if not 0 < args.deadline_s <= 15:
         parser.error("thinking time must be in (0, 15] seconds")
+    if not args.root.is_absolute():
+        parser.error("--root must be absolute so every run shares one budget")
     args.root.mkdir(parents=True, exist_ok=True)
     args.out.mkdir(parents=True, exist_ok=True)
+    lock = RunLock(args.root).__enter__()
     client = Client(args.out)
     agent = create_agent(args.agent, allow_local_checkpoints=True)
     try:
@@ -647,11 +726,17 @@ def main(argv=None):
             finished = [r for r in done if r.get("kind") == "result"]
             if len(finished) >= args.games or (args.out / "STOP").exists():
                 break
+            if sum(r.get("kind") in ("error", "abandoned") for r in done) > 10:
+                raise BridgeError("more than 10 excluded games: stop and review the client")
             resign_stale(client, args.out)
             number = claim_game(args.root)
             index = len(done)
-            summary = play(client, agent, deadline_s=args.deadline_s, seed=args.seed + index,
-                           record=args.out / f"game-{index:03d}.jsonl")
+            try:
+                summary = play(client, agent, deadline_s=args.deadline_s, seed=args.seed + index,
+                               record=args.out / f"game-{index:03d}.jsonl")
+            except BridgeError as exc:
+                # Excluded game: record it so the index and seed move on.
+                summary = {"kind": "error", "error": str(exc)[:300], "status": "error", "stats": {}}
             summary["budget_index"] = number
             with (args.out / "results.jsonl").open("a", encoding="utf-8") as out:
                 out.write(json.dumps(summary) + "\n")
@@ -660,6 +745,7 @@ def main(argv=None):
         close = getattr(agent, "close", None)
         if close:
             close()
+        lock.__exit__()
 
 
 if __name__ == "__main__":

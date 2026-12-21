@@ -2,6 +2,7 @@
 
 import json
 import random
+from collections import Counter
 from pathlib import Path
 
 import pytest
@@ -164,3 +165,152 @@ def test_budget_counter_never_exceeds_the_agreement(tmp_path):
         assert vinco.claim_game(tmp_path) == n
     with pytest.raises(vinco.BridgeError, match="budget"):
         vinco.claim_game(tmp_path)
+
+
+def test_two_vinco_steals_in_one_batch_in_any_order():
+    t = vinco.Tracker(human=1)
+    t.absorb(_view((1, 0, 0, 0, 1), 0), [_event(1, 1, "roll", deltas=((0,) * 5, (1, 0, 0, 0, 1)))])
+    # VINCO steals our ore, spends it, then steals our brick with a Knight.
+    t.absorb(_view((0, 0, 0, 0, 0), 1), [
+        _event(2, 0, "move_robber", [3], deltas=None),
+        _event(3, 0, "bank_trade", deltas=((0, 0, 0, 0, -1), (0,) * 5)),
+        _event(4, 0, "play_knight"),
+        _event(5, 0, "move_robber", [4], deltas=None)])
+    assert t.belief.total == 1 and t.belief.best() == (1, 0, 0, 0, 0)
+
+
+def test_our_steal_weights_hands_by_count():
+    b = vinco.HandBelief(hands={(2, 0, 0, 0, 0): .5, (1, 1, 0, 0, 0): .5})
+    b.take(0)
+    assert b.hands == pytest.approx({(1, 0, 0, 0, 0): 2 / 3, (0, 1, 0, 0, 0): 1 / 3})
+
+
+def test_snapshot_when_we_move_first(view):
+    first = dict(view, log=[], board=dict(view["board"], buildings=[-1] * 54, roads=[-1] * 72))
+    first["players"] = [dict(p, public_vp=0, vp=0, road_length=0) for p in view["players"]]
+    topo = vinco.Topology.from_board(first["board"])
+    tracker = vinco.Tracker(human=first["human"])
+    tracker.absorb(first, [])
+    state = vinco.snapshot(first, tracker, topo, random.Random(0))
+    assert state.config.starting_player == first["human"]
+    determinize(create_observation(state, tracker.human), random.Random(1))
+
+
+def test_free_road_snapshot_allows_only_the_free_road(view):
+    topo = vinco.Topology.from_board(view["board"])
+    tracker = vinco.Tracker(human=view["human"])
+    tracker.absorb(view, view["log"])
+    tracker.free_roads = 1
+    buildings, levels = list(view["board"]["buildings"]), list(view["board"]["levels"])
+    buildings[0], levels[0] = view["human"], 1
+    board = dict(view["board"], buildings=buildings, levels=levels)
+    state = vinco.snapshot(dict(view, phase="free_road", last_roll=8, board=board), tracker, topo, random.Random(0))
+    assert state.pending_road_building == 1
+    legal = get_legal_actions(state)
+    assert legal and all(a.type == K.BUILD_ROAD for a in legal)
+
+
+class FakeClient:
+    def __init__(self, first, script):
+        self.match, self.script, self.sent = first, list(script), []
+
+    def session(self):
+        return {}
+
+    def create(self):
+        return self.match
+
+    def get(self, game_id):
+        return self.match
+
+    def act(self, game_id, revision, kind, args):
+        self.sent.append((revision, kind, list(args)))
+        self.match = self.script.pop(0)
+        return self.match
+
+
+class FixedAgent:
+    def __init__(self, action):
+        self.action = action
+
+    def reset(self, seat):
+        pass
+
+    def describe(self):
+        return {"name": "fixed"}
+
+    def choose_action(self, observation, legal, rng, *, deadline=None):
+        return self.action
+
+    def last_decision_info(self):
+        return None
+
+
+def _main_view(view):
+    v = json.loads(json.dumps(view))
+    v.update(phase="main", last_roll=8, dev_old=[1, 0, 0, 0, 0],
+             actions=[{"kind": "play_knight", "args": [], "label": "Knight"},
+                      {"kind": "end_turn", "args": [], "label": "End turn"}])
+    return v
+
+
+def test_a_winning_knight_ends_the_game_cleanly(view, tmp_path):
+    start = _main_view(view)
+    over = json.loads(json.dumps(start))
+    over.update(phase="terminal", winner=start["human"], actions=[], revision=3)
+    knight = {"revision": 3, "seat": start["human"], "kind": "play_knight", "args": [],
+              "deltas": [[0] * 5, [0] * 5]}
+    over["log"] = start["log"] + [knight]
+    end = {"id": "g", "view": over, "status": "victory",
+           "events": [knight, {"event": "result", "won": True, "reason": "victory"}]}
+    client = FakeClient({"id": "g", "view": start, "status": "active", "events": []}, [end])
+    action = Action(K.PLAY_KNIGHT, start["human"], {"robber_hex_id": 3, "target_player": 1 - start["human"]})
+    summary = vinco.play(client, FixedAgent(action), deadline_s=1, seed=0, record=tmp_path / "g.jsonl")
+    assert client.sent == [(2, "play_knight", [])]
+    assert summary["winner"] == start["human"] and summary["stats"]["followup_skipped_game_over"] == 1
+
+
+def test_untranslatable_moves_are_never_substituted(view, tmp_path):
+    start = _main_view(view)
+    client = FakeClient({"id": "g", "view": start, "status": "active", "events": []}, [])
+    action = Action(K.BUILD_CITY, start["human"], {"node_id": 0})
+    with pytest.raises(vinco.BridgeError, match="does not offer"):
+        vinco.play(client, FixedAgent(action), deadline_s=1, seed=0, record=tmp_path / "g.jsonl")
+    assert client.sent == []
+    assert any(json.loads(l)["kind"] == "untranslatable" for l in (tmp_path / "g.jsonl").open())
+
+
+def test_rule_change_stops_before_any_move(view, tmp_path):
+    start = dict(view, rules=dict(view["rules"], victory_points=10))
+    client = FakeClient({"id": "g", "view": start, "status": "active", "events": []}, [])
+    with pytest.raises(vinco.BridgeError, match="rules"):
+        vinco.play(client, FixedAgent(None), deadline_s=1, seed=0, record=tmp_path / "g.jsonl")
+
+
+def test_run_lock_is_exclusive(tmp_path):
+    with vinco.RunLock(tmp_path):
+        with pytest.raises(vinco.BridgeError, match="another"):
+            vinco.RunLock(tmp_path).__enter__()
+    with vinco.RunLock(tmp_path):
+        pass
+
+
+def test_probe_game_replays_with_matching_legal_moves():
+    """A full recorded site game (98 distinct revisions): tracker, snapshots and legal-move parity."""
+    import gzip
+
+    frames = json.loads(gzip.decompress((FIXTURE.parent / "vinco_probe_trace.json.gz").read_bytes()))
+    topo = vinco.Topology.from_board(frames[0]["view"]["board"])
+    tracker = vinco.Tracker(human=frames[0]["view"]["human"])
+    rng = random.Random(0)
+    compared = Counter()
+    for frame in frames:
+        view = frame["view"]
+        tracker.absorb(view, frame["events"] + view["log"])
+        if vinco.our_turn(view):
+            state = vinco.fix_setup_node(vinco.snapshot(view, tracker, topo, rng), view, tracker, topo)
+            assert vinco.legality_diff(state, view, topo) == {}, view["revision"]
+            compared[view["phase"]] += 1
+    assert tracker.belief.resets == 0
+    assert tracker.belief.total == frames[-1]["view"]["players"][tracker.vinco]["resources"]
+    assert compared["main"] >= 20 and compared["pre_roll"] >= 20 and compared["robber"] >= 3
