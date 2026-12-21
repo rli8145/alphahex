@@ -205,6 +205,12 @@ def test_timeout_retires_pipe_and_rejects_wrong_protocol(initial, monkeypatch, t
         shim.write_text(script + "print('{\"protocol\": 2}')\n")
         assert bot.choose_action(view(initial), legal, Random(1)) == legal[0]
         assert "unsupported shim response" in bot.last_decision_info()["bridge_error"]
+        # A spent native search budget is a deadline, not a translation failure.
+        spent = json.dumps({"protocol": 1, "error": "TimeoutError: search budget exhausted"})
+        shim.write_text(script + f"print({spent!r})\n")
+        assert bot.choose_action(view(initial), legal, Random(1)) == legal[0]
+        info = bot.last_decision_info()
+        assert (info["bridge_reason"], info["stopped_by_deadline"]) == ("deadline", True)
     finally:
         bot.close()
 
@@ -342,5 +348,9 @@ def test_bridge_games_repeat_across_processes():
             result = play_game([bot, "greedy"], seed=25104, record_replay=True)
         finally:
             bot.close()
+        # Identical fallback games would also repeat, so require clean bridge play.
+        assert result.failure is None and result.recorder_failure is None and result.winner in (0, 1)
+        infos = [e.telemetry["agent"] for e in result.replay.events if e.actor == 0]
+        assert all(i and not i["bridge_substitution"] for i in infos)
         runs.append([action_key(e.action) for e in result.replay.events])
     assert runs[0] == runs[1]

@@ -219,9 +219,12 @@ def respond(request):
         # Upstream checks this at recursive entry, not during expansion. Both
         # processes read the same system-wide monotonic perf_counter clock on
         # this host (checked on Windows), so the parent's deadline is comparable.
-        minimax.MAX_SEARCH_TIME_SECS = 20 if deadline is None else max(0, (deadline - perf_counter()) * .75)
+        start = perf_counter()
+        budget = minimax.MAX_SEARCH_TIME_SECS = 20 if deadline is None else max(0, (deadline - start) * .75)
         selected = player.decide(current, moves)
-        if selected is None and minimax.MAX_SEARCH_TIME_SECS == 0:
+        if selected is None and perf_counter() - start >= budget:
+            # Upstream returns no move when its clock expired before the root
+            # search, even for a positive budget spent during setup or copying.
             raise TimeoutError("search budget exhausted")
         if selected not in moves:
             raise ValueError("player returned no native legal move")

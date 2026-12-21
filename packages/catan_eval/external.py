@@ -177,7 +177,8 @@ class BridgeAgent(_RegisteredAgent):
         except TimeoutError:
             info.update(bridge_substitution=True, bridge_reason="deadline", stopped_by_deadline=True)
         except Exception as exc:
-            reason = "deadline" if "search budget exhausted" in str(exc) else "translation"
-            info.update(bridge_substitution=True, bridge_reason=reason,
+            info.update(bridge_substitution=True, bridge_reason="translation",
                         bridge_error=f"{type(exc).__name__}: {exc}")
+            if "search budget exhausted" in str(exc):
+                info.update(bridge_reason="deadline", stopped_by_deadline=True)
         return legal_actions[0]
