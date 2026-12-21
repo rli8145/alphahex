@@ -131,13 +131,16 @@ def _summary(games: Games) -> dict:
     }
 
 
-def _inputs(paths: Iterable[Path]) -> dict[Path, bool]:
-    """Deduplicate overlapping paths and remember explicitly requested files."""
+def _inputs(paths: Iterable[Path], skip: Path | None = None) -> dict[Path, bool]:
+    """Deduplicate overlapping paths and remember explicitly requested files.
+
+    Directory scans ignore `skip`, the resolved report output, which may sit inside an input.
+    """
     files = {}
     for path in paths:
         if path.is_dir():
             for child in path.rglob("*.json"):
-                if child.is_file():
+                if child.is_file() and child.resolve() != skip:
                     files.setdefault(child.resolve(), False)
         elif path.is_file():
             files[path.resolve()] = True
@@ -150,12 +153,13 @@ def _looks_like_archive(data: object) -> bool:
     return isinstance(data, dict) and (data.get("kind") == "archive" or {"header", "events"} <= data.keys())
 
 
-def analyze(paths: Iterable[Path], agent_filter: str | None = None) -> dict:
+def analyze(paths: Iterable[Path], agent_filter: str | None = None, output: Path | None = None) -> dict:
     """Group finished games by full recorded identity, seat and their intersection."""
     groups = defaultdict(lambda: defaultdict(list))
     excluded = Counter()
     agents = {}
-    for game, (path, explicit) in enumerate(sorted(_inputs(paths).items())):
+    skip = output.resolve() if output is not None else None
+    for game, (path, explicit) in enumerate(sorted(_inputs(paths, skip).items())):
         try:
             data = json.loads(path.read_bytes())
             # Arena directories also contain settings, journals and reports.
@@ -215,7 +219,7 @@ def main(argv: list[str] | None = None) -> None:
     try:
         if args.json and args.json.exists() and _is_archive_file(args.json):
             raise ValueError(f"refusing to overwrite replay archive: {args.json}")
-        report = analyze(args.paths, args.agent_filter)
+        report = analyze(args.paths, args.agent_filter, args.json)
         if args.json:
             args.json.write_text(json.dumps(report, indent=2, allow_nan=False) + "\n", encoding="utf-8")
     except (OSError, ValueError) as exc:

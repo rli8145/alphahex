@@ -78,6 +78,14 @@ def test_cli_replaces_empty_or_non_json_output(tmp_path, archive):
         out.write_text(content)
         style_stats.main([str(source), "--json", str(out)])
         assert json.loads(out.read_text())["report_version"] == style_stats.STYLE_STATS_VERSION
+    # The output may live inside a scanned input directory.
+    inside = source / "report.json"
+    inside.write_text("")
+    style_stats.main([str(source), "--json", str(inside)])
+    report = json.loads(inside.read_text())
+    assert _group(report)["games"] == 1 and report["excluded"].get("non_archive_json", 0) == 0
+    style_stats.main([str(source), "--json", str(inside)])
+    assert json.loads(inside.read_text()) == report
 
 
 @pytest.mark.parametrize("city_first", [True, False])
