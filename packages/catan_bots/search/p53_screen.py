@@ -1,8 +1,10 @@
 """P5.3 style screens on heldout2. Several pairs run at once; only terminal receipts disclose outcomes.
 
 Each arm is the champion (cycle 6 tempered-blend SO-ISMCTS) with one change to
-its leaf evaluation, screened against the unchanged champion with the P4.3
-sequential test. Pairs are dispatched and scored strictly in seed order. A
+what its search evaluates, screened against the unchanged champion with the
+P4.3 sequential test. Arm S changes heuristic weights wherever search uses
+them (candidate shortlist, rollout policy and the heuristic half of the leaf);
+arm P changes only the final leaf mix. Pairs are dispatched and scored strictly in seed order. A
 pair that finishes early waits, unread, until every earlier pair is scored.
 See docs/search/P5.3-protocol.md.
 """
@@ -18,6 +20,7 @@ import subprocess
 import sys
 import time
 from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
+from concurrent.futures.process import BrokenProcessPool
 from dataclasses import dataclass
 from fractions import Fraction
 from pathlib import Path
@@ -33,22 +36,23 @@ from catan_bots.mcts_bot import _immediate_winning_actions
 from catan_ml import cycle_arena, gc_trace
 from catan_ml._validation import load_json
 from catan_ml.scale_contract import GC_TRACE_VERSION
-from catan_ml.self_play import encode
+from catan_ml.self_play import atomic, encode
 
 from . import p41_ledger as ledger
 from .p41_ledger import check, digest, entries, exact, publish
 from .p41_screen import REPO, Unsafe, cpu, pause_on_unsafe
-from .p43_screen import THREAD_ENV, host_settings, players, require
+from .p43_screen import THREAD_ENV, CheckoutError, host_settings, players, require
 from .world_probe import PIN
 
 VERSION = 1
 BASE = REPO / "data/training/p53"
-PROTOCOL = "f67d7ec22ef8adef742977120e5ef64e3b3129fceaa90058017b23dbcc26ce58"
+PROTOCOL = "b1a2467eb8112acf08b69cd740683c4e765098e8e1bde315c7714fd13f23befb"
 CAP = 120
 POOL = 3  # pairs in flight per arm; two arms use six game processes on six cores
 STAGES = ("screen", "deploy")
 CHAMPION = "tempered-blend:ckpt={ckpt},hidden=ismcts-v1,margin_ms={margin}"
-# Each arm changes only the leaf evaluation. Blocks are inclusive heldout2 seeds.
+# Arm S: heuristic weights (shortlist, rollouts, leaf heuristic half). Arm P: leaf mix only.
+# Blocks are inclusive heldout2 seeds.
 ARMS = {
     "S": dict(suffix=",hw_port=0.5,hw_expansion=1.4,hw_road_length=0.45",
               screen=(22347, 22466), deploy=(22587, 22590)),
@@ -215,13 +219,34 @@ class Safety:
 
 
 def worker(folder, seed, stage_panel, sha):
-    """Play one seat-swapped pair in a child process. It writes but never reads outcomes."""
-    check(_engine_git_info() == (sha, False), "worker checkout changed")
+    """Play one seat-swapped pair in a child process. It writes but never reads outcomes.
+
+    Host faults (git probe timeouts, a file held during a replay save) raise
+    CheckoutError before the journal exists, so the pair is quarantined and
+    replayed instead of being audited as unsafe. Agent faults stay in the
+    journal for the audit.
+    """
+    if _engine_git_info() != (sha, False):
+        raise CheckoutError("worker checkout changed or git probe failed")
     with ledger.exclusive(folder / f"{seed}.lock"):
-        check(not (folder / f"{seed}.json").exists() and
-              not any((folder / "replays").glob(f"{seed}-a*.json")), "pair already started")
-        return cycle_arena._play(seed, folder, tuple(stage_panel["specs"]), tuple(stage_panel["agents"]),
-                                 stage_panel["deadline_s"], trace=True)
+        if (folder / f"{seed}.json").exists() or any((folder / "replays").glob(f"{seed}-a*.json")):
+            raise CheckoutError("pair already started")
+        with gc_trace.DecisionCollections() as observer:
+            pair = arena._play_pair(seed, specs=tuple(stage_panel["specs"]), config=GameConfig(target_vp=15),
+                                    max_turns=300, max_actions=60000, deadline_s=stage_panel["deadline_s"],
+                                    directory=folder, expected_agents=tuple(stage_panel["agents"]),
+                                    on_decision_window=observer.window)
+        observer.attach(pair)
+        for game in pair:
+            if game["replay_save_error"]:
+                raise CheckoutError("replay save failed")
+            path = folder / f"replays/{seed}-a{game['a_seat']}.json"
+            if game["replay_path"] is not None and path.is_file():
+                header = load_json(path.read_bytes())["header"]
+                if header["engine_git_sha"] != sha or header["engine_git_dirty"] is not False:
+                    raise CheckoutError("recorder git probe failed or checkout changed")
+        atomic(folder / f"{seed}.json", encode(pair))
+        return seed
 
 
 def read_pair(folder, seed, stage_panel, plan, safety):
@@ -248,15 +273,33 @@ def quarantine(folder, keep, why):
                    [f"replays/{n}" for n in replays if n.split("-a")[0] + ".json" not in keep_files])
     if not moved:
         return None
+    # Hash first, record the intent, then move. A crash leaves a pending
+    # record that validate() refuses until an operator reviews it.
+    hashes = {name: digest((folder / name).read_bytes()) for name in moved}
+    record = dict(version=VERSION, stage=folder.name, reason=why, files=hashes, note="moved unread; never scored")
     target = folder.parent / "quarantine" / f"{folder.name}-{time.strftime('%Y%m%dT%H%M%S')}-{time.time_ns()}"
     (target / "replays").mkdir(parents=True)
-    hashes = {}
+    publish(target / "DISPOSITION.pending.json", record)
     for name in moved:
-        hashes[name] = digest((folder / name).read_bytes())
         shutil.move(folder / name, target / name)
-    publish(target / "DISPOSITION.json", dict(version=VERSION, stage=folder.name, reason=why,
-                                              files=hashes, note="moved unread; never scored"))
+    publish(target / "DISPOSITION.json", record)
     return target
+
+
+def quarantines_complete(path):
+    return all((d / "DISPOSITION.json").is_file() for d in path.iterdir())
+
+
+def live_workers(folder):
+    """Locks still held by a running child, e.g. an orphan after a killed coordinator."""
+    held = []
+    for lock in sorted(folder.glob("*.lock")):
+        try:
+            with ledger.exclusive(lock):
+                pass
+        except OSError:
+            held.append(lock.name)
+    return held
 
 
 def journaled(folder, seeds):
@@ -326,6 +369,8 @@ def validate(root, arm, plan):
     check("pause.json" not in names, "paused for review")
     check({"lock", *STAGES} <= names <= {"lock", "STOP", "quarantine", "deployment-claim.json", *STAGES},
           "unexpected ledger entry")
+    if "quarantine" in names:
+        check(quarantines_complete(root / arm / "quarantine"), "incomplete quarantine: review DISPOSITION.pending.json")
     for path, record in records(root, plan):
         exact(path, record)
 
@@ -352,6 +397,7 @@ def run_stage(root, arm, plan, stage, *, verify=False, screen_sha=None, executor
     seeds = stage_panel["seeds"]
     seal = folder / "receipt.json"
     checking = verify or seal.exists()
+    check(not verify or seal.is_file(), "missing terminal receipt")
     if stage == "deploy":
         check(screen_sha, "deployment requires verified screen")
         binding = dict(version=VERSION, plan_sha256=digest(encode(plan)), arm=arm, screen_sha256=screen_sha)
@@ -366,19 +412,26 @@ def run_stage(root, arm, plan, stage, *, verify=False, screen_sha=None, executor
         check(not entries(folder / "replays") - {f"{s}-a{a}.json" for s in done for a in (0, 1)},
               "orphan replay in a sealed stage")
     else:
+        held = live_workers(folder)
+        check(not held, f"orphan worker in flight: {', '.join(held)}")
         # Partial pairs from an interrupted run carry no score. Keep journals.
         quarantine(folder, done, "interrupted pair: replay or lock without a journal")
     evidence, safety = Evidence(), Safety()
     scores, pairs, journals = [], [], []
-    in_flight = {}
+    in_flight, failures = {}, {}
     pool = None if checking else executor()
     stopped = False
     try:
         index = 0
         while True:
             # Score every completed pair in seed order. Later pairs wait unread.
-            while index < len(seeds) and seeds[index] in done and evidence.decision() == "continue":
+            while (index < len(seeds) and (seeds[index] in done or seeds[index] in failures)
+                   and evidence.decision() == "continue"):
                 seed = seeds[index]
+                if seed in failures:
+                    # Raised only in seed order: an earlier stop would have quarantined it.
+                    failures[seed].report.update(completed_pairs=index)
+                    raise failures[seed]
                 try:
                     pair, journal = read_pair(folder, seed, stage_panel, plan, safety)
                 except Unsafe as exc:
@@ -404,10 +457,13 @@ def run_stage(root, arm, plan, stage, *, verify=False, screen_sha=None, executor
                 stopped = True
                 break
             validate(root, arm, plan)
+            if stage == "deploy":
+                exact(claim, binding)
+                check(digest((root / arm / "screen" / "receipt.json").read_bytes()) == screen_sha, "changed screen")
             for seed in seeds[index:]:
                 if len(in_flight) >= POOL:
                     break
-                if seed not in done and seed not in in_flight.values():
+                if seed not in done and seed not in failures and seed not in in_flight.values():
                     lock = folder / f"{seed}.lock"
                     if not lock.exists():
                         lock.write_bytes(b"1")
@@ -417,9 +473,14 @@ def run_stage(root, arm, plan, stage, *, verify=False, screen_sha=None, executor
                 seed = in_flight.pop(job)
                 try:
                     check(job.result() == seed, "misdirected worker")
+                except (CheckoutError, OSError, BrokenProcessPool):
+                    # Host faults never burn the arm. The partial pair is
+                    # quarantined and replayed on the next start.
+                    raise
                 except Exception as exc:
-                    raise Unsafe("agent crash or worker failure", dict(seed=seed, error=type(exc).__name__,
-                                                                       detail=str(exc)[:200])) from None
+                    failures[seed] = Unsafe("agent crash or worker failure", dict(
+                        seed=seed, error=type(exc).__name__, detail=str(exc)[:200]))
+                    continue
                 (folder / f"{seed}.lock").unlink(missing_ok=True)
                 done.add(seed)
     finally:

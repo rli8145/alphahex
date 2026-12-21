@@ -176,7 +176,9 @@ record the task and inclusive range here.
 | T3.4 | 25080–25099 | `lookahead2` vs `mcts`, `--deadline-s 0.1` |
 | T3.3 | 25100–25101 | Self-play telemetry probes (`mcts:widen=1`, `mcts:widen=0`), not arenas. |
 | P5.1 bridge smoke | 25102–25106 | [Catanatron AlphaBeta vs greedy](eval/P5.1-catanatron-bridge.md), both seats, including repeat integration checks |
-| P5.3 dry run | 25107–25109 | End-to-end runner check of style arm S vs champion at 1 s (200 ms margin), before the protocol commit. Not evidence. 25110–25199 unused |
+| P5.3 dry run | 25107–25109 | End-to-end runner check of style arm S vs champion at 1 s (200 ms margin), before the protocol commit. Not evidence |
+| P5.3 review | 25110–25119 | Pre-launch review checks of the P5.3 runner (STOP and resume on Windows). Not evidence |
+| P5.3 dry run 2 | 25120–25122 | End-to-end check of the revised runner (style arm S vs champion at 1 s, 200 ms margin). Not evidence. 25123–25199 unused |
 | T3.3 | 25200–25219 | `mcts:widen=1` vs `mcts:widen=0`, fixed work |
 | T3.3 | 25220–25239 | `mcts:widen=1` vs `legacy` and `mcts:widen=0` vs `legacy`, fixed work |
 | T3.3 | 25240–25259 | `mcts:widen=1` vs `lookahead1` and `mcts:widen=0` vs `lookahead1`, fixed work |

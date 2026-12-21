@@ -211,3 +211,58 @@ def test_arm_identities_differ_only_by_declared_change():
     for arm in p53.ARMS:
         result = p53.panel(manifest, arm, [1], 5, 500)
         assert result["agents"][1]["config"]["leaf_weight"] == .5
+
+
+def test_worker_failure_after_the_stopping_pair_never_pauses(tmp_path, fakes):
+    seeds = list(range(100, 140))
+    root, folder, plan = make_ledger(tmp_path, seeds)
+    fakes.scores = {s: 1 for s in seeds}
+    fakes.delay = {100: .4}
+    fakes.fail = {112}
+    assert run(root, plan, fakes)["decision"] == "H1"
+    assert 112 not in fakes.read
+
+
+def test_host_fault_reraises_without_unsafe(tmp_path, fakes):
+    from catan_bots.search.p43_screen import CheckoutError
+
+    seeds = list(range(100, 140))
+    root, folder, plan = make_ledger(tmp_path, seeds)
+    fakes.scores = {s: .5 for s in seeds}
+    original = fakes.play
+
+    def play(folder, seed, panel, sha):
+        if seed == 102:
+            raise CheckoutError("git probe timed out")
+        return original(folder, seed, panel, sha)
+
+    fakes.play = play
+    with pytest.raises(CheckoutError):
+        run(root, plan, fakes)
+
+
+def test_refuses_to_start_while_a_worker_holds_a_lock(tmp_path, fakes):
+    seeds = list(range(100, 140))
+    root, folder, plan = make_ledger(tmp_path, seeds)
+    lock = folder / "105.lock"
+    lock.write_bytes(b"1")
+    with p53.ledger.exclusive(lock):
+        with pytest.raises(ValueError, match="orphan worker"):
+            run(root, plan, fakes)
+    assert lock.exists() and not (root / "S" / "quarantine").exists()
+
+
+def test_incomplete_quarantine_is_detected(tmp_path):
+    q = tmp_path / "quarantine"
+    (q / "screen-1").mkdir(parents=True)
+    (q / "screen-1" / "DISPOSITION.pending.json").write_text("{}")
+    assert not p53.quarantines_complete(q)
+    (q / "screen-1" / "DISPOSITION.json").write_text("{}")
+    assert p53.quarantines_complete(q)
+
+
+def test_verify_refuses_an_unsealed_stage(tmp_path, fakes):
+    seeds = list(range(100, 140))
+    root, folder, plan = make_ledger(tmp_path, seeds)
+    with pytest.raises(ValueError, match="missing terminal receipt"):
+        run(root, plan, fakes, verify=True)

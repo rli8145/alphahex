@@ -206,10 +206,12 @@ def _tempered_overrides(options: dict[str, str]) -> dict:
             raise ValueError(f"invalid {key}")
         value = float(raw)
         if key == "leaf":
-            if not 0 < value <= 1:
-                raise ValueError("leaf must be in (0, 1]")
+            if not 0 < value <= 1 or value == .5:
+                raise ValueError("leaf must be in (0, 1] and differ from the default 0.5")
             overrides["leaf"] = value
         elif key[3:] in fields:
+            if value == getattr(EvaluationWeights(), key[3:]):
+                raise ValueError(f"{key} equals the default weight")
             overrides.setdefault("weights", {})[key[3:]] = value
         else:
             raise ValueError(f"unknown heuristic weight: {key[3:]}")
