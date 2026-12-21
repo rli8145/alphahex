@@ -192,6 +192,30 @@ class SearchOptions:
     root_dirichlet_epsilon: float = 0.0
 
 
+_OVERRIDE_VALUE = re.compile(r"-?(0|[1-9][0-9]?)(\.[0-9]{1,3})?")
+
+
+def _tempered_overrides(options: dict[str, str]) -> dict:
+    """Parse leaf=W and hw_FIELD=X for trusted style experiments (P5.3)."""
+    overrides: dict = {}
+    fields = set(EvaluationWeights.__dataclass_fields__)
+    for key, raw in options.items():
+        if key != "leaf" and not key.startswith("hw_"):
+            continue
+        if not _OVERRIDE_VALUE.fullmatch(raw):
+            raise ValueError(f"invalid {key}")
+        value = float(raw)
+        if key == "leaf":
+            if not 0 < value <= 1:
+                raise ValueError("leaf must be in (0, 1]")
+            overrides["leaf"] = value
+        elif key[3:] in fields:
+            overrides.setdefault("weights", {})[key[3:]] = value
+        else:
+            raise ValueError(f"unknown heuristic weight: {key[3:]}")
+    return overrides
+
+
 def parse_spec(spec: str) -> AgentSpec:
     """Parse name[:k=v,k=v]. Names and keys are case-insensitive.
 
@@ -242,6 +266,9 @@ def create_agent(
     Trusted mcts and tempered-blend specs may add margin_ms for timed search.
     Trusted tempered-blend also accepts hidden=ensemble-v1 or hidden=ismcts-v1.
     Only the latter accepts workers=1..12 for root-parallel search.
+    Trusted tempered-blend also accepts leaf=W (NN share of the leaf value,
+    0 < W <= 1) and hw_FIELD=X overrides of the heuristic EvaluationWeights.
+    Overrides appear in the resolved config, so the default identity is unchanged.
     Only trusted local callers may opt into file-backed pilot specs or
     the external Catanatron process via allow_local_checkpoints. Never
     enable allow_local_checkpoints for a spec taken from an HTTP request.
@@ -284,6 +311,8 @@ def create_agent(
             if hidden != "ismcts-v1" or not re.fullmatch(r"[1-9]|1[0-2]", workers):
                 raise ValueError("workers requires hidden=ismcts-v1 and an integer from 1 to 12")
             expected.add("workers")
+        overrides = _tempered_overrides(parsed.options) if name == "tempered-blend" else {}
+        expected |= {key for key in parsed.options if key == "leaf" or key.startswith("hw_")} if overrides else set()
         if set(parsed.options) != expected or weights is not None or value_network is not None:
             raise ValueError(f"{name} requires only ckpt=PATH and no model overrides")
         # Keep Torch optional for all existing agents.
@@ -292,7 +321,7 @@ def create_agent(
         else:
             from catan_ml.pilot_agents import load_pilot as load
 
-        player, settings = load(name, parsed.options["ckpt"])
+        player, settings = load(name, parsed.options["ckpt"], **({"overrides": overrides} if overrides else {}))
         if hidden is not None:
             player = variant(player, hidden)
             settings["hidden"] = hidden
