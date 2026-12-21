@@ -242,11 +242,19 @@ def create_agent(
     Trusted mcts and tempered-blend specs may add margin_ms for timed search.
     Trusted tempered-blend also accepts hidden=ensemble-v1 or hidden=ismcts-v1.
     Only the latter accepts workers=1..12 for root-parallel search.
-    Only trusted local callers may opt into file-backed pilot specs. Never
+    Only trusted local callers may opt into file-backed pilot specs or
+    the external Catanatron process via allow_local_checkpoints. Never
     enable allow_local_checkpoints for a spec taken from an HTTP request.
     """
     parsed = parse_spec(spec)
     name = parsed.name
+    if name == "catanatron" and allow_local_checkpoints:
+        # Same trusted boundary as local checkpoints. HTTP specs cannot launch processes.
+        from catan_eval.external import BridgeAgent
+
+        if weights is not None or value_network is not None or search_options is not None or reload:
+            raise ValueError("catanatron does not accept model overrides or search options")
+        return BridgeAgent(spec, parsed)
     names = _AGENT_NAMES + PILOT_AGENTS if allow_local_checkpoints else _AGENT_NAMES
     if name not in names:
         raise ValueError(f"unknown agent: {name}; valid names: {', '.join(names)}")
