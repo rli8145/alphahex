@@ -147,6 +147,11 @@ def step(games, actions, chance=None, threads=1) -> None:
     library().duel_step(_p(games), _p(actions), _p(chance), len(games), threads)
 
 
+def advance(games, cap=400, threads=1) -> None:
+    """Play every forced move, stopping at a choice, the end of the game or the turn cap."""
+    library().duel_advance(_p(games), len(games), cap, threads)
+
+
 def legal(games, threads=1) -> np.ndarray:
     mask = np.empty((len(games), ACTIONS), np.uint8)
     library().duel_legal(_p(games), _p(mask), len(games), threads)

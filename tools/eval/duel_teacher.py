@@ -29,6 +29,7 @@ class Bridge:
         self.probe = probe = Mirror(0)
         self.flat = np.array([self.slot(a) for a in spaces.space.actions], np.int64)
         self.tiles = {ours: t for t, ours in probe.tile_of.items()}
+        self.options = [np.flatnonzero(self.flat == a) for a in range(duel.ACTIONS)]
         self.ports = []
         for coord, tile in probe.theirs.board.map.tiles.items():
             if tile.kind == cpp.TileKind.PORT:
@@ -52,6 +53,23 @@ class Bridge:
         rules = {k: v for k, v in SETUP.items() if k != "number_placement"}
         theirs = cpp.Game.from_layout(2, land, ports, seed=int(seed), **rules)
         return cpp.FastGame(theirs, int(seed)), theirs.current_player_index
+
+
+    def follow(self, fast, games, i, prior, a, mask):
+        """Repeat move `a`, already made in games[i], with the same dice, card or theft."""
+        slots = self.options[a]
+        fast.act_flat(int(slots[0] if len(slots) == 1 else next(s for s in slots if mask[s])))
+        while fast.chance_pending:
+            seat = prior["cur"]
+            if len(fast.chance_weights()) == 11:
+                if a != duel.ROLL:      # a forced roll after a Knight, which their engine makes at once
+                    prior, a = games[i].copy(), duel.ROLL
+                    duel.step(games[i:i + 1], [duel.ROLL])
+                fast.resolve(int(games[i]["last_roll"]) - 2)
+            elif a == duel.BUY:
+                fast.resolve(int(np.argmax(games[i]["fresh"][seat] - prior["fresh"][seat])))
+            else:
+                fast.resolve(int(np.argmax(games[i]["res"][seat] - prior["res"][seat])))
 
 
 def load_teacher(name, device):
@@ -91,7 +109,6 @@ def main():
     version = obs_version(main_net)
     bridge, rng = Bridge(spaces), np.random.default_rng(args.seed)
     flat = torch.as_tensor(np.where(bridge.flat < 0, duel.ACTIONS, bridge.flat), device=device)
-    options = [np.flatnonzero(bridge.flat == a) for a in range(duel.ACTIONS)]
     buf = ObsBuffers(n, spaces.size, version)
     games, serial = duel.new_games(np.arange(n) + args.seed * 10**9), n
     duel.printed_ports(games)      # the external map has one port layout
@@ -147,22 +164,7 @@ def main():
         before = games.copy()
         duel.step(games, actions)
         for i, a in enumerate(actions):
-            f = theirs[i]
-            slots = options[a]
-            slot = slots[0] if len(slots) == 1 else next(s for s in slots if buf.mask[i, s])
-            f.act_flat(int(slot))
-            prior = before[i]
-            while f.chance_pending:
-                seat = prior["cur"]
-                if len(f.chance_weights()) == 11:
-                    if a != duel.ROLL:      # a forced roll after a Knight, which their engine makes at once
-                        prior, a = games[i].copy(), duel.ROLL
-                        duel.step(games[i:i + 1], [duel.ROLL])
-                    f.resolve(int(games[i]["last_roll"]) - 2)
-                elif a == duel.BUY:
-                    f.resolve(int(np.argmax(games[i]["fresh"][seat] - prior["fresh"][seat])))
-                else:
-                    f.resolve(int(np.argmax(games[i]["res"][seat] - prior["res"][seat])))
+            bridge.follow(theirs[i], games, i, before[i], int(a), buf.mask[i])
         for i in np.flatnonzero((games["winner"] >= 0) | (games["turn"] > 400)):
             results[int(ids[i])] = int(games[i]["winner"])
             serial += 1

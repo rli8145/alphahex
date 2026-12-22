@@ -124,6 +124,173 @@ def imitate(args):
             duel_net.save(args.out, net, provenance=f"imitation of {teacher} network outputs")
 
 
+@torch.no_grad()
+def head_to_head(a, b, pairs, seed, device, threads=4):
+    """Score of network a against b on seat-swapped boards, both playing their top move."""
+    games = np.repeat(duel.new_games(np.arange(seed, seed + pairs)), 2)
+    seat_a, buf = np.tile([0, 1], pairs), duel.Buffers(2 * pairs)
+    while True:
+        duel.advance(games, threads=threads)
+        live = (games["winner"] < 0) & (games["turn"] <= 400)
+        if not live.any():
+            break
+        actions = np.full(len(games), -1, np.int32)
+        for net, mine in ((a, seat_a), (b, 1 - seat_a)):
+            rows = np.flatnonzero(live & (games["cur"] == mine))
+            if len(rows):
+                x = to_device(buf.encode(games[rows], threads=threads), device)
+                mask = torch.as_tensor(duel.legal(games[rows], threads), device=device).bool()
+                actions[rows] = masked(net(*x)[0], mask).argmax(-1).cpu().numpy()
+        duel.step(games, actions, threads=threads)
+    won = np.where(games["winner"] < 0, .5, games["winner"] == seat_a).reshape(-1, 2).mean(1)
+    return won.mean(), 1.96 * won.std(ddof=1) / math.sqrt(pairs)
+
+
+def selfplay(args):
+    """PPO on both seats of the same games. The value is zero-sum, so one return serves both players."""
+    device = torch.device("cuda")
+    torch.manual_seed(args.seed)
+    rng = np.random.default_rng(args.seed)
+    args.out.mkdir(parents=True, exist_ok=True)
+    resume = args.out / "latest.pt"
+    net, data = duel_net.load(resume if resume.exists() else args.start, device)
+    origin = data["provenance"].split(" + ")[0]
+    net.train()
+    ema, _ = duel_net.load(resume.with_name("ema.pt") if resume.exists() else args.start, device)
+    past, _ = duel_net.load(args.start, device)
+    anchor, _ = duel_net.load(args.start, device)
+    opt = torch.optim.AdamW(net.parameters(), lr=args.lr, weight_decay=0.0, eps=1e-5)
+    update = int(data.get("update", 0))
+    if resume.exists():
+        opt.load_state_dict(torch.load(args.out / "optimizer.pt", map_location=device, weights_only=True))
+    pool = sorted(args.out.glob("past-*.pt")) or [args.start]
+    n, steps, turn = args.envs, args.steps, Symmetry(device)
+    serial = (args.seed + 1) * 10**10 + update * 10**6
+    games = duel.new_games(np.arange(serial, serial + n))
+    serial += n
+    buf = duel.Buffers(n)
+    # In a share of games one seat is an earlier network, so old weaknesses stay punished.
+    guest = np.where(rng.random(n) < args.past, rng.integers(0, 2, n), -1)
+    shape = [(steps, n, *a.shape[1:]) for a in (buf.nodes, buf.edges, buf.tiles, buf.players, buf.glob)]
+    store = [torch.empty(s, dtype=torch.float16) for s in shape]
+    masks = torch.empty((steps, n, duel.ACTIONS), dtype=torch.bool)
+    finished = started = 0
+    clock = time.time()
+    log = (args.out / "log.jsonl").open("a")
+    while update < args.updates:
+        acts, logps, values = (torch.zeros((steps + (k == 2), n), device=device) for k in range(3))
+        acts = acts.long()
+        sign, learn = np.empty((steps + 1, n), np.float32), np.empty((steps, n), bool)
+        done, outcome = np.zeros((steps, n), bool), np.zeros((steps, n), np.float32)
+        net.eval()
+        duel.advance(games, threads=args.threads)
+        for t in range(steps + 1):
+            x = buf.encode(games, threads=args.threads)
+            seat = games["cur"].copy()
+            sign[t] = 1 - 2 * seat
+            with torch.no_grad():
+                f = to_device(x, device)
+                logits, win, _ = net(*f)
+                values[t] = torch.tanh(win.float() / 2)      # 2p - 1 for the seat to move
+                if t == steps:
+                    break
+                mask = duel.legal(games, args.threads)
+                m = torch.as_tensor(mask, device=device).bool()
+                logp = masked(logits, m).log_softmax(-1)
+                old = np.flatnonzero(guest == seat)
+                if len(old):
+                    k = torch.as_tensor(old, device=device)
+                    logp[k] = masked(past(*(a[k] for a in f))[0], m[k]).log_softmax(-1)
+                a = torch.multinomial(logp.exp(), 1)[:, 0]
+                acts[t], logps[t] = a, logp.gather(1, a[:, None])[:, 0]
+            for s, a_ in zip(store, x):
+                s[t] = torch.as_tensor(a_)
+            masks[t], learn[t] = torch.as_tensor(mask).bool(), guest != seat
+            duel.step(games, a.cpu().numpy(), threads=args.threads)
+            duel.advance(games, threads=args.threads)
+            over = (games["winner"] >= 0) | (games["turn"] > 400)
+            if over.any():
+                rows = np.flatnonzero(over)
+                done[t, rows] = True
+                w = games["winner"][rows]
+                outcome[t, rows] = np.where(w < 0, 0, 1 - 2 * w)
+                games[rows] = duel.new_games(np.arange(serial, serial + len(rows)))
+                serial += len(rows)
+                guest[rows] = np.where(rng.random(len(rows)) < args.past, rng.integers(0, 2, len(rows)), -1)
+                finished += len(rows)
+        # Advantages from seat 0's side, then turned to each mover's.
+        sg, dn, oc = (torch.as_tensor(v, device=device).float() for v in (sign, done, outcome))
+        v0, gain, adv = values * sg, torch.zeros(n, device=device), torch.zeros((steps, n), device=device)
+        for t in reversed(range(steps)):
+            after = torch.where(dn[t] > 0, oc[t], v0[t + 1])
+            gain = after - v0[t] + args.lam * (1 - dn[t]) * gain
+            adv[t] = gain
+        returns = ((adv + v0[:-1]) * sg[:-1]).clamp(-1, 1)
+        adv = adv * sg[:-1]
+        rows = np.flatnonzero(learn.ravel())
+        a_mean, a_std = adv.view(-1)[rows].mean(), adv.view(-1)[rows].std()
+        flat = [s.view(steps * n, *s.shape[2:]) for s in store]
+        fa, fl, fv, fr = (v[:steps].reshape(-1) for v in (acts, logps, values, returns))
+        fadv = ((adv - a_mean) / (a_std + 1e-6)).view(-1)
+        net.train()
+        for group in opt.param_groups:
+            group["lr"] = args.lr * max(.1, 1 - update / args.updates)
+        sums, count, stop = torch.zeros(5, device=device), 0, False
+        for _ in range(args.epochs):
+            order = rng.permutation(rows)
+            for i in range(0, len(order) - args.batch + 1, args.batch):
+                b = torch.as_tensor(order[i:i + args.batch])
+                g = b.to(device)
+                f = tuple(s[b].to(device).float() for s in flat)
+                f, (m, a) = turn(f, masks.view(-1, duel.ACTIONS)[b].to(device), action=fa[g])
+                logits, win, _ = net(*f)
+                logp = masked(logits, m).log_softmax(-1)
+                new = logp.gather(1, a[:, None])[:, 0]
+                ratio = (new - fl[g]).exp()
+                policy = -torch.min(ratio * fadv[g], ratio.clamp(1 - args.clip, 1 + args.clip) * fadv[g]).mean()
+                entropy = -(logp.exp() * logp.clamp_min(-50)).sum(-1).mean()
+                value = F.binary_cross_entropy_with_logits(win.float(), (fr[g] + 1) / 2)
+                opt.zero_grad(set_to_none=True)
+                (policy + args.value_weight * value - args.entropy * entropy).backward()
+                norm = torch.nn.utils.clip_grad_norm_(net.parameters(), .5)
+                if torch.isfinite(norm):
+                    opt.step()
+                with torch.no_grad():
+                    kl = (fl[g] - new + ratio - 1).mean()
+                    sums += torch.stack((policy, value, entropy, kl, ((ratio - 1).abs() > args.clip).float().mean()))
+                    count += 1
+                    for p, q in zip(ema.parameters(), net.parameters()):
+                        p.lerp_(q, 1 - args.ema)
+                if count % 8 == 0 and kl > 4 * args.kl:
+                    stop = True
+                    break
+            if stop:
+                break
+        update += 1
+        started += len(rows)
+        if update % 10 == 0:
+            m = (sums / count).tolist()
+            var = 1 - ((fr - fv)[rows].var() / fr[rows].var()).item()
+            row = dict(update=update, games=finished, samples=started, policy=m[0], value=m[1], entropy=m[2], kl=m[3],
+                       clipped=m[4], explained=var, early_stop=stop, rate=started / (time.time() - clock))
+            log.write(json.dumps(row) + "\n")
+            log.flush()
+            print(" ".join(f"{k} {v:.4g}" if isinstance(v, float) else f"{k} {v}" for k, v in row.items()), flush=True)
+        if update % args.save_every == 0 or update == args.updates:
+            label = f"{origin} + PPO self-play"
+            duel_net.save(resume, net, provenance=label, update=update)
+            duel_net.save(args.out / "ema.pt", ema, provenance=label, update=update)
+            torch.save(opt.state_dict(), args.out / "optimizer.pt")
+            keep = args.out / f"past-{update:06d}.pt"
+            duel_net.save(keep, ema, provenance=label, update=update)
+            pool.append(keep)
+            past, _ = duel_net.load(pool[rng.integers(len(pool))], device)
+            score, half = head_to_head(ema.eval(), anchor, args.check_pairs, 7_000_000, device, args.threads)
+            print(f"== update {update}: averaged network vs start {score:.3f} +- {half:.3f}", flush=True)
+            log.write(json.dumps(dict(update=update, vs_start=score, half=half)) + "\n")
+            log.flush()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="mode", required=True)
@@ -139,8 +306,28 @@ def main():
     p.add_argument("--teacher-value", type=float, default=.7)
     p.add_argument("--value-weight", type=float, default=1.0)
     p.add_argument("--threads", type=int, default=4)
+    q = sub.add_parser("selfplay")
+    q.add_argument("--start", type=Path, required=True)
+    q.add_argument("--out", type=Path, required=True)
+    q.add_argument("--updates", type=int, default=2000)
+    q.add_argument("--envs", type=int, default=1024)
+    q.add_argument("--steps", type=int, default=48)
+    q.add_argument("--batch", type=int, default=1536)
+    q.add_argument("--epochs", type=int, default=2)
+    q.add_argument("--lr", type=float, default=2e-4)
+    q.add_argument("--clip", type=float, default=.15)
+    q.add_argument("--kl", type=float, default=.02)
+    q.add_argument("--lam", type=float, default=.97)
+    q.add_argument("--entropy", type=float, default=.004)
+    q.add_argument("--value-weight", type=float, default=1.0)
+    q.add_argument("--ema", type=float, default=.999)
+    q.add_argument("--past", type=float, default=.2)
+    q.add_argument("--save-every", type=int, default=50)
+    q.add_argument("--check-pairs", type=int, default=400)
+    q.add_argument("--threads", type=int, default=4)
+    q.add_argument("--seed", type=int, default=0)
     args = parser.parse_args()
-    imitate(args)
+    dict(imitate=imitate, selfplay=selfplay)[args.mode](args)
 
 
 if __name__ == "__main__":

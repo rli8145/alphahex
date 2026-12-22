@@ -496,6 +496,16 @@ API void duel_reset(Game* g, const uint64_t* seeds, int n) { for (int i = 0; i <
 API void duel_step(Game* g, const int* actions, const int* chance, int n, int threads) {
     parallel(n, threads, [=](int i) { if (actions[i] >= 0) apply(g[i], actions[i], chance ? chance[i] : -1); });
 }
+// Play forced moves (one legal move) until a real choice, the end, or the turn cap.
+API void duel_advance(Game* g, int n, int cap, int threads) {
+    parallel(n, threads, [=](int i) {
+        u8 m[NA];
+        while (g[i].phase != OVER && g[i].turn <= cap && legal(g[i], m) == 1) {
+            int a = 0; while (!m[a]) a++;
+            apply(g[i], a, -1);
+        }
+    });
+}
 API void duel_legal(const Game* g, u8* mask, int n, int threads) { parallel(n, threads, [=](int i) { legal(g[i], mask + i * NA); }); }
 API void duel_encode(const Game* g, const int* seat, float* N, float* E, float* T, float* P, float* G, int n, int threads) {
     parallel(n, threads, [=](int i) {
@@ -509,6 +519,9 @@ API void duel_info(const Game* g, int* out, int n) {
         out[4] = public_vp(g[i], 0); out[5] = public_vp(g[i], 1); out[6] = total_vp(g[i], 0); out[7] = total_vp(g[i], 1);
     }
 }
+API void duel_note_roll(Game* g, int seat, int total) { note_roll(*g, seat, total); }
+// Recompute what follows from the pieces: road lengths.
+API void duel_refresh(Game* g) { for (int p = 0; p < 2; p++) g->road_len[p] = (i8)longest(*g, p); }
 API void duel_odds(const Game* g, int seat, double* w) { roll_weights(*g, seat, w); }
 // Random legal play, for speed measurement and fuzzing. Returns the number of moves.
 API long long duel_random(uint64_t seed, int games, int cap) {
