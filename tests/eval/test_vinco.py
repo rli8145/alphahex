@@ -314,3 +314,13 @@ def test_probe_game_replays_with_matching_legal_moves():
     assert tracker.belief.resets == 0
     assert tracker.belief.total == frames[-1]["view"]["players"][tracker.vinco]["resources"]
     assert compared["main"] >= 20 and compared["pre_roll"] >= 20 and compared["robber"] >= 3
+
+
+def test_legal_trades_reveal_an_empty_bank_pile():
+    t = vinco.Tracker(human=1, hand=(4, 0, 0, 0, 3))
+    t.belief = vinco.HandBelief(hands={(0, 0, 1, 0, 16): .1, (0, 0, 2, 0, 15): .9})
+    view = {"actions": [{"kind": "bank_trade", "args": [0, r]} for r in (1, 2, 3)]}
+    t.observe_bank(view)   # ore is not offered, so its pile is empty
+    assert t.belief.hands == {(0, 0, 1, 0, 16): 1.}
+    t.observe_bank({"actions": [{"kind": "end_turn", "args": []}]})
+    assert t.belief.total == 17

@@ -16,3 +16,5 @@ node_modules/
 web/dist/
 .vercel
 .env*
+native/*.dll
+native/*.so

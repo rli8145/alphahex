@@ -188,6 +188,19 @@ class HandBelief:
         self.resets += 1
         self._set(((h, 1.) for h in _multisets(total, limits)))
 
+    def bank(self, mine, empty, stocked):
+        """Condition on which resources the bank can still pay out. Every card is in a hand or the bank."""
+        def fits(h):
+            return (all(h[r] + mine[r] == 19 for r in empty) and all(h[r] + mine[r] < 19 for r in stocked))
+        if all(map(fits, self.hands)):
+            return
+        kept = [(h, w) for h, w in self.hands.items() if fits(h)]
+        if not kept:
+            self.resets += 1
+            kept = [(h, 1.) for h in _multisets(self.total, tuple(19 - m for m in mine)) if fits(h)]
+        if kept:
+            self._set(kept)
+
     def best(self, rng=None):
         top = max(self.hands.values())
         ties = sorted(h for h, w in self.hands.items() if w >= top * (1 - 1e-9))
@@ -263,6 +276,15 @@ class Tracker:
         if self.belief.total != total:
             limits = tuple(19 - h for h in hand)
             self.belief.reset(total, limits)
+
+    def observe_bank(self, view: dict) -> None:
+        """The legal trades reveal an empty bank pile, which the site does not show directly."""
+        trades = [a["args"] for a in view.get("actions", []) if a["kind"] == "bank_trade"]
+        if trades:
+            stocked = {receive for _, receive in trades}
+            gives = {give for give, _ in trades}
+            empty = {r for r in range(5) if r not in stocked and gives - {r}}
+            self.belief.bank(self.hand, empty, stocked)
 
     def _event(self, e):
         seat, kind = e["seat"], e["kind"]
@@ -394,9 +416,8 @@ def _phase(view, tracker, players):
             raise BridgeError("free road without our Road Building")
         return Phase.MAIN, 8, None, set(), None, view["last_roll"]
     if phase == "discard":
-        # VINCO still owes its discard if it holds more than the limit.
-        owing = {me} | ({tracker.vinco} if view["players"][tracker.vinco]["resources"] > RULES["discard_limit"] else set())
-        return Phase.DISCARD, 8, None, owing, tracker.turn_owner, 7
+        # Only our own discard is ours to choose. Listing the opponent's too would offer its bundles.
+        return Phase.DISCARD, 8, None, {me}, tracker.turn_owner, 7
     raise BridgeError(f"unsupported decision phase {phase}")
 
 
@@ -584,6 +605,7 @@ def play(client: Client, agent, *, deadline_s: float, seed: int, record: Path, p
             match = client.get(game_id)
             view = match["view"]
             continue
+        tracker.observe_bank(view)
         state = fix_setup_node(snapshot(view, tracker, topo, rng), view, tracker, topo)
         diff = legality_diff(state, view, topo)
         if diff:
