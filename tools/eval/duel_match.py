@@ -65,7 +65,7 @@ def match(net, teacher, pairs, seed, batch=256, device="cuda", threads=2):
         duel.step(games, np.where(live, actions, -1))
         for i in rows:
             bridge.follow(theirs[i], games, i, before[i], int(actions[i]), masks[i])
-            if games[i]["winner"] >= 0 or games[i]["turn"] > 400:
+            if games[i]["winner"] >= 0 or games[i]["turn"] >= 399:
                 w, me = games[i]["winner"], keys[i][1]
                 wins[keys[i]] = .5 if w < 0 else float(w == me)
                 vp = duel.info(games[i:i + 1])[0]

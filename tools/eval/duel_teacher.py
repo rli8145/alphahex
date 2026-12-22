@@ -165,7 +165,7 @@ def main():
         duel.step(games, actions)
         for i, a in enumerate(actions):
             bridge.follow(theirs[i], games, i, before[i], int(a), buf.mask[i])
-        for i in np.flatnonzero((games["winner"] >= 0) | (games["turn"] > 400)):
+        for i in np.flatnonzero((games["winner"] >= 0) | (games["turn"] >= 399)):
             results[int(ids[i])] = int(games[i]["winner"])
             serial += 1
             fresh = duel.new_games([args.seed * 10**9 + serial])
