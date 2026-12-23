@@ -142,14 +142,18 @@ def fresh_root(template):
 
 
 def pool_visits(roots):
+    return pool_roots(roots[0].state, roots[0].player_id, roots)
+
+
+def pool_roots(state, seat, roots, *, edge_key=lambda edge: action_key(edge.action)):
     # The ensemble chooses by visits. Retain one common preview for MAIN Q.
-    aggregate = m._Node(roots[0].state, roots[0].player_id, chooser=roots[0].player_id)
+    aggregate = m._Node(state, seat, chooser=seat)
     by_action = {}
     for root in roots:
         aggregate.visits += root.visits
         aggregate.value += root.value
         for edge in root.children:
-            key = action_key(edge.action)
+            key = edge_key(edge)
             if key not in by_action:
                 child = m._Node(aggregate.state, aggregate.player_id, action=edge.action,
                                 prior=edge.prior, initial_value=edge.initial_value, parent=aggregate)
@@ -166,6 +170,11 @@ class HiddenBot(m.MCTSBot):
         super().__init__(**kwargs)
         self.option = option
         self._worlds = worlds
+        self.parallel = None
+
+    def close(self):
+        if self.parallel is not None:
+            self.parallel.close()
 
     def _decide(self, decision, observation, legal_actions, rng, deadline_mode):
         if len(legal_actions) == 1 or observation.get("phase") in {"DISCARD", "ROLL", "STEAL"}:
@@ -194,9 +203,15 @@ class HiddenBot(m.MCTSBot):
             return wins[0]
         budget = m._effective_budget(state, seat, legal, iterations=self.iterations,
                                      rollout_depth=self.rollout_depth, branch_limit=self.branch_limit)
-        candidates = m._candidates_with_priors(state, seat, legal, budget.branch_limit,
-                                               self.weights, None, search)
-        candidates = policy(self, obs, candidates)
+
+        def shortlist():
+            candidates = m._candidates_with_priors(state, seat, legal, budget.branch_limit,
+                                                   self.weights, None, search)
+            return policy(self, obs, candidates)
+
+        if self.parallel is not None and self.parallel.workers > 1:
+            return self.parallel.search(decision, state, seat, legal, search, shortlist)
+        candidates = shortlist()
         decision.root_candidates = candidates
         decision.fallback = candidates[0][0]
         if state.phase == Phase.MAIN:
@@ -231,6 +246,8 @@ class HiddenBot(m.MCTSBot):
                 break
 
         root = pool_visits(roots) if ensemble else roots[0]
+        if self.parallel is not None:
+            decision.worker_iterations = [decision.iterations if root.children else None]
         decision.root = decision.search_root = root
         decision.record_policy(m._root_label_distribution(root.children)
                                or m._candidate_label_distribution(candidates))

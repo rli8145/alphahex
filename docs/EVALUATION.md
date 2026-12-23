@@ -156,6 +156,13 @@ each new held-out comparison.
 | T4.9 | 24000–24999 | Reserved exclusively for final replication vs model-free mcts, first 123 pairs at 1.5 s |
 | P4.1 | 21115–21237 | ISMCTS vs cycle 6 held-out confirmation, 123 pairs at 10 s (750 ms margin). Taken from the closed T4.9 phase 3 reservation |
 | P4.2 | 21238–22098 | ISMCTS nets vs entering champion, 123 fresh pairs per qualifying cycle at 10 s, starting at 21238 (at most seven blocks). Taken from the closed T4.9 phase 3 reservation |
+| P4.3 | 22099–22218 | Root-parallel ISMCTS (`workers=6`) vs single-core ISMCTS, same cycle 6 model. Sequential screen at 5 s (500 ms margin), cap 120 pairs. Taken from the closed T4.9 phase 3 reservation |
+| P4.3 | 22219–22222 | Deployment check at 15 s (1,000 ms margin), 4 pairs, only after a screen H1 |
+| P4.3 v2 | 22223–22342 | v2 sequential screen, started after v1 paused at 11 pairs on a partial worker pool. Same matchup and stopping rule. v1's 22099–22222 stays retired |
+| P4.3 v2 | 22343–22346 | v2 deployment check at 15 s (1,000 ms margin), 4 pairs, only after a v2 H1 |
+| P5.3 | 22347–22466 | Style arm S (`hw_port=0.5,hw_expansion=1.4,hw_road_length=0.45`) vs cycle 6 SO-ISMCTS champion. Sequential screen at 5 s (500 ms margin), cap 120 pairs. [Protocol](search/P5.3-protocol.md). Taken from the closed T4.9 phase 3 reservation |
+| P5.3 | 22467–22586 | Pure-network leaf arm P (`leaf=1`) vs the same champion, same screen |
+| P5.3 | 22587–22594 | Deployment checks at 15 s (1,000 ms margin), 4 pairs per arm (S 22587–22590, P 22591–22594), only after that arm's H1 |
 
 **`dev2` seed log.** Allocate a contiguous, non-overlapping block per task and
 record the task and inclusive range here.
@@ -167,7 +174,11 @@ record the task and inclusive range here.
 | T3.4 | 25040–25059 | `lookahead1` vs `mcts`, fixed work |
 | T3.4 | 25060–25079 | `lookahead2` vs `mcts`, fixed work |
 | T3.4 | 25080–25099 | `lookahead2` vs `mcts`, `--deadline-s 0.1` |
-| T3.3 | 25100–25101 | Self-play telemetry probes (`mcts:widen=1`, `mcts:widen=0`), not arenas. 25102–25199 unused |
+| T3.3 | 25100–25101 | Self-play telemetry probes (`mcts:widen=1`, `mcts:widen=0`), not arenas. |
+| P5.1 bridge smoke | 25102–25106 | [Catanatron AlphaBeta vs greedy](eval/P5.1-catanatron-bridge.md), both seats, including repeat integration checks |
+| P5.3 dry run | 25107–25109 | End-to-end runner check of style arm S vs champion at 1 s (200 ms margin), before the protocol commit. Not evidence |
+| P5.3 review | 25110–25119 | Pre-launch review checks of the P5.3 runner (STOP and resume on Windows). Not evidence |
+| P5.3 dry run 2 | 25120–25122 | End-to-end check of the revised runner (style arm S vs champion at 1 s, 200 ms margin). Not evidence. 25123–25199 unused |
 | T3.3 | 25200–25219 | `mcts:widen=1` vs `mcts:widen=0`, fixed work |
 | T3.3 | 25220–25239 | `mcts:widen=1` vs `legacy` and `mcts:widen=0` vs `legacy`, fixed work |
 | T3.3 | 25240–25259 | `mcts:widen=1` vs `lookahead1` and `mcts:widen=0` vs `lookahead1`, fixed work |

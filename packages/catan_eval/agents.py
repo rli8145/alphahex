@@ -54,7 +54,7 @@ class AgentIdentity(TypedDict):
     model_digest: str | None
 
 
-DECISION_TELEMETRY_VERSION = 3
+DECISION_TELEMETRY_VERSION = 4
 
 
 class RootChildVisits(TypedDict):
@@ -68,7 +68,7 @@ class RootChildVisits(TypedDict):
 
 
 class DecisionTelemetry(TypedDict, total=False):
-    """Keys an agent's ``last_decision_info()`` may report (DECISION_TELEMETRY_VERSION 3).
+    """Keys an agent's ``last_decision_info()`` may report (DECISION_TELEMETRY_VERSION 4).
 
     All keys are optional and values must be JSON-serializable. Runners act on one key:
 
@@ -98,6 +98,11 @@ class DecisionTelemetry(TypedDict, total=False):
     decisions, concurrent calls on other threads, other agents and other games never change
     it. If reading a decision's telemetry fails, the decision stands and
     ``last_decision_info()`` raises (runners record a ``telemetry_error``).
+
+    Version 4 adds optional per-slot iteration counts, usable root count, the
+    indices of slots restarted after repeated misses, and parallel_fallback.
+    A static preview is usable even with zero iterations. Older snapshots lack
+    these guarantees and must be rejected for parallel fallback audits.
     """
 
     proven_win: bool
@@ -108,6 +113,10 @@ class DecisionTelemetry(TypedDict, total=False):
     budget_s: float | None
     overshoot_s: float | None
     iterations: int
+    worker_iterations: list[int | None]  # slot order, None for a missing search
+    workers_returned: int
+    parallel_fallback: bool  # no usable root, independent of runner deadline substitution
+    workers_restarted: list[int]  # zero-based slots replaced after this search
     stopped_by_deadline: bool
     root_child_visits: list[RootChildVisits]
     root_coverage: float
@@ -183,6 +192,32 @@ class SearchOptions:
     root_dirichlet_epsilon: float = 0.0
 
 
+_OVERRIDE_VALUE = re.compile(r"-?(0|[1-9][0-9]?)(\.[0-9]{1,3})?")
+
+
+def _tempered_overrides(options: dict[str, str]) -> dict:
+    """Parse leaf=W and hw_FIELD=X for trusted style experiments (P5.3)."""
+    overrides: dict = {}
+    fields = set(EvaluationWeights.__dataclass_fields__)
+    for key, raw in options.items():
+        if key != "leaf" and not key.startswith("hw_"):
+            continue
+        if not _OVERRIDE_VALUE.fullmatch(raw):
+            raise ValueError(f"invalid {key}")
+        value = float(raw)
+        if key == "leaf":
+            if not 0 < value <= 1 or value == .5:
+                raise ValueError("leaf must be in (0, 1] and differ from the default 0.5")
+            overrides["leaf"] = value
+        elif key[3:] in fields:
+            if value == getattr(EvaluationWeights(), key[3:]):
+                raise ValueError(f"{key} equals the default weight")
+            overrides.setdefault("weights", {})[key[3:]] = value
+        else:
+            raise ValueError(f"unknown heuristic weight: {key[3:]}")
+    return overrides
+
+
 def parse_spec(spec: str) -> AgentSpec:
     """Parse name[:k=v,k=v]. Names and keys are case-insensitive.
 
@@ -232,11 +267,23 @@ def create_agent(
     with pin_value_network=False. Only local serving opts into reload.
     Trusted mcts and tempered-blend specs may add margin_ms for timed search.
     Trusted tempered-blend also accepts hidden=ensemble-v1 or hidden=ismcts-v1.
-    Only trusted local callers may opt into file-backed pilot specs. Never
+    Only the latter accepts workers=1..12 for root-parallel search.
+    Trusted tempered-blend also accepts leaf=W (NN share of the leaf value,
+    0 < W <= 1) and hw_FIELD=X overrides of the heuristic EvaluationWeights.
+    Overrides appear in the resolved config, so the default identity is unchanged.
+    Only trusted local callers may opt into file-backed pilot specs or
+    the external Catanatron process via allow_local_checkpoints. Never
     enable allow_local_checkpoints for a spec taken from an HTTP request.
     """
     parsed = parse_spec(spec)
     name = parsed.name
+    if name == "catanatron" and allow_local_checkpoints:
+        # Same trusted boundary as local checkpoints. HTTP specs cannot launch processes.
+        from catan_eval.external import BridgeAgent
+
+        if weights is not None or value_network is not None or search_options is not None or reload:
+            raise ValueError("catanatron does not accept model overrides or search options")
+        return BridgeAgent(spec, parsed)
     names = _AGENT_NAMES + PILOT_AGENTS if allow_local_checkpoints else _AGENT_NAMES
     if name not in names:
         raise ValueError(f"unknown agent: {name}; valid names: {', '.join(names)}")
@@ -261,6 +308,13 @@ def create_agent(
             if hidden not in OPTIONS:
                 raise ValueError("unknown hidden search version")
             expected.add("hidden")
+        workers = parsed.options.get("workers")
+        if workers is not None:
+            if hidden != "ismcts-v1" or not re.fullmatch(r"[1-9]|1[0-2]", workers):
+                raise ValueError("workers requires hidden=ismcts-v1 and an integer from 1 to 12")
+            expected.add("workers")
+        overrides = _tempered_overrides(parsed.options) if name == "tempered-blend" else {}
+        expected |= {key for key in parsed.options if key == "leaf" or key.startswith("hw_")} if overrides else set()
         if set(parsed.options) != expected or weights is not None or value_network is not None:
             raise ValueError(f"{name} requires only ckpt=PATH and no model overrides")
         # Keep Torch optional for all existing agents.
@@ -269,10 +323,16 @@ def create_agent(
         else:
             from catan_ml.pilot_agents import load_pilot as load
 
-        player, settings = load(name, parsed.options["ckpt"])
+        player, settings = load(name, parsed.options["ckpt"], **({"overrides": overrides} if overrides else {}))
         if hidden is not None:
             player = variant(player, hidden)
             settings["hidden"] = hidden
+        if workers is not None:
+            from catan_bots.search.parallel import PARALLEL_VERSION, ParallelSearch
+
+            child = AgentSpec(name, {k: v for k, v in parsed.options.items() if k != "workers"})
+            player.parallel = ParallelSearch(int(workers), str(child), settings["manifest"])
+            settings.update(workers=int(workers), parallel_version=PARALLEL_VERSION)
         bot = player if isinstance(player, MCTSBot) else None
         if bot is not None:
             bot.deadline_margin = margin
@@ -280,7 +340,8 @@ def create_agent(
             player = partial(_choose_sampled_search, bot.choose_action)
         digest = _digest({"registry_version": AGENT_REGISTRY_VERSION, "name": name, "config": settings})
         return _RegisteredAgent(name, spec, str(parsed), settings, player, _model_digest=digest,
-                                _search_bot=bot, _forwards_deadline=True)
+                                _search_bot=bot, _forwards_deadline=True,
+                                _handles_expired_deadline=settings.get("workers", 1) > 1)
     exploration = asdict(search_options) if search_options is not None else {}
     if name in {"heuristic", "mcts", "optimal"}:
         settings = {}
@@ -426,6 +487,17 @@ class _RegisteredAgent:
     def reset(self, seat: int) -> None:
         self._store(None, None)
 
+    def warm(self, timeout: float = 120.) -> None:
+        """Wait for parallel workers before starting a move clock. Safe to repeat."""
+        parallel = getattr(self._search_bot, "parallel", None)
+        if parallel is not None:
+            parallel.warm(timeout)
+
+    def close(self) -> None:
+        close = getattr(self._search_bot, "close", None)
+        if close is not None:
+            close()
+
     def _call(self, observation: dict, legal_actions: list[Action], rng: random.Random, deadline: float | None) -> Action:
         if deadline is not None and self._forwards_deadline:
             return self._choose(observation, legal_actions, rng, deadline=deadline)
@@ -455,6 +527,11 @@ class _RegisteredAgent:
             return None
         read_info = getattr(self._search_bot, "last_decision_info", None)
         info = deepcopy(read_info() or {}) if read_info is not None else {}
+        # A clock can expire before dispatch, even before determinization.
+        # Preserve the audit signal without inventing worker iteration counts.
+        if (self._config.get("workers", 1) > 1 and info.get("stopped_by_deadline")
+                and "worker_iterations" not in info):
+            info["parallel_fallback"] = True
         if "policy_distribution" in info:
             # One snapshot from the bot: timing and policy of the same decision.
             if info["policy_distribution"] is None:

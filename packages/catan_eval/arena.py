@@ -114,6 +114,19 @@ def _play_pair(
             "replay_complete": replay_path is not None and result.replay_complete,
             "replay_save_error": save_error,
         })
+        if replay is not None and any(bot.name == "catanatron" for bot in seats):
+            # Include late decisions too. on_action receives no info after expiry.
+            reasons = Counter()
+            for event in replay.events:
+                info = (event.telemetry or {}).get("agent") or {}
+                if info.get("bridge_substitution"):
+                    reasons[info["bridge_reason"]] += 1
+            games[-1]["bridge"] = {
+                "version": next(bot.config["bridge_version"] for bot in seats if bot.name == "catanatron"),
+                "substitutions": sum(reasons.values()),
+                "translation_failures": reasons["translation"],
+                "by_reason": dict(reasons),
+            }
     return games[0], games[1]
 
 

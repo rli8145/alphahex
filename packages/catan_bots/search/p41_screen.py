@@ -169,11 +169,11 @@ class Unsafe(ValueError):
 
 
 @contextmanager
-def pause_on_unsafe(root, stage):
+def pause_on_unsafe(root, stage, version=VERSION):
     try:
         yield
     except Unsafe as exc:
-        pause = dict(version=VERSION, stage=stage, reason=str(exc), safety=exc.report)
+        pause = dict(version=version, stage=stage, reason=str(exc), safety=exc.report)
         publish(root / "pause.json", pause)
         print(encode(pause).decode(), file=sys.stderr, flush=True)
         raise

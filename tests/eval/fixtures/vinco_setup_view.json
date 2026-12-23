@@ -1,0 +1,1543 @@
+{
+"view": {
+"actions": [
+{
+"args": [
+0
+],
+"kind": "build_settlement",
+"label": "Build settlement at intersection 0"
+},
+{
+"args": [
+1
+],
+"kind": "build_settlement",
+"label": "Build settlement at intersection 1"
+},
+{
+"args": [
+2
+],
+"kind": "build_settlement",
+"label": "Build settlement at intersection 2"
+},
+{
+"args": [
+3
+],
+"kind": "build_settlement",
+"label": "Build settlement at intersection 3"
+},
+{
+"args": [
+4
+],
+"kind": "build_settlement",
+"label": "Build settlement at intersection 4"
+},
+{
+"args": [
+5
+],
+"kind": "build_settlement",
+"label": "Build settlement at intersection 5"
+},
+{
+"args": [
+6
+],
+"kind": "build_settlement",
+"label": "Build settlement at intersection 6"
+},
+{
+"args": [
+7
+],
+"kind": "build_settlement",
+"label": "Build settlement at intersection 7"
+},
+{
+"args": [
+8
+],
+"kind": "build_settlement",
+"label": "Build settlement at intersection 8"
+},
+{
+"args": [
+9
+],
+"kind": "build_settlement",
+"label": "Build settlement at intersection 9"
+},
+{
+"args": [
+10
+],
+"kind": "build_settlement",
+"label": "Build settlement at intersection 10"
+},
+{
+"args": [
+11
+],
+"kind": "build_settlement",
+"label": "Build settlement at intersection 11"
+},
+{
+"args": [
+12
+],
+"kind": "build_settlement",
+"label": "Build settlement at intersection 12"
+},
+{
+"args": [
+13
+],
+"kind": "build_settlement",
+"label": "Build settlement at intersection 13"
+},
+{
+"args": [
+14
+],
+"kind": "build_settlement",
+"label": "Build settlement at intersection 14"
+},
+{
+"args": [
+15
+],
+"kind": "build_settlement",
+"label": "Build settlement at intersection 15"
+},
+{
+"args": [
+17
+],
+"kind": "build_settlement",
+"label": "Build settlement at intersection 17"
+},
+{
+"args": [
+18
+],
+"kind": "build_settlement",
+"label": "Build settlement at intersection 18"
+},
+{
+"args": [
+19
+],
+"kind": "build_settlement",
+"label": "Build settlement at intersection 19"
+},
+{
+"args": [
+20
+],
+"kind": "build_settlement",
+"label": "Build settlement at intersection 20"
+},
+{
+"args": [
+21
+],
+"kind": "build_settlement",
+"label": "Build settlement at intersection 21"
+},
+{
+"args": [
+24
+],
+"kind": "build_settlement",
+"label": "Build settlement at intersection 24"
+},
+{
+"args": [
+25
+],
+"kind": "build_settlement",
+"label": "Build settlement at intersection 25"
+},
+{
+"args": [
+26
+],
+"kind": "build_settlement",
+"label": "Build settlement at intersection 26"
+},
+{
+"args": [
+27
+],
+"kind": "build_settlement",
+"label": "Build settlement at intersection 27"
+},
+{
+"args": [
+29
+],
+"kind": "build_settlement",
+"label": "Build settlement at intersection 29"
+},
+{
+"args": [
+30
+],
+"kind": "build_settlement",
+"label": "Build settlement at intersection 30"
+},
+{
+"args": [
+31
+],
+"kind": "build_settlement",
+"label": "Build settlement at intersection 31"
+},
+{
+"args": [
+32
+],
+"kind": "build_settlement",
+"label": "Build settlement at intersection 32"
+},
+{
+"args": [
+33
+],
+"kind": "build_settlement",
+"label": "Build settlement at intersection 33"
+},
+{
+"args": [
+34
+],
+"kind": "build_settlement",
+"label": "Build settlement at intersection 34"
+},
+{
+"args": [
+35
+],
+"kind": "build_settlement",
+"label": "Build settlement at intersection 35"
+},
+{
+"args": [
+36
+],
+"kind": "build_settlement",
+"label": "Build settlement at intersection 36"
+},
+{
+"args": [
+37
+],
+"kind": "build_settlement",
+"label": "Build settlement at intersection 37"
+},
+{
+"args": [
+38
+],
+"kind": "build_settlement",
+"label": "Build settlement at intersection 38"
+},
+{
+"args": [
+39
+],
+"kind": "build_settlement",
+"label": "Build settlement at intersection 39"
+},
+{
+"args": [
+40
+],
+"kind": "build_settlement",
+"label": "Build settlement at intersection 40"
+},
+{
+"args": [
+41
+],
+"kind": "build_settlement",
+"label": "Build settlement at intersection 41"
+},
+{
+"args": [
+42
+],
+"kind": "build_settlement",
+"label": "Build settlement at intersection 42"
+},
+{
+"args": [
+43
+],
+"kind": "build_settlement",
+"label": "Build settlement at intersection 43"
+},
+{
+"args": [
+44
+],
+"kind": "build_settlement",
+"label": "Build settlement at intersection 44"
+},
+{
+"args": [
+45
+],
+"kind": "build_settlement",
+"label": "Build settlement at intersection 45"
+},
+{
+"args": [
+46
+],
+"kind": "build_settlement",
+"label": "Build settlement at intersection 46"
+},
+{
+"args": [
+47
+],
+"kind": "build_settlement",
+"label": "Build settlement at intersection 47"
+},
+{
+"args": [
+48
+],
+"kind": "build_settlement",
+"label": "Build settlement at intersection 48"
+},
+{
+"args": [
+49
+],
+"kind": "build_settlement",
+"label": "Build settlement at intersection 49"
+},
+{
+"args": [
+50
+],
+"kind": "build_settlement",
+"label": "Build settlement at intersection 50"
+},
+{
+"args": [
+51
+],
+"kind": "build_settlement",
+"label": "Build settlement at intersection 51"
+},
+{
+"args": [
+52
+],
+"kind": "build_settlement",
+"label": "Build settlement at intersection 52"
+},
+{
+"args": [
+53
+],
+"kind": "build_settlement",
+"label": "Build settlement at intersection 53"
+}
+],
+"board": {
+"buildings": [
+-1,
+-1,
+-1,
+-1,
+-1,
+-1,
+-1,
+-1,
+-1,
+-1,
+-1,
+-1,
+-1,
+-1,
+-1,
+-1,
+-1,
+-1,
+-1,
+-1,
+-1,
+-1,
+0,
+-1,
+-1,
+-1,
+-1,
+-1,
+-1,
+-1,
+-1,
+-1,
+-1,
+-1,
+-1,
+-1,
+-1,
+-1,
+-1,
+-1,
+-1,
+-1,
+-1,
+-1,
+-1,
+-1,
+-1,
+-1,
+-1,
+-1,
+-1,
+-1,
+-1,
+-1
+],
+"edge_nodes": [
+[
+0,
+1
+],
+[
+0,
+3
+],
+[
+1,
+4
+],
+[
+2,
+3
+],
+[
+2,
+7
+],
+[
+3,
+8
+],
+[
+4,
+5
+],
+[
+4,
+9
+],
+[
+5,
+10
+],
+[
+6,
+7
+],
+[
+6,
+12
+],
+[
+7,
+13
+],
+[
+8,
+9
+],
+[
+8,
+14
+],
+[
+9,
+15
+],
+[
+10,
+11
+],
+[
+10,
+16
+],
+[
+11,
+17
+],
+[
+12,
+18
+],
+[
+13,
+14
+],
+[
+13,
+19
+],
+[
+14,
+20
+],
+[
+15,
+16
+],
+[
+15,
+21
+],
+[
+16,
+22
+],
+[
+17,
+23
+],
+[
+18,
+19
+],
+[
+18,
+24
+],
+[
+19,
+25
+],
+[
+20,
+21
+],
+[
+20,
+26
+],
+[
+21,
+27
+],
+[
+22,
+23
+],
+[
+22,
+28
+],
+[
+23,
+29
+],
+[
+24,
+30
+],
+[
+25,
+26
+],
+[
+25,
+31
+],
+[
+26,
+32
+],
+[
+27,
+28
+],
+[
+27,
+33
+],
+[
+28,
+34
+],
+[
+29,
+35
+],
+[
+30,
+31
+],
+[
+30,
+36
+],
+[
+31,
+37
+],
+[
+32,
+33
+],
+[
+32,
+38
+],
+[
+33,
+39
+],
+[
+34,
+35
+],
+[
+34,
+40
+],
+[
+35,
+41
+],
+[
+36,
+42
+],
+[
+37,
+38
+],
+[
+37,
+43
+],
+[
+38,
+44
+],
+[
+39,
+40
+],
+[
+39,
+45
+],
+[
+40,
+46
+],
+[
+41,
+47
+],
+[
+42,
+43
+],
+[
+43,
+48
+],
+[
+44,
+45
+],
+[
+44,
+49
+],
+[
+45,
+50
+],
+[
+46,
+47
+],
+[
+46,
+51
+],
+[
+48,
+49
+],
+[
+49,
+52
+],
+[
+50,
+51
+],
+[
+50,
+53
+],
+[
+52,
+53
+]
+],
+"hex_nodes": [
+[
+4,
+9,
+8,
+3,
+0,
+1
+],
+[
+8,
+14,
+13,
+7,
+2,
+3
+],
+[
+10,
+16,
+15,
+9,
+4,
+5
+],
+[
+13,
+19,
+18,
+12,
+6,
+7
+],
+[
+15,
+21,
+20,
+14,
+8,
+9
+],
+[
+17,
+23,
+22,
+16,
+10,
+11
+],
+[
+20,
+26,
+25,
+19,
+13,
+14
+],
+[
+22,
+28,
+27,
+21,
+15,
+16
+],
+[
+25,
+31,
+30,
+24,
+18,
+19
+],
+[
+27,
+33,
+32,
+26,
+20,
+21
+],
+[
+29,
+35,
+34,
+28,
+22,
+23
+],
+[
+32,
+38,
+37,
+31,
+25,
+26
+],
+[
+34,
+40,
+39,
+33,
+27,
+28
+],
+[
+37,
+43,
+42,
+36,
+30,
+31
+],
+[
+39,
+45,
+44,
+38,
+32,
+33
+],
+[
+41,
+47,
+46,
+40,
+34,
+35
+],
+[
+44,
+49,
+48,
+43,
+37,
+38
+],
+[
+46,
+51,
+50,
+45,
+39,
+40
+],
+[
+50,
+53,
+52,
+49,
+44,
+45
+]
+],
+"hex_positions": [
+[
+-4,
+0
+],
+[
+-3,
+-3
+],
+[
+-3,
+3
+],
+[
+-2,
+-6
+],
+[
+-2,
+0
+],
+[
+-2,
+6
+],
+[
+-1,
+-3
+],
+[
+-1,
+3
+],
+[
+0,
+-6
+],
+[
+0,
+0
+],
+[
+0,
+6
+],
+[
+1,
+-3
+],
+[
+1,
+3
+],
+[
+2,
+-6
+],
+[
+2,
+0
+],
+[
+2,
+6
+],
+[
+3,
+-3
+],
+[
+3,
+3
+],
+[
+4,
+0
+]
+],
+"levels": [
+0,
+0,
+0,
+0,
+0,
+0,
+0,
+0,
+0,
+0,
+0,
+0,
+0,
+0,
+0,
+0,
+0,
+0,
+0,
+0,
+0,
+0,
+1,
+0,
+0,
+0,
+0,
+0,
+0,
+0,
+0,
+0,
+0,
+0,
+0,
+0,
+0,
+0,
+0,
+0,
+0,
+0,
+0,
+0,
+0,
+0,
+0,
+0,
+0,
+0,
+0,
+0,
+0,
+0
+],
+"node_positions": [
+[
+-5,
+-1
+],
+[
+-5,
+1
+],
+[
+-4,
+-4
+],
+[
+-4,
+-2
+],
+[
+-4,
+2
+],
+[
+-4,
+4
+],
+[
+-3,
+-7
+],
+[
+-3,
+-5
+],
+[
+-3,
+-1
+],
+[
+-3,
+1
+],
+[
+-3,
+5
+],
+[
+-3,
+7
+],
+[
+-2,
+-8
+],
+[
+-2,
+-4
+],
+[
+-2,
+-2
+],
+[
+-2,
+2
+],
+[
+-2,
+4
+],
+[
+-2,
+8
+],
+[
+-1,
+-7
+],
+[
+-1,
+-5
+],
+[
+-1,
+-1
+],
+[
+-1,
+1
+],
+[
+-1,
+5
+],
+[
+-1,
+7
+],
+[
+0,
+-8
+],
+[
+0,
+-4
+],
+[
+0,
+-2
+],
+[
+0,
+2
+],
+[
+0,
+4
+],
+[
+0,
+8
+],
+[
+1,
+-7
+],
+[
+1,
+-5
+],
+[
+1,
+-1
+],
+[
+1,
+1
+],
+[
+1,
+5
+],
+[
+1,
+7
+],
+[
+2,
+-8
+],
+[
+2,
+-4
+],
+[
+2,
+-2
+],
+[
+2,
+2
+],
+[
+2,
+4
+],
+[
+2,
+8
+],
+[
+3,
+-7
+],
+[
+3,
+-5
+],
+[
+3,
+-1
+],
+[
+3,
+1
+],
+[
+3,
+5
+],
+[
+3,
+7
+],
+[
+4,
+-4
+],
+[
+4,
+-2
+],
+[
+4,
+2
+],
+[
+4,
+4
+],
+[
+5,
+-1
+],
+[
+5,
+1
+]
+],
+"numbers": [
+2,
+4,
+3,
+11,
+5,
+8,
+6,
+5,
+3,
+10,
+10,
+4,
+9,
+8,
+11,
+0,
+12,
+9,
+6
+],
+"ports": [
+{
+"nodes": [
+42,
+43
+],
+"ratio": 2,
+"resource": 0
+},
+{
+"nodes": [
+24,
+30
+],
+"ratio": 3,
+"resource": null
+},
+{
+"nodes": [
+6,
+12
+],
+"ratio": 2,
+"resource": 2
+},
+{
+"nodes": [
+0,
+3
+],
+"ratio": 3,
+"resource": null
+},
+{
+"nodes": [
+4,
+5
+],
+"ratio": 2,
+"resource": 1
+},
+{
+"nodes": [
+11,
+17
+],
+"ratio": 3,
+"resource": null
+},
+{
+"nodes": [
+35,
+41
+],
+"ratio": 2,
+"resource": 4
+},
+{
+"nodes": [
+46,
+51
+],
+"ratio": 2,
+"resource": 3
+},
+{
+"nodes": [
+52,
+53
+],
+"ratio": 3,
+"resource": null
+}
+],
+"resources": [
+3,
+2,
+2,
+0,
+3,
+4,
+3,
+3,
+0,
+2,
+4,
+1,
+0,
+1,
+1,
+null,
+4,
+1,
+2
+],
+"roads": [
+-1,
+-1,
+-1,
+-1,
+-1,
+-1,
+-1,
+-1,
+-1,
+-1,
+-1,
+-1,
+-1,
+-1,
+-1,
+-1,
+-1,
+-1,
+-1,
+-1,
+-1,
+-1,
+-1,
+-1,
+-1,
+-1,
+-1,
+-1,
+-1,
+-1,
+-1,
+-1,
+-1,
+0,
+-1,
+-1,
+-1,
+-1,
+-1,
+-1,
+-1,
+-1,
+-1,
+-1,
+-1,
+-1,
+-1,
+-1,
+-1,
+-1,
+-1,
+-1,
+-1,
+-1,
+-1,
+-1,
+-1,
+-1,
+-1,
+-1,
+-1,
+-1,
+-1,
+-1,
+-1,
+-1,
+-1,
+-1,
+-1,
+-1,
+-1,
+-1
+],
+"robber": 15
+},
+"decision_player": 1,
+"dev_new": [
+0,
+0,
+0,
+0,
+0
+],
+"dev_old": [
+0,
+0,
+0,
+0,
+0
+],
+"discard_required": 0,
+"hand": [
+0,
+0,
+0,
+0,
+0
+],
+"human": 1,
+"id": "fixture",
+"last_roll": null,
+"log": [
+{
+"actor": "VINCO",
+"args": [
+22
+],
+"deltas": [
+[
+0,
+0,
+0,
+0,
+0
+],
+[
+0,
+0,
+0,
+0,
+0
+]
+],
+"kind": "build_settlement",
+"revision": 1,
+"seat": 0,
+"text": "Build settlement at intersection 22"
+},
+{
+"actor": "VINCO",
+"args": [
+33
+],
+"deltas": [
+[
+0,
+0,
+0,
+0,
+0
+],
+[
+0,
+0,
+0,
+0,
+0
+]
+],
+"kind": "build_road",
+"revision": 2,
+"seat": 0,
+"text": "Build road 33"
+}
+],
+"phase": "setup_settlement",
+"players": [
+{
+"dev_cards": 0,
+"knights": 0,
+"largest_army": false,
+"longest_road": false,
+"public_vp": 1,
+"resources": 0,
+"road_length": 1,
+"seat": 0,
+"vp": 1
+},
+{
+"dev_cards": 0,
+"knights": 0,
+"largest_army": false,
+"longest_road": false,
+"public_vp": 0,
+"resource_hand": [
+0,
+0,
+0,
+0,
+0
+],
+"resources": 0,
+"road_length": 0,
+"seat": 1,
+"vp": 0
+}
+],
+"resource_names": [
+"Brick",
+"Wood",
+"Sheep",
+"Wheat",
+"Ore"
+],
+"revision": 2,
+"rules": {
+"avoid_adjacent_red": true,
+"bank_visible": false,
+"dice_profile": "colonist_public_2024",
+"discard_limit": 9,
+"friendly_robber": true,
+"friendly_robber_min_public_vp": 3,
+"name": "colonist-1v1-public-2024",
+"shortage_policy": "all_or_none",
+"victory_points": 15
+},
+"thinking": false,
+"trade_ratios": [
+4,
+4,
+4,
+4,
+4
+],
+"truncated": false,
+"turn": 0,
+"winner": null
+}
+}
