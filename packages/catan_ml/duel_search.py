@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import time
+from collections import Counter
 from dataclasses import dataclass, fields
 
 import numpy as np
@@ -193,6 +194,7 @@ def main(argv=None):
     parser.add_argument("--against", help="network to face (default: the same one)")
     parser.add_argument("--pairs", type=int, required=True)
     parser.add_argument("--seed", type=int, required=True)
+    parser.add_argument("--block", type=int, default=10, help="pairs played side by side between reports")
     parser.add_argument("--device", default="cuda")
     for f in fields(SearchConfig):
         parser.add_argument("--" + f.name, type=type(f.default), default=f.default)
@@ -202,10 +204,15 @@ def main(argv=None):
     net, _ = duel_net.load(args.net, args.device)
     rival = duel_net.load(args.against, args.device)[0] if args.against else net
     searcher, clock = Searcher(net, config, args.device), time.time()
-    scores, stats = versus(searcher, rival, args.pairs, args.seed)
-    half = 1.96 * scores.std(ddof=1) / np.sqrt(len(scores))
-    print(f"search {config} vs {args.against or 'its own network'}: {scores.mean():.3f} +- {half:.3f} over "
-          f"{2 * len(scores)} games, {stats}, {searcher.evaluations:,} evaluations, {time.time() - clock:.0f}s", flush=True)
+    print(f"{config} vs {args.against or 'its own network'}", flush=True)
+    scores, total = [], Counter()
+    for first in range(0, args.pairs, args.block):      # report as it goes, so a stopped run still counts
+        part, stats = versus(searcher, rival, min(args.block, args.pairs - first), args.seed + first)
+        scores.extend(part)
+        total.update(stats)
+        half = 1.96 * np.std(scores, ddof=1) / np.sqrt(len(scores)) if len(scores) > 1 else float("nan")
+        print(f"{np.mean(scores):.3f} +- {half:.3f} over {2 * len(scores)} games, {dict(total)}, "
+              f"{searcher.evaluations:,} evaluations, {time.time() - clock:.0f}s", flush=True)
 
 
 if __name__ == "__main__":

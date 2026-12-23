@@ -87,3 +87,13 @@ def test_an_exhausted_clock_still_answers(searcher):
     config = duel_search.SearchConfig(futures=2, rounds=5, turns=1, candidates=3, keep=0, seconds=0)
     picks = duel_search.Searcher(searcher.net, config, "cpu", threads=1).choose_many(played(3, 150, 5), np.random.default_rng(0))
     assert all(p is not None and p[2].get("futures", 2) == 2 for p in picks)
+
+
+def test_match_reports_after_every_block(tmp_path, capsys):
+    path = tmp_path / "net.pt"
+    torch.manual_seed(0)
+    duel_net.save(path, duel_net.DuelNet(16, 1), provenance="test")
+    duel_search.main(["--net", str(path), "--pairs", "2", "--block", "1", "--seed", "3", "--device", "cpu", "--futures", "1",
+                      "--rounds", "1", "--turns", "1", "--candidates", "2"])
+    lines = capsys.readouterr().out.splitlines()
+    assert "over 2 games" in lines[1] and "over 4 games" in lines[2]
