@@ -152,6 +152,26 @@ def advance(games, cap=400, threads=1) -> None:
     library().duel_advance(_p(games), len(games), cap, threads)
 
 
+def follow(games, actions, cap=400) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """`step` then `advance`, with every way each roll, card draw or theft on the way could have gone.
+
+    Returns positions, the index of the game each belongs to, and weights. For
+    any function f of a position, summing weight * f over a game's positions
+    gives its luck: f after what happened, less the average over the outcomes.
+    The average luck is zero whatever f is.
+    """
+    actions = np.ascontiguousarray(actions, np.int32)
+    room = 256 + 64 * len(games)
+    while True:
+        after, out = games.copy(), np.empty(room, GAME)
+        owner, weight = np.empty(room, np.int32), np.empty(room, np.float64)
+        n = library().duel_follow(_p(after), _p(actions), len(games), cap, _p(out), _p(owner), _p(weight), room)
+        if n >= 0:
+            games[:] = after
+            return out[:n], owner[:n], weight[:n]
+        room *= 4
+
+
 def legal(games, threads=1) -> np.ndarray:
     mask = np.empty((len(games), ACTIONS), np.uint8)
     library().duel_legal(_p(games), _p(mask), len(games), threads)

@@ -86,3 +86,43 @@ def test_port_layouts_and_dice_odds():
     duel.printed_ports(games)
     assert len({tuple(np.flatnonzero(p)) for p in games["port"]}) == 1
     assert duel.odds(games[:1], 0)[5] == pytest.approx(1 / 6)
+
+
+def test_follow_plays_like_step_and_lists_every_outcome():
+    rng = np.random.default_rng(4)
+    a = duel.new_games(range(64))
+    b, kinds = a.copy(), set()
+    for _ in range(250):
+        mask = duel.legal(a)
+        actions = np.array([rng.choice(np.flatnonzero(m)) if m.any() else -1 for m in mask], np.int32)
+        before = a.copy()
+        duel.step(b, actions)
+        duel.advance(b)
+        positions, owner, weight = duel.follow(a, actions)
+        assert all((a[n] == b[n]).all() for n in duel.GAME.names)
+        total = np.bincount(owner, weight, 64)
+        np.testing.assert_allclose(total, 0, atol=1e-9)       # one outcome happened, and the odds sum to one
+        for i in np.flatnonzero(np.bincount(owner, minlength=64)):
+            kinds.add("roll" if actions[i] == duel.ROLL else "card" if actions[i] == duel.BUY else
+                      "theft" if duel.ROBBER <= actions[i] < duel.ROLL else "forced")
+            if actions[i] == duel.ROLL:
+                odds = duel.odds(before[i:i + 1], before["cur"][i])
+                first = np.flatnonzero(owner == i)[:(odds > 0).sum()]
+                np.testing.assert_array_equal(positions["last_roll"][first], np.flatnonzero(odds) + 2)
+                happened = weight[first] + odds[odds > 0]
+                np.testing.assert_allclose(np.sort(happened), [0] * (len(first) - 1) + [1], atol=1e-9)
+    assert kinds == {"roll", "card", "theft", "forced"}
+
+
+def test_luck_averages_to_zero_for_any_estimate():
+    """Replay one position many times: hands after a roll vary, luck-adjusted hands do not."""
+    games = played(200, 150, 9)
+    games = games[(games["phase"] == 2) & (duel.legal(games).sum(1) > 1)][:1]
+    many = np.repeat(games, 4000)
+    many["rng"] = np.arange(4000) * 7919 + 1
+    positions, owner, weight = duel.follow(many, np.full(4000, duel.ROLL))
+    first = np.concatenate([[True], owner[1:] != owner[:-1]])
+    assert len(positions) and first.sum() == 4000
+    estimate = positions["res"].sum((1, 2)).astype(float)
+    luck = np.bincount(owner, weight * estimate, 4000)
+    assert luck.std() > .3 and abs(luck.mean()) < 4 * luck.std() / 4000 ** .5
