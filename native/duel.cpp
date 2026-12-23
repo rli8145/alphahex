@@ -473,7 +473,11 @@ template <class F> static void parallel(int n, int threads, F f) {
     for (auto& t : pool) t.join();
 }
 
+#ifdef _WIN32
 #define API extern "C" __declspec(dllexport)
+#else
+#define API extern "C" __attribute__((visibility("default")))
+#endif
 API int duel_version() { return 1; }
 API int duel_size() { return sizeof(Game); }
 API void duel_widths(int* w) { w[0] = FN; w[1] = FE; w[2] = FT; w[3] = FP; w[4] = FG; w[5] = NA; }
