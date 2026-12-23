@@ -124,6 +124,20 @@ def imitate(args):
             duel_net.save(args.out, net, provenance=f"imitation of {teacher} network outputs")
 
 
+def lambda_gains(values, outcome, done, lam):
+    """Generalized advantages along a (steps, games) grid, all from seat 0's side.
+
+    `values` has one more row than the rest. A finished game's return is its
+    outcome, and nothing carries over into the game that replaces it.
+    """
+    gain, out = torch.zeros_like(values[0]), torch.empty_like(outcome)
+    for t in reversed(range(len(outcome))):
+        after = torch.where(done[t] > 0, outcome[t], values[t + 1])
+        gain = after - values[t] + lam * (1 - done[t]) * gain
+        out[t] = gain
+    return out
+
+
 @torch.no_grad()
 def head_to_head(a, b, pairs, seed, device, threads=4):
     """Score of network a against b on seat-swapped boards, both playing their top move."""
@@ -175,6 +189,17 @@ def selfplay(args):
     store = [torch.empty(s, dtype=torch.float16) for s in shape]
     masks = torch.empty((steps, n, duel.ACTIONS), dtype=torch.bool)
     finished = started = 0
+    with torch.no_grad():      # spread the games over every stage before learning from them
+        for _ in range(args.warm):
+            duel.advance(games, threads=args.threads)
+            f = to_device(buf.encode(games, threads=args.threads), device)
+            m = torch.as_tensor(duel.legal(games, args.threads), device=device).bool()
+            a = torch.multinomial(masked(net(*f)[0], m).softmax(-1), 1)[:, 0]
+            duel.step(games, a.cpu().numpy(), threads=args.threads)
+            rows = np.flatnonzero((games["winner"] >= 0) | (games["turn"] > 400))
+            if len(rows):
+                games[rows] = duel.new_games(np.arange(serial, serial + len(rows)))
+                serial += len(rows)
     clock = time.time()
     log = (args.out / "log.jsonl").open("a")
     while update < args.updates:
@@ -220,13 +245,9 @@ def selfplay(args):
                 finished += len(rows)
         # Advantages from seat 0's side, then turned to each mover's.
         sg, dn, oc = (torch.as_tensor(v, device=device).float() for v in (sign, done, outcome))
-        v0, gain, adv = values * sg, torch.zeros(n, device=device), torch.zeros((steps, n), device=device)
-        for t in reversed(range(steps)):
-            after = torch.where(dn[t] > 0, oc[t], v0[t + 1])
-            gain = after - v0[t] + args.lam * (1 - dn[t]) * gain
-            adv[t] = gain
-        returns = ((adv + v0[:-1]) * sg[:-1]).clamp(-1, 1)
-        adv = adv * sg[:-1]
+        v0 = values * sg
+        returns = ((lambda_gains(v0, oc, dn, args.value_lam) + v0[:-1]) * sg[:-1]).clamp(-1, 1)
+        adv = lambda_gains(v0, oc, dn, args.lam) * sg[:-1]
         rows = np.flatnonzero(learn.ravel())
         a_mean, a_std = adv.view(-1)[rows].mean(), adv.view(-1)[rows].std()
         flat = [s.view(steps * n, *s.shape[2:]) for s in store]
@@ -238,32 +259,37 @@ def selfplay(args):
         sums, count, stop = torch.zeros(5, device=device), 0, False
         for _ in range(args.epochs):
             order = rng.permutation(rows)
-            for i in range(0, len(order) - args.batch + 1, args.batch):
-                b = torch.as_tensor(order[i:i + args.batch])
-                g = b.to(device)
-                f = tuple(s[b].to(device).float() for s in flat)
-                f, (m, a) = turn(f, masks.view(-1, duel.ACTIONS)[b].to(device), action=fa[g])
-                logits, win, _ = net(*f)
-                logp = masked(logits, m).log_softmax(-1)
-                new = logp.gather(1, a[:, None])[:, 0]
-                ratio = (new - fl[g]).exp()
-                policy = -torch.min(ratio * fadv[g], ratio.clamp(1 - args.clip, 1 + args.clip) * fadv[g]).mean()
-                entropy = -(logp.exp() * logp.clamp_min(-50)).sum(-1).mean()
-                value = F.binary_cross_entropy_with_logits(win.float(), (fr[g] + 1) / 2)
+            size = args.batch * args.accum
+            for i in range(0, len(order) - size + 1, size):
                 opt.zero_grad(set_to_none=True)
-                (policy + args.value_weight * value - args.entropy * entropy).backward()
+                step_kl = 0
+                for k in range(i, i + size, args.batch):
+                    b = torch.as_tensor(order[k:k + args.batch])
+                    g = b.to(device)
+                    f = tuple(s[b].to(device).float() for s in flat)
+                    f, (m, a) = turn(f, masks.view(-1, duel.ACTIONS)[b].to(device), action=fa[g])
+                    logits, win, _ = net(*f)
+                    logp = masked(logits, m).log_softmax(-1)
+                    new = logp.gather(1, a[:, None])[:, 0]
+                    ratio = (new - fl[g]).exp()
+                    policy = -torch.min(ratio * fadv[g], ratio.clamp(1 - args.clip, 1 + args.clip) * fadv[g]).mean()
+                    entropy = -(logp.exp() * logp.clamp_min(-50)).sum(-1).mean()
+                    value = F.binary_cross_entropy_with_logits(win.float(), (fr[g] + 1) / 2)
+                    ((policy + args.value_weight * value - args.entropy * entropy) / args.accum).backward()
+                    with torch.no_grad():
+                        kl = (fl[g] - new + ratio - 1).mean()
+                        step_kl += kl / args.accum
+                        sums += torch.stack((policy, value, entropy, kl, ((ratio - 1).abs() > args.clip).float().mean()))
+                        count += 1
+                if step_kl > args.kl:      # this step's data is already too far from the network that played it
+                    stop = True
+                    break
                 norm = torch.nn.utils.clip_grad_norm_(net.parameters(), .5)
                 if torch.isfinite(norm):
                     opt.step()
                 with torch.no_grad():
-                    kl = (fl[g] - new + ratio - 1).mean()
-                    sums += torch.stack((policy, value, entropy, kl, ((ratio - 1).abs() > args.clip).float().mean()))
-                    count += 1
                     for p, q in zip(ema.parameters(), net.parameters()):
                         p.lerp_(q, 1 - args.ema)
-                if count % 8 == 0 and kl > 4 * args.kl:
-                    stop = True
-                    break
             if stop:
                 break
         update += 1
@@ -316,11 +342,16 @@ def main():
     q.add_argument("--epochs", type=int, default=2)
     q.add_argument("--lr", type=float, default=2e-4)
     q.add_argument("--clip", type=float, default=.15)
-    q.add_argument("--kl", type=float, default=.02)
-    q.add_argument("--lam", type=float, default=.97)
+    q.add_argument("--kl", type=float, default=.02, help="stop an update once its samples drift this far")
+    # At .97 a gradient needs about 1.26M samples before signal matches noise. At .8 it needs 233k and points
+    # almost the same way (cosine .92), measured on the first imitation network.
+    q.add_argument("--lam", type=float, default=.8)
+    q.add_argument("--value-lam", type=float, default=.95)
+    q.add_argument("--accum", type=int, default=8, help="batches per optimizer step")
+    q.add_argument("--warm", type=int, default=300, help="moves played in every game before learning starts")
     q.add_argument("--entropy", type=float, default=.004)
     q.add_argument("--value-weight", type=float, default=1.0)
-    q.add_argument("--ema", type=float, default=.999)
+    q.add_argument("--ema", type=float, default=.99)
     q.add_argument("--past", type=float, default=.2)
     q.add_argument("--save-every", type=int, default=50)
     q.add_argument("--check-pairs", type=int, default=400)

@@ -126,3 +126,12 @@ def test_luck_averages_to_zero_for_any_estimate():
     estimate = positions["res"].sum((1, 2)).astype(float)
     luck = np.bincount(owner, weight * estimate, 4000)
     assert luck.std() > .3 and abs(luck.mean()) < 4 * luck.std() / 4000 ** .5
+
+
+def test_lambda_gains_stop_at_the_end_of_a_game():
+    values = torch.tensor([[.1], [.3], [-.2], [.5]])
+    outcome, done = torch.tensor([[0.], [1.], [0.]]), torch.tensor([[0.], [1.], [0.]])
+    gains = duel_train.lambda_gains(values, outcome, done, .5)[:, 0]
+    np.testing.assert_allclose(gains, [.2 + .5 * .7, .7, .7], atol=1e-6)
+    full = duel_train.lambda_gains(values, outcome, done, 1.)[:, 0]
+    np.testing.assert_allclose(full + values[:3, 0], [1, 1, .5], atol=1e-6)
