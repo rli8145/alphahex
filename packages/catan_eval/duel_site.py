@@ -13,6 +13,7 @@ import random
 import re
 import time
 from collections import Counter
+from dataclasses import asdict, replace
 from pathlib import Path
 
 import numpy as np
@@ -133,23 +134,34 @@ def site_move(a, topo):
 
 
 class NetPlayer:
-    """The network's top move. `decide` takes one position and returns an engine action."""
+    """The network's top move, or the search's when given a config. `decide` returns an engine action."""
 
-    def __init__(self, path, device="cpu"):
+    def __init__(self, path, device="cpu", search=None, seed=0):
         import torch
 
         from catan_ml import duel_net
 
         self.torch, self.device, self.path = torch, device, str(path)
         self.net, self.data = duel_net.load(path, device)
-        self.buf = duel.Buffers(1)
+        self.buf, self.search, self.searcher, self.last = duel.Buffers(1), search, None, {}
+        if search is not None:
+            from catan_ml import duel_search
+
+            self.searcher = duel_search.Searcher(self.net, search, device)
+            self.rng = np.random.default_rng(seed)
 
     def describe(self):
         return dict(name="duel-net", path=self.path, provenance=self.data.get("provenance"),
-                    update=self.data.get("update"), engine=duel.DUEL_VERSION)
+                    update=self.data.get("update"), engine=duel.DUEL_VERSION,
+                    search=None if self.search is None else asdict(self.search))
 
-    def decide(self, games):
-        torch = self.torch
+    def decide(self, games, parts=1):
+        """`parts` is how many decisions one site move takes; they share the time limit."""
+        torch, self.last = self.torch, {}
+        if self.searcher is not None:
+            self.searcher.config = replace(self.search, seconds=self.search.seconds / parts)
+            a, win, self.last = self.searcher.choose(games, self.rng)
+            return a, win
         with torch.no_grad():
             x = [torch.as_tensor(a, device=self.device) for a in self.buf.encode(games)]
             logits, win, _ = self.net(*x)
@@ -200,7 +212,7 @@ def play(client, player, record: Path, seed: int, poll_s=1.0) -> dict:
         if view["phase"] == "discard":
             counts = [0] * 5
             for _ in range(view["discard_required"]):
-                a, win = player.decide(games)
+                a, win = player.decide(games, view["discard_required"])
                 counts[TO_ENGINE.index(a - duel.DISCARD)] += 1
                 duel.step(games, [a])
             kind, args = "discard", counts
@@ -213,7 +225,7 @@ def play(client, player, record: Path, seed: int, poll_s=1.0) -> dict:
                 raise vinco.BridgeError(f"site does not offer {kind} {args}")
             args = remote["args"]
         note(kind="decision", revision=view["revision"], phase=view["phase"], move=[kind, args], win=round(win, 4),
-             seconds=round(time.perf_counter() - start, 3), difference=difference)
+             seconds=round(time.perf_counter() - start, 3), difference=difference, search=player.last)
         stats["decisions"] += 1
         match = client.act(game_id, view["revision"], kind, args)
         view = match["view"]
@@ -234,10 +246,19 @@ def main(argv=None):
     parser.add_argument("--seed-start", type=int, required=True)
     parser.add_argument("--device", default="cpu")
     parser.add_argument("--bot-device", default="cpu")
+    parser.add_argument("--search-s", type=float, default=0, help="search time limit per move, 0 for the bare network")
+    parser.add_argument("--futures", type=int, default=32)
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args(argv)
+    if not 0 <= args.search_s <= 15:
+        parser.error("thinking time must be at most 15 seconds")
+    search = None
+    if args.search_s:
+        from catan_ml.duel_search import SearchConfig
+
+        search = SearchConfig(seconds=args.search_s, futures=args.futures)
     args.out.mkdir(parents=True, exist_ok=False)
-    player, site, rows = NetPlayer(args.net, args.device), LocalSite(args.bot, device=args.bot_device), []
+    player, site, rows = NetPlayer(args.net, args.device, search), LocalSite(args.bot, device=args.bot_device), []
     try:
         for seed in range(args.seed_start, args.seed_start + args.pairs):
             for human in (0, 1):
