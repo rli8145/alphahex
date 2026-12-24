@@ -283,7 +283,7 @@ def selfplay(args):
                     policy = -torch.min(ratio * fadv[g], ratio.clamp(1 - args.clip, 1 + args.clip) * fadv[g]).mean()
                     entropy = -(logp.exp() * logp.clamp_min(-50)).sum(-1).mean()
                     value = F.binary_cross_entropy_with_logits(win.float(), (fr[g] + 1) / 2)
-                    ((policy + args.value_weight * value - args.entropy * entropy) / args.accum).backward()
+                    ((args.policy_weight * (policy - args.entropy * entropy) + args.value_weight * value) / args.accum).backward()
                     with torch.no_grad():
                         kl = (fl[g] - new + ratio - 1).mean()
                         step_kl += kl / args.accum
@@ -362,6 +362,7 @@ def main():
     q.add_argument("--warm", type=int, default=300, help="moves played in every game before learning starts")
     q.add_argument("--entropy", type=float, default=.004)
     q.add_argument("--value-weight", type=float, default=1.0)
+    q.add_argument("--policy-weight", type=float, default=1.0, help="0 trains only the win estimate")
     q.add_argument("--ema", type=float, default=.99)
     q.add_argument("--past", type=float, default=.2)
     q.add_argument("--save-every", type=int, default=50)
