@@ -182,6 +182,15 @@ def selfplay(args):
     past, _ = duel_net.load(args.start, device)
     anchor, _ = duel_net.load(args.start, device)
     opt = torch.optim.AdamW(net.parameters(), lr=args.lr, weight_decay=0.0, eps=1e-5)
+    # A second network can judge positions, so learning moves cannot disturb the estimates they are judged by.
+    critic = critic_opt = None
+    if args.critic != "shared":
+        judge = args.out / "critic.pt"
+        critic, _ = duel_net.load(judge if judge.exists() else args.start, device)
+    if args.critic == "separate":
+        critic_opt = torch.optim.AdamW(critic.parameters(), lr=args.lr, weight_decay=0.0, eps=1e-5)
+        if resume.exists():
+            critic_opt.load_state_dict(torch.load(args.out / "critic-optimizer.pt", map_location=device, weights_only=True))
     update = int(data.get("update", 0))
     if resume.exists():
         opt.load_state_dict(torch.load(args.out / "optimizer.pt", map_location=device, weights_only=True))
@@ -224,6 +233,8 @@ def selfplay(args):
             with torch.no_grad():
                 f = to_device(x, device)
                 logits, win, _ = net(*f)
+                if critic is not None:
+                    win = critic(*f)[1]
                 values[t] = torch.tanh(win.float() / 2)      # 2p - 1 for the seat to move
                 if t == steps:
                     break
@@ -264,12 +275,17 @@ def selfplay(args):
         net.train()
         for group in opt.param_groups:
             group["lr"] = args.lr * max(.1, 1 - update / (args.decay or args.updates))
+        if critic_opt is not None:
+            for group in critic_opt.param_groups:
+                group["lr"] = opt.param_groups[0]["lr"]
         sums, count, stop = torch.zeros(5, device=device), 0, False
         for _ in range(args.epochs):
             order = rng.permutation(rows)
             size = args.batch * args.accum
             for i in range(0, len(order) - size + 1, size):
                 opt.zero_grad(set_to_none=True)
+                if critic_opt is not None:
+                    critic_opt.zero_grad(set_to_none=True)
                 step_kl = 0
                 for k in range(i, i + size, args.batch):
                     b = torch.as_tensor(order[k:k + args.batch])
@@ -277,6 +293,9 @@ def selfplay(args):
                     f = tuple(s[b].to(device).float() for s in flat)
                     f, (m, a) = turn(f, masks.view(-1, duel.ACTIONS)[b].to(device), action=fa[g])
                     logits, win, _ = net(*f)
+                    if critic is not None:
+                        with torch.set_grad_enabled(critic_opt is not None):
+                            win = critic(*f)[1]
                     logp = masked(logits, m).log_softmax(-1)
                     new = logp.gather(1, a[:, None])[:, 0]
                     ratio = (new - fl[g]).exp()
@@ -295,6 +314,8 @@ def selfplay(args):
                 norm = torch.nn.utils.clip_grad_norm_(net.parameters(), .5)
                 if torch.isfinite(norm):
                     opt.step()
+                if critic_opt is not None and torch.isfinite(torch.nn.utils.clip_grad_norm_(critic.parameters(), .5)):
+                    critic_opt.step()
                 with torch.no_grad():
                     for p, q in zip(ema.parameters(), net.parameters()):
                         p.lerp_(q, 1 - args.ema)
@@ -315,6 +336,10 @@ def selfplay(args):
             duel_net.save(resume, net, provenance=label, update=update)
             duel_net.save(args.out / "ema.pt", ema, provenance=label, update=update)
             torch.save(opt.state_dict(), args.out / "optimizer.pt")
+            if critic is not None:
+                duel_net.save(args.out / "critic.pt", critic, provenance=label, update=update)
+            if critic_opt is not None:
+                torch.save(critic_opt.state_dict(), args.out / "critic-optimizer.pt")
             keep = args.out / f"past-{update:06d}.pt"
             duel_net.save(keep, ema, provenance=label, update=update)
             pool.append(keep)
@@ -363,6 +388,8 @@ def main():
     q.add_argument("--warm", type=int, default=300, help="moves played in every game before learning starts")
     q.add_argument("--entropy", type=float, default=.004)
     q.add_argument("--value-weight", type=float, default=1.0)
+    q.add_argument("--critic", choices=("shared", "separate", "frozen"), default="shared",
+                   help="judge positions with the same network, a second one, or the unchanged start")
     q.add_argument("--policy-weight", type=float, default=1.0, help="0 trains only the win estimate")
     q.add_argument("--ema", type=float, default=.99)
     q.add_argument("--past", type=float, default=.2)
