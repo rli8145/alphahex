@@ -13,7 +13,7 @@ import random
 import re
 import time
 from collections import Counter
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from pathlib import Path
 
 import numpy as np
@@ -151,12 +151,15 @@ class NetPlayer:
             self.rng = np.random.default_rng(seed)
 
     def describe(self):
-        return dict(name="duel-net", search=None if self.search is None else asdict(self.search), path=self.path, provenance=self.data.get("provenance"),
-                    update=self.data.get("update"), engine=duel.DUEL_VERSION)
+        return dict(name="duel-net", path=self.path, provenance=self.data.get("provenance"),
+                    update=self.data.get("update"), engine=duel.DUEL_VERSION,
+                    search=None if self.search is None else asdict(self.search))
 
-    def decide(self, games):
+    def decide(self, games, parts=1):
+        """`parts` is how many decisions one site move takes; they share the time limit."""
         torch, self.last = self.torch, {}
         if self.searcher is not None:
+            self.searcher.config = replace(self.search, seconds=self.search.seconds / parts)
             a, win, self.last = self.searcher.choose(games, self.rng)
             return a, win
         with torch.no_grad():
@@ -209,7 +212,7 @@ def play(client, player, record: Path, seed: int, poll_s=1.0) -> dict:
         if view["phase"] == "discard":
             counts = [0] * 5
             for _ in range(view["discard_required"]):
-                a, win = player.decide(games)
+                a, win = player.decide(games, view["discard_required"])
                 counts[TO_ENGINE.index(a - duel.DISCARD)] += 1
                 duel.step(games, [a])
             kind, args = "discard", counts
