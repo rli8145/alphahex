@@ -15,7 +15,7 @@ moves per second) was too slow to learn a better one by self-play.
 | Site player | `catan_eval/duel_site.py` | All 5,504 of our decisions in the 50 recorded VINCO games: same legal moves, points and road lengths as the site, cards before the roll included. |
 | Network | `catan_ml/duel_net.py` | Message passing over nodes, edges and tiles, 1.04M parameters. Exactly symmetric under the board's 12 rotations and reflections. |
 | Training | `catan_ml/duel_train.py` | `imitate` fits labelled positions. `selfplay` is PPO on both seats, rewarded only for winning. From random weights it beat its start 88% after 40 updates. |
-| Search | `catan_ml/duel_search.py` | Plays the network's best candidates forward on shared futures. Strength not measured yet. |
+| Search | `catan_ml/duel_search.py` | Plays the network's best candidates forward on shared futures. See the results below. |
 | Ladder | `catan_eval/openbots.py`, `tools/eval/duel_match.py` | Unlimited offline games against Clairo and Qatan under the site's rules. |
 
 The engine includes two rules the Python engine lacks: development cards
@@ -37,6 +37,37 @@ move distributions and win estimates before self-play begins. Every
 checkpoint descended from it says so in its `provenance` field. Whether
 such weights may be published under another licence is a decision for the
 owner. A run from random weights needs no teacher.
+
+## Results to 2026-12-23
+
+All are exploratory. A score counts a win as 1 and a game that reaches the
+turn cap as a half. `im64` is the 1.04M-parameter copy of Qatan's network,
+trained on 4.6M positions. Every opponent here plays without search.
+
+| Match | Games | Score |
+| --- | --- | --- |
+| `im64` against Clairo's network | 600 | .351 ± .035 |
+| `im64` against Qatan's network | 600 | .332 ± .037 |
+| `im64` with search against itself without | 60 (stopped early) | .692 ± .117 |
+| `im64` with search against Qatan's network | 100 | .485 ± .103 |
+
+**Self-play from `im64` made it worse in every setting tried.** Scores are
+against the starting network. The settings are on branch
+`ml/P6.7-luck-adjusted`.
+
+| Setting | Update | Score |
+| --- | --- | --- |
+| First run | 100 | .405 ± .035 |
+| Shorter credit (λ .8), eight times the samples per step | 100 | .439 ± .032 |
+| Also sharpened at the start | 150 | .406 ± .032 |
+| Only the win estimate trained | 100 | .453 ± .022 |
+| Only the moves trained | 100 | .278 ± .020 |
+| Separate win-estimate network, frozen | 100 | .455 ± .023 |
+
+The cause is unknown. The starting win estimates are calibrated, and the
+learning signal agrees with real results by kind of move. A separate
+win-estimate network that keeps learning was not tested. Self-play is
+parked in favour of a larger copy trained on 10M positions, plus search.
 
 ## Order of work
 
