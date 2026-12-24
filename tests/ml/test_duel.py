@@ -135,3 +135,15 @@ def test_lambda_gains_stop_at_the_end_of_a_game():
     np.testing.assert_allclose(gains, [.2 + .5 * .7, .7, .7], atol=1e-6)
     full = duel_train.lambda_gains(values, outcome, done, 1.)[:, 0]
     np.testing.assert_allclose(full + values[:3, 0], [1, 1, .5], atol=1e-6)
+
+
+def test_sharpening_keeps_the_top_move_and_the_value():
+    torch.manual_seed(0)
+    net, games = duel_net.DuelNet(16, 1).eval(), played(16, 200, 2)
+    x = [torch.as_tensor(a) for a in duel.Buffers(16).encode(games)]
+    with torch.no_grad():
+        logits, win, _ = net(*x)
+        duel_net.sharpen(net, 2)
+        sharp, same, _ = net(*x)
+    torch.testing.assert_close(sharp, 2 * logits)
+    torch.testing.assert_close(same, win)

@@ -140,7 +140,11 @@ def lambda_gains(values, outcome, done, lam):
 
 @torch.no_grad()
 def head_to_head(a, b, pairs, seed, device, threads=4):
-    """Score of network a against b on seat-swapped boards, both playing their top move."""
+    """Score of network a against b on seat-swapped boards, both playing their top move.
+
+    Returns the score, its 95% half-width and the share of games that reached
+    the turn cap, which count as draws.
+    """
     games = np.repeat(duel.new_games(np.arange(seed, seed + pairs)), 2)
     seat_a, buf = np.tile([0, 1], pairs), duel.Buffers(2 * pairs)
     while True:
@@ -157,7 +161,7 @@ def head_to_head(a, b, pairs, seed, device, threads=4):
                 actions[rows] = masked(net(*x)[0], mask).argmax(-1).cpu().numpy()
         duel.step(games, actions, threads=threads)
     won = np.where(games["winner"] < 0, .5, games["winner"] == seat_a).reshape(-1, 2).mean(1)
-    return won.mean(), 1.96 * won.std(ddof=1) / math.sqrt(pairs)
+    return won.mean(), 1.96 * won.std(ddof=1) / math.sqrt(pairs), (games["winner"] < 0).mean()
 
 
 def selfplay(args):
@@ -169,8 +173,12 @@ def selfplay(args):
     resume = args.out / "latest.pt"
     net, data = duel_net.load(resume if resume.exists() else args.start, device)
     origin = data["provenance"].split(" + ")[0]
+    if not resume.exists():
+        duel_net.sharpen(net, args.sharpen)
     net.train()
     ema, _ = duel_net.load(resume.with_name("ema.pt") if resume.exists() else args.start, device)
+    if not resume.exists():
+        duel_net.sharpen(ema, args.sharpen)
     past, _ = duel_net.load(args.start, device)
     anchor, _ = duel_net.load(args.start, device)
     opt = torch.optim.AdamW(net.parameters(), lr=args.lr, weight_decay=0.0, eps=1e-5)
@@ -311,9 +319,10 @@ def selfplay(args):
             duel_net.save(keep, ema, provenance=label, update=update)
             pool.append(keep)
             past, _ = duel_net.load(pool[rng.integers(len(pool))], device)
-            score, half = head_to_head(ema.eval(), anchor, args.check_pairs, 7_000_000, device, args.threads)
-            print(f"== update {update}: averaged network vs start {score:.3f} +- {half:.3f}", flush=True)
-            log.write(json.dumps(dict(update=update, vs_start=score, half=half)) + "\n")
+            score, half, drawn = head_to_head(ema.eval(), anchor, args.check_pairs, 7_000_000, device, args.threads)
+            print(f"== update {update}: averaged network vs start {score:.3f} +- {half:.3f}, "
+                  f"unfinished {drawn:.3f}", flush=True)
+            log.write(json.dumps(dict(update=update, vs_start=score, half=half, unfinished=drawn)) + "\n")
             log.flush()
 
 
@@ -348,6 +357,8 @@ def main():
     q.add_argument("--lam", type=float, default=.8)
     q.add_argument("--value-lam", type=float, default=.95)
     q.add_argument("--accum", type=int, default=8, help="batches per optimizer step")
+    # PPO improves the network as it samples. Unsharpened, it mostly learned to sample less, and its top move got worse.
+    q.add_argument("--sharpen", type=float, default=2.0, help="scale the starting network's move logits")
     q.add_argument("--warm", type=int, default=300, help="moves played in every game before learning starts")
     q.add_argument("--entropy", type=float, default=.004)
     q.add_argument("--value-weight", type=float, default=1.0)
