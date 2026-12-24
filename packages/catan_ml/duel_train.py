@@ -263,7 +263,7 @@ def selfplay(args):
         fadv = ((adv - a_mean) / (a_std + 1e-6)).view(-1)
         net.train()
         for group in opt.param_groups:
-            group["lr"] = args.lr * max(.1, 1 - update / args.updates)
+            group["lr"] = args.lr * max(.1, 1 - update / (args.decay or args.updates))
         sums, count, stop = torch.zeros(5, device=device), 0, False
         for _ in range(args.epochs):
             order = rng.permutation(rows)
@@ -345,6 +345,7 @@ def main():
     q.add_argument("--start", type=Path, required=True)
     q.add_argument("--out", type=Path, required=True)
     q.add_argument("--updates", type=int, default=2000)
+    q.add_argument("--decay", type=int, help="updates over which the learning rate falls (default: --updates)")
     q.add_argument("--envs", type=int, default=1024)
     q.add_argument("--steps", type=int, default=48)
     q.add_argument("--batch", type=int, default=1536)
