@@ -53,19 +53,21 @@ def deal_hidden(games, me, rng) -> None:
 
 
 class Searcher:
-    def __init__(self, net, config=SearchConfig(), device="cuda", threads=4, chunk=1024):
-        self.net, self.config, self.device, self.threads = net, config, device, threads
+    def __init__(self, net, config=SearchConfig(), device="cuda", threads=4, chunk=1024, judge=None):
+        """`judge` is a network whose win estimate is read where playouts stop, instead of `net`'s own."""
+        self.net, self.config, self.device, self.threads, self.judge = net, config, device, threads, judge
         self.buf, self.chunk, self.evaluations = duel.Buffers(chunk), chunk, 0
 
     @torch.no_grad()
-    def evaluate(self, games):
+    def evaluate(self, games, net=None):
         """Masked log-probabilities and the win chance of the seat to move."""
+        net = net or self.net
         logps, wins = [], []
         for i in range(0, len(games), self.chunk):
             part = games[i:i + self.chunk]
             x = [torch.as_tensor(a, device=self.device) for a in self.buf.encode(part, threads=self.threads)]
             mask = torch.as_tensor(duel.legal(part, self.threads), device=self.device).bool()
-            logits, win, _ = self.net(*x)
+            logits, win, _ = net(*x)
             logps.append(logits.float().masked_fill(~mask, -1e9).log_softmax(-1))
             wins.append(torch.sigmoid(win.float()))
         self.evaluations += len(games)
@@ -87,8 +89,17 @@ class Searcher:
             rows, sub = rows[~over], sub[~over]
             if not len(rows):
                 break
-            logp, win = self.evaluate(sub)
             done = sub["turn"] >= limit[rows]
+            if self.judge is None:
+                logp, win = self.evaluate(sub)
+            else:      # each position needs one network: the judge at the end, the player before
+                logp, win = [None] * len(sub), np.empty(len(sub))
+                if done.any():
+                    win[done] = self.evaluate(sub[done], self.judge)[1]
+                if not done.all():
+                    moves = self.evaluate(sub[~done])[0]
+                    logp = moves.new_empty((len(sub), moves.shape[1]))
+                    logp[torch.as_tensor(np.flatnonzero(~done), device=self.device)] = moves
             value[rows[done]] = np.where(sub["cur"][done] == me[rows[done]], win[done], 1 - win[done])
             live[rows[done]] = False
             go = np.flatnonzero(~done)
