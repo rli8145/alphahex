@@ -159,7 +159,8 @@ class Searcher:
 
     def result(self, best, top, mean, count, start):
         return best, mean[best] - self.config.prior * (best == top), dict(
-            how="search", changed=best != top, futures=count, seconds=round(time.perf_counter() - start, 3))
+            how="search", changed=best != top, futures=count, seconds=round(time.perf_counter() - start, 3),
+            wins={a: round(mean[a] - self.config.prior * (a == top), 5) for a in mean})
 
 
 def versus(searcher, net, pairs, seed, cap=400):

@@ -20,7 +20,7 @@ import torch.nn.functional as F
 from . import duel, duel_net
 
 SHARD_VERSION = 1
-RESUME_VERSION = 1
+RESUME_VERSION = 2
 
 
 class Symmetry:
@@ -61,15 +61,22 @@ def masked(logits, mask):
 def imitate(args):
     """Fit labelled positions. An interrupted run continues from its last finished shard when started again."""
     device = torch.device(args.device)
-    files = sorted(args.data.glob("*.npz"))
+    files = [f for folder in args.data for f in sorted(folder.glob("*.npz"))]
     held, files = files[-1:], files[:-1]
-    net = duel_net.load(args.start, device)[0].train() if args.start else duel_net.DuelNet(args.hidden, args.blocks).to(device)
+    if args.start:
+        net, before = duel_net.load(args.start, device)
+        net.train()
+        origin = f"{before['provenance']} + "
+    else:
+        net, origin = duel_net.DuelNet(args.hidden, args.blocks).to(device), ""
     print(f"{sum(p.numel() for p in net.parameters()):,} parameters, {len(files)} training shards", flush=True)
     opt = torch.optim.AdamW(net.parameters(), lr=args.lr, weight_decay=1e-4)
     turn, buf = Symmetry(device), duel.Buffers(args.batch)
-    teacher, step, done, start = None, 0, 0, time.time()
+    teachers = sorted({str(np.load(f)["teacher"]) for f in files})
+    step, done, start = 0, 0, time.time()
     resume = args.out.with_suffix(".resume")
-    plan = dict(version=RESUME_VERSION, files=[f.name for f in files], held=held[0].name, config=net.config,
+    plan = dict(version=RESUME_VERSION, files=[f"{f.parent.name}/{f.name}" for f in files], start=str(args.start or ""),
+                held=f"{held[0].parent.name}/{held[0].name}", config=net.config,
                 batch=args.batch, epochs=args.epochs, lr=args.lr, teacher_value=args.teacher_value, value_weight=args.value_weight)
     if resume.exists():
         saved = torch.load(resume, map_location=device, weights_only=True)
@@ -82,11 +89,9 @@ def imitate(args):
     began = step
 
     def shard(path):
-        nonlocal teacher
         z = np.load(path)
         if int(z["version"]) != SHARD_VERSION or int(z["engine"]) != duel.DUEL_VERSION:
             raise ValueError("shard written for another version")
-        teacher = str(z["teacher"])
         return np.ascontiguousarray(z["state"]).view(duel.GAME)[:, 0], z["policy"], z["value"], z["winner"]
 
     def batch(data, index):
@@ -138,7 +143,7 @@ def imitate(args):
             kl, top1, gap = np.mean(rows, 0)
             print(f"epoch {epoch} step {step}/{total}: held-out KL {kl:.4f}, same top move {top1:.3f}, "
                   f"win estimate gap {gap:.3f}, {(step - began) * args.batch / (time.time() - start):,.0f}/s", flush=True)
-            duel_net.save(args.out, net, provenance=f"imitation of {teacher} network outputs")
+            duel_net.save(args.out, net, provenance=f"{origin}imitation of {', '.join(teachers)} network outputs")
             fresh = resume.with_suffix(".tmp")      # replaced in one move, so a crash cannot leave half a file
             torch.save(dict(plan=plan, net=net.state_dict(), opt=opt.state_dict(), step=step, done=k + 1), fresh)
             fresh.replace(resume)
@@ -375,7 +380,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="mode", required=True)
     p = sub.add_parser("imitate")
-    p.add_argument("--data", type=Path, required=True)
+    p.add_argument("--data", type=Path, nargs="+", required=True, help="shard folders; the last shard is held out")
     p.add_argument("--out", type=Path, required=True)
     p.add_argument("--start", type=Path)
     p.add_argument("--hidden", type=int, default=64)
