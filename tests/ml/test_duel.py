@@ -147,3 +147,38 @@ def test_sharpening_keeps_the_top_move_and_the_value():
         sharp, same, _ = net(*x)
     torch.testing.assert_close(sharp, 2 * logits)
     torch.testing.assert_close(same, win)
+
+
+def test_interrupted_imitation_ends_like_an_uninterrupted_one(tmp_path, monkeypatch):
+    for k in range(4):
+        games = played(40, 100, 100 * k)
+        games = games[(games["winner"] < 0) & duel.legal(games).any(1)][:32]
+        mask = duel.legal(games).astype(np.float32)
+        (tmp_path / "data").mkdir(exist_ok=True)
+        np.savez(tmp_path / "data" / f"{k}.npz", version=duel_train.SHARD_VERSION, engine=duel.DUEL_VERSION, teacher="test",
+                 state=games.view(np.uint8).reshape(len(games), -1), policy=mask / mask.sum(1, keepdims=True),
+                 value=np.full(len(games), .5, np.float32), winner=np.zeros(len(games), np.int8))
+
+    def run(name, *more):
+        torch.manual_seed(0)
+        duel_train.main(["imitate", "--data", str(tmp_path / "data"), "--out", str(tmp_path / name), "--hidden", "16", "--blocks", "1",
+                         "--batch", "8", "--epochs", "2", "--threads", "1", "--device", "cpu", *more])
+        return duel_net.load(tmp_path / name)[0].state_dict()
+
+    whole, save, calls = run("whole.pt"), duel_net.save, []
+
+    def crash(*a, **k):
+        calls.append(1)
+        if len(calls) == 5:      # the second shard of the second epoch
+            raise KeyboardInterrupt
+        save(*a, **k)
+
+    monkeypatch.setattr(duel_net, "save", crash)
+    with pytest.raises(KeyboardInterrupt):
+        run("parts.pt")
+    parts = run("parts.pt")
+    assert len(calls) == 5 + 2      # only the last two of six shards were left
+    for name, x in whole.items():
+        torch.testing.assert_close(parts[name], x)
+    with pytest.raises(ValueError, match="other data or settings"):
+        run("parts.pt", "--lr", "0.5")

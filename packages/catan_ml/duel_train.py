@@ -20,6 +20,7 @@ import torch.nn.functional as F
 from . import duel, duel_net
 
 SHARD_VERSION = 1
+RESUME_VERSION = 1
 
 
 class Symmetry:
@@ -58,14 +59,27 @@ def masked(logits, mask):
 
 
 def imitate(args):
-    device = torch.device("cuda")
+    """Fit labelled positions. An interrupted run continues from its last finished shard when started again."""
+    device = torch.device(args.device)
     files = sorted(args.data.glob("*.npz"))
     held, files = files[-1:], files[:-1]
     net = duel_net.load(args.start, device)[0].train() if args.start else duel_net.DuelNet(args.hidden, args.blocks).to(device)
     print(f"{sum(p.numel() for p in net.parameters()):,} parameters, {len(files)} training shards", flush=True)
     opt = torch.optim.AdamW(net.parameters(), lr=args.lr, weight_decay=1e-4)
-    turn, buf, rng = Symmetry(device), duel.Buffers(args.batch), np.random.default_rng(0)
-    teacher, step, start = None, 0, time.time()
+    turn, buf = Symmetry(device), duel.Buffers(args.batch)
+    teacher, step, done, start = None, 0, 0, time.time()
+    resume = args.out.with_suffix(".resume")
+    plan = dict(version=RESUME_VERSION, files=[f.name for f in files], held=held[0].name, config=net.config,
+                batch=args.batch, epochs=args.epochs, lr=args.lr, teacher_value=args.teacher_value, value_weight=args.value_weight)
+    if resume.exists():
+        saved = torch.load(resume, map_location=device, weights_only=True)
+        if saved["plan"] != plan:
+            raise ValueError(f"{resume} belongs to a run with other data or settings")
+        net.load_state_dict(saved["net"])
+        opt.load_state_dict(saved["opt"])
+        step, done = saved["step"], saved["done"]
+        print(f"resumed after {done} shards at step {step}", flush=True)
+    began = step
 
     def shard(path):
         nonlocal teacher
@@ -95,9 +109,12 @@ def imitate(args):
     test = shard(held[0])
     total = args.epochs * sum(np.load(f)["value"].shape[0] for f in files) // args.batch
     for epoch in range(args.epochs):
-        for path in rng.permutation(files):
+        for k, path in enumerate(np.random.default_rng(epoch).permutation(files), epoch * len(files)):
+            if k < done:
+                continue
             data = shard(path)
-            order = rng.permutation(len(data[0]))
+            order = np.random.default_rng((epoch, k)).permutation(len(data[0]))
+            torch.manual_seed(k)      # board symmetries
             for i in range(0, len(order) - args.batch + 1, args.batch):
                 for group in opt.param_groups:
                     group["lr"] = args.lr * min(1, (step + 1) / 500) * (.02 + .98 * .5 * (1 + math.cos(math.pi * min(1, step / total))))
@@ -120,8 +137,11 @@ def imitate(args):
             net.train()
             kl, top1, gap = np.mean(rows, 0)
             print(f"epoch {epoch} step {step}/{total}: held-out KL {kl:.4f}, same top move {top1:.3f}, "
-                  f"win estimate gap {gap:.3f}, {step * args.batch / (time.time() - start):,.0f}/s", flush=True)
+                  f"win estimate gap {gap:.3f}, {(step - began) * args.batch / (time.time() - start):,.0f}/s", flush=True)
             duel_net.save(args.out, net, provenance=f"imitation of {teacher} network outputs")
+            fresh = resume.with_suffix(".tmp")      # replaced in one move, so a crash cannot leave half a file
+            torch.save(dict(plan=plan, net=net.state_dict(), opt=opt.state_dict(), step=step, done=k + 1), fresh)
+            fresh.replace(resume)
 
 
 def lambda_gains(values, outcome, done, lam):
@@ -351,7 +371,7 @@ def selfplay(args):
             log.flush()
 
 
-def main():
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="mode", required=True)
     p = sub.add_parser("imitate")
@@ -366,6 +386,7 @@ def main():
     p.add_argument("--teacher-value", type=float, default=.7)
     p.add_argument("--value-weight", type=float, default=1.0)
     p.add_argument("--threads", type=int, default=4)
+    p.add_argument("--device", default="cuda")
     q = sub.add_parser("selfplay")
     q.add_argument("--start", type=Path, required=True)
     q.add_argument("--out", type=Path, required=True)
@@ -397,7 +418,7 @@ def main():
     q.add_argument("--check-pairs", type=int, default=400)
     q.add_argument("--threads", type=int, default=4)
     q.add_argument("--seed", type=int, default=0)
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     dict(imitate=imitate, selfplay=selfplay)[args.mode](args)
 
 
