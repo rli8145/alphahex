@@ -20,6 +20,7 @@ import torch.nn.functional as F
 from . import duel, duel_net
 
 SHARD_VERSION = 1
+RESUME_VERSION = 1
 
 
 class Symmetry:
@@ -58,14 +59,27 @@ def masked(logits, mask):
 
 
 def imitate(args):
-    device = torch.device("cuda")
+    """Fit labelled positions. An interrupted run continues from its last finished shard when started again."""
+    device = torch.device(args.device)
     files = sorted(args.data.glob("*.npz"))
     held, files = files[-1:], files[:-1]
     net = duel_net.load(args.start, device)[0].train() if args.start else duel_net.DuelNet(args.hidden, args.blocks).to(device)
     print(f"{sum(p.numel() for p in net.parameters()):,} parameters, {len(files)} training shards", flush=True)
     opt = torch.optim.AdamW(net.parameters(), lr=args.lr, weight_decay=1e-4)
-    turn, buf, rng = Symmetry(device), duel.Buffers(args.batch), np.random.default_rng(0)
-    teacher, step, start = None, 0, time.time()
+    turn, buf = Symmetry(device), duel.Buffers(args.batch)
+    teacher, step, done, start = None, 0, 0, time.time()
+    resume = args.out.with_suffix(".resume")
+    plan = dict(version=RESUME_VERSION, files=[f.name for f in files], held=held[0].name, config=net.config,
+                batch=args.batch, epochs=args.epochs, lr=args.lr, teacher_value=args.teacher_value, value_weight=args.value_weight)
+    if resume.exists():
+        saved = torch.load(resume, map_location=device, weights_only=True)
+        if saved["plan"] != plan:
+            raise ValueError(f"{resume} belongs to a run with other data or settings")
+        net.load_state_dict(saved["net"])
+        opt.load_state_dict(saved["opt"])
+        step, done = saved["step"], saved["done"]
+        print(f"resumed after {done} shards at step {step}", flush=True)
+    began = step
 
     def shard(path):
         nonlocal teacher
@@ -95,9 +109,12 @@ def imitate(args):
     test = shard(held[0])
     total = args.epochs * sum(np.load(f)["value"].shape[0] for f in files) // args.batch
     for epoch in range(args.epochs):
-        for path in rng.permutation(files):
+        for k, path in enumerate(np.random.default_rng(epoch).permutation(files), epoch * len(files)):
+            if k < done:
+                continue
             data = shard(path)
-            order = rng.permutation(len(data[0]))
+            order = np.random.default_rng((epoch, k)).permutation(len(data[0]))
+            torch.manual_seed(k)      # board symmetries
             for i in range(0, len(order) - args.batch + 1, args.batch):
                 for group in opt.param_groups:
                     group["lr"] = args.lr * min(1, (step + 1) / 500) * (.02 + .98 * .5 * (1 + math.cos(math.pi * min(1, step / total))))
@@ -120,13 +137,34 @@ def imitate(args):
             net.train()
             kl, top1, gap = np.mean(rows, 0)
             print(f"epoch {epoch} step {step}/{total}: held-out KL {kl:.4f}, same top move {top1:.3f}, "
-                  f"win estimate gap {gap:.3f}, {step * args.batch / (time.time() - start):,.0f}/s", flush=True)
+                  f"win estimate gap {gap:.3f}, {(step - began) * args.batch / (time.time() - start):,.0f}/s", flush=True)
             duel_net.save(args.out, net, provenance=f"imitation of {teacher} network outputs")
+            fresh = resume.with_suffix(".tmp")      # replaced in one move, so a crash cannot leave half a file
+            torch.save(dict(plan=plan, net=net.state_dict(), opt=opt.state_dict(), step=step, done=k + 1), fresh)
+            fresh.replace(resume)
+
+
+def lambda_gains(values, outcome, done, lam):
+    """Generalized advantages along a (steps, games) grid, all from seat 0's side.
+
+    `values` has one more row than the rest. A finished game's return is its
+    outcome, and nothing carries over into the game that replaces it.
+    """
+    gain, out = torch.zeros_like(values[0]), torch.empty_like(outcome)
+    for t in reversed(range(len(outcome))):
+        after = torch.where(done[t] > 0, outcome[t], values[t + 1])
+        gain = after - values[t] + lam * (1 - done[t]) * gain
+        out[t] = gain
+    return out
 
 
 @torch.no_grad()
 def head_to_head(a, b, pairs, seed, device, threads=4):
-    """Score of network a against b on seat-swapped boards, both playing their top move."""
+    """Score of network a against b on seat-swapped boards, both playing their top move.
+
+    Returns the score, its 95% half-width and the share of games that reached
+    the turn cap, which count as draws.
+    """
     games = np.repeat(duel.new_games(np.arange(seed, seed + pairs)), 2)
     seat_a, buf = np.tile([0, 1], pairs), duel.Buffers(2 * pairs)
     while True:
@@ -143,7 +181,7 @@ def head_to_head(a, b, pairs, seed, device, threads=4):
                 actions[rows] = masked(net(*x)[0], mask).argmax(-1).cpu().numpy()
         duel.step(games, actions, threads=threads)
     won = np.where(games["winner"] < 0, .5, games["winner"] == seat_a).reshape(-1, 2).mean(1)
-    return won.mean(), 1.96 * won.std(ddof=1) / math.sqrt(pairs)
+    return won.mean(), 1.96 * won.std(ddof=1) / math.sqrt(pairs), (games["winner"] < 0).mean()
 
 
 def selfplay(args):
@@ -155,11 +193,24 @@ def selfplay(args):
     resume = args.out / "latest.pt"
     net, data = duel_net.load(resume if resume.exists() else args.start, device)
     origin = data["provenance"].split(" + ")[0]
+    if not resume.exists():
+        duel_net.sharpen(net, args.sharpen)
     net.train()
     ema, _ = duel_net.load(resume.with_name("ema.pt") if resume.exists() else args.start, device)
+    if not resume.exists():
+        duel_net.sharpen(ema, args.sharpen)
     past, _ = duel_net.load(args.start, device)
     anchor, _ = duel_net.load(args.start, device)
     opt = torch.optim.AdamW(net.parameters(), lr=args.lr, weight_decay=0.0, eps=1e-5)
+    # A second network can judge positions, so learning moves cannot disturb the estimates they are judged by.
+    critic = critic_opt = None
+    if args.critic != "shared":
+        judge = args.out / "critic.pt"
+        critic, _ = duel_net.load(judge if judge.exists() else args.start, device)
+    if args.critic == "separate":
+        critic_opt = torch.optim.AdamW(critic.parameters(), lr=args.lr, weight_decay=0.0, eps=1e-5)
+        if resume.exists():
+            critic_opt.load_state_dict(torch.load(args.out / "critic-optimizer.pt", map_location=device, weights_only=True))
     update = int(data.get("update", 0))
     if resume.exists():
         opt.load_state_dict(torch.load(args.out / "optimizer.pt", map_location=device, weights_only=True))
@@ -175,6 +226,17 @@ def selfplay(args):
     store = [torch.empty(s, dtype=torch.float16) for s in shape]
     masks = torch.empty((steps, n, duel.ACTIONS), dtype=torch.bool)
     finished = started = 0
+    with torch.no_grad():      # spread the games over every stage before learning from them
+        for _ in range(args.warm):
+            duel.advance(games, threads=args.threads)
+            f = to_device(buf.encode(games, threads=args.threads), device)
+            m = torch.as_tensor(duel.legal(games, args.threads), device=device).bool()
+            a = torch.multinomial(masked(net(*f)[0], m).softmax(-1), 1)[:, 0]
+            duel.step(games, a.cpu().numpy(), threads=args.threads)
+            rows = np.flatnonzero((games["winner"] >= 0) | (games["turn"] > 400))
+            if len(rows):
+                games[rows] = duel.new_games(np.arange(serial, serial + len(rows)))
+                serial += len(rows)
     clock = time.time()
     log = (args.out / "log.jsonl").open("a")
     while update < args.updates:
@@ -191,6 +253,8 @@ def selfplay(args):
             with torch.no_grad():
                 f = to_device(x, device)
                 logits, win, _ = net(*f)
+                if critic is not None:
+                    win = critic(*f)[1]
                 values[t] = torch.tanh(win.float() / 2)      # 2p - 1 for the seat to move
                 if t == steps:
                     break
@@ -220,13 +284,9 @@ def selfplay(args):
                 finished += len(rows)
         # Advantages from seat 0's side, then turned to each mover's.
         sg, dn, oc = (torch.as_tensor(v, device=device).float() for v in (sign, done, outcome))
-        v0, gain, adv = values * sg, torch.zeros(n, device=device), torch.zeros((steps, n), device=device)
-        for t in reversed(range(steps)):
-            after = torch.where(dn[t] > 0, oc[t], v0[t + 1])
-            gain = after - v0[t] + args.lam * (1 - dn[t]) * gain
-            adv[t] = gain
-        returns = ((adv + v0[:-1]) * sg[:-1]).clamp(-1, 1)
-        adv = adv * sg[:-1]
+        v0 = values * sg
+        returns = ((lambda_gains(v0, oc, dn, args.value_lam) + v0[:-1]) * sg[:-1]).clamp(-1, 1)
+        adv = lambda_gains(v0, oc, dn, args.lam) * sg[:-1]
         rows = np.flatnonzero(learn.ravel())
         a_mean, a_std = adv.view(-1)[rows].mean(), adv.view(-1)[rows].std()
         flat = [s.view(steps * n, *s.shape[2:]) for s in store]
@@ -234,36 +294,51 @@ def selfplay(args):
         fadv = ((adv - a_mean) / (a_std + 1e-6)).view(-1)
         net.train()
         for group in opt.param_groups:
-            group["lr"] = args.lr * max(.1, 1 - update / args.updates)
+            group["lr"] = args.lr * max(.1, 1 - update / (args.decay or args.updates))
+        if critic_opt is not None:
+            for group in critic_opt.param_groups:
+                group["lr"] = opt.param_groups[0]["lr"]
         sums, count, stop = torch.zeros(5, device=device), 0, False
         for _ in range(args.epochs):
             order = rng.permutation(rows)
-            for i in range(0, len(order) - args.batch + 1, args.batch):
-                b = torch.as_tensor(order[i:i + args.batch])
-                g = b.to(device)
-                f = tuple(s[b].to(device).float() for s in flat)
-                f, (m, a) = turn(f, masks.view(-1, duel.ACTIONS)[b].to(device), action=fa[g])
-                logits, win, _ = net(*f)
-                logp = masked(logits, m).log_softmax(-1)
-                new = logp.gather(1, a[:, None])[:, 0]
-                ratio = (new - fl[g]).exp()
-                policy = -torch.min(ratio * fadv[g], ratio.clamp(1 - args.clip, 1 + args.clip) * fadv[g]).mean()
-                entropy = -(logp.exp() * logp.clamp_min(-50)).sum(-1).mean()
-                value = F.binary_cross_entropy_with_logits(win.float(), (fr[g] + 1) / 2)
+            size = args.batch * args.accum
+            for i in range(0, len(order) - size + 1, size):
                 opt.zero_grad(set_to_none=True)
-                (policy + args.value_weight * value - args.entropy * entropy).backward()
+                if critic_opt is not None:
+                    critic_opt.zero_grad(set_to_none=True)
+                step_kl = 0
+                for k in range(i, i + size, args.batch):
+                    b = torch.as_tensor(order[k:k + args.batch])
+                    g = b.to(device)
+                    f = tuple(s[b].to(device).float() for s in flat)
+                    f, (m, a) = turn(f, masks.view(-1, duel.ACTIONS)[b].to(device), action=fa[g])
+                    logits, win, _ = net(*f)
+                    if critic is not None:
+                        with torch.set_grad_enabled(critic_opt is not None):
+                            win = critic(*f)[1]
+                    logp = masked(logits, m).log_softmax(-1)
+                    new = logp.gather(1, a[:, None])[:, 0]
+                    ratio = (new - fl[g]).exp()
+                    policy = -torch.min(ratio * fadv[g], ratio.clamp(1 - args.clip, 1 + args.clip) * fadv[g]).mean()
+                    entropy = -(logp.exp() * logp.clamp_min(-50)).sum(-1).mean()
+                    value = F.binary_cross_entropy_with_logits(win.float(), (fr[g] + 1) / 2)
+                    ((args.policy_weight * (policy - args.entropy * entropy) + args.value_weight * value) / args.accum).backward()
+                    with torch.no_grad():
+                        kl = (fl[g] - new + ratio - 1).mean()
+                        step_kl += kl / args.accum
+                        sums += torch.stack((policy, value, entropy, kl, ((ratio - 1).abs() > args.clip).float().mean()))
+                        count += 1
+                if step_kl > args.kl:      # this step's data is already too far from the network that played it
+                    stop = True
+                    break
                 norm = torch.nn.utils.clip_grad_norm_(net.parameters(), .5)
                 if torch.isfinite(norm):
                     opt.step()
+                if critic_opt is not None and torch.isfinite(torch.nn.utils.clip_grad_norm_(critic.parameters(), .5)):
+                    critic_opt.step()
                 with torch.no_grad():
-                    kl = (fl[g] - new + ratio - 1).mean()
-                    sums += torch.stack((policy, value, entropy, kl, ((ratio - 1).abs() > args.clip).float().mean()))
-                    count += 1
                     for p, q in zip(ema.parameters(), net.parameters()):
                         p.lerp_(q, 1 - args.ema)
-                if count % 8 == 0 and kl > 4 * args.kl:
-                    stop = True
-                    break
             if stop:
                 break
         update += 1
@@ -281,17 +356,22 @@ def selfplay(args):
             duel_net.save(resume, net, provenance=label, update=update)
             duel_net.save(args.out / "ema.pt", ema, provenance=label, update=update)
             torch.save(opt.state_dict(), args.out / "optimizer.pt")
+            if critic is not None:
+                duel_net.save(args.out / "critic.pt", critic, provenance=label, update=update)
+            if critic_opt is not None:
+                torch.save(critic_opt.state_dict(), args.out / "critic-optimizer.pt")
             keep = args.out / f"past-{update:06d}.pt"
             duel_net.save(keep, ema, provenance=label, update=update)
             pool.append(keep)
             past, _ = duel_net.load(pool[rng.integers(len(pool))], device)
-            score, half = head_to_head(ema.eval(), anchor, args.check_pairs, 7_000_000, device, args.threads)
-            print(f"== update {update}: averaged network vs start {score:.3f} +- {half:.3f}", flush=True)
-            log.write(json.dumps(dict(update=update, vs_start=score, half=half)) + "\n")
+            score, half, drawn = head_to_head(ema.eval(), anchor, args.check_pairs, 7_000_000, device, args.threads)
+            print(f"== update {update}: averaged network vs start {score:.3f} +- {half:.3f}, "
+                  f"unfinished {drawn:.3f}", flush=True)
+            log.write(json.dumps(dict(update=update, vs_start=score, half=half, unfinished=drawn)) + "\n")
             log.flush()
 
 
-def main():
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="mode", required=True)
     p = sub.add_parser("imitate")
@@ -306,27 +386,39 @@ def main():
     p.add_argument("--teacher-value", type=float, default=.7)
     p.add_argument("--value-weight", type=float, default=1.0)
     p.add_argument("--threads", type=int, default=4)
+    p.add_argument("--device", default="cuda")
     q = sub.add_parser("selfplay")
     q.add_argument("--start", type=Path, required=True)
     q.add_argument("--out", type=Path, required=True)
     q.add_argument("--updates", type=int, default=2000)
+    q.add_argument("--decay", type=int, help="updates over which the learning rate falls (default: --updates)")
     q.add_argument("--envs", type=int, default=1024)
     q.add_argument("--steps", type=int, default=48)
     q.add_argument("--batch", type=int, default=1536)
     q.add_argument("--epochs", type=int, default=2)
     q.add_argument("--lr", type=float, default=2e-4)
     q.add_argument("--clip", type=float, default=.15)
-    q.add_argument("--kl", type=float, default=.02)
-    q.add_argument("--lam", type=float, default=.97)
+    q.add_argument("--kl", type=float, default=.02, help="stop an update once its samples drift this far")
+    # At .97 a gradient needs about 1.26M samples before signal matches noise. At .8 it needs 233k and points
+    # almost the same way (cosine .92), measured on the first imitation network.
+    q.add_argument("--lam", type=float, default=.8)
+    q.add_argument("--value-lam", type=float, default=.95)
+    q.add_argument("--accum", type=int, default=8, help="batches per optimizer step")
+    # PPO improves the network as it samples, which can leave its top move no better. Sharpening alone did not fix that.
+    q.add_argument("--sharpen", type=float, default=2.0, help="scale the starting network's move logits")
+    q.add_argument("--warm", type=int, default=300, help="moves played in every game before learning starts")
     q.add_argument("--entropy", type=float, default=.004)
     q.add_argument("--value-weight", type=float, default=1.0)
-    q.add_argument("--ema", type=float, default=.999)
+    q.add_argument("--critic", choices=("shared", "separate", "frozen"), default="shared",
+                   help="judge positions with the same network, a second one, or the unchanged start")
+    q.add_argument("--policy-weight", type=float, default=1.0, help="0 trains only the win estimate")
+    q.add_argument("--ema", type=float, default=.99)
     q.add_argument("--past", type=float, default=.2)
     q.add_argument("--save-every", type=int, default=50)
     q.add_argument("--check-pairs", type=int, default=400)
     q.add_argument("--threads", type=int, default=4)
     q.add_argument("--seed", type=int, default=0)
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     dict(imitate=imitate, selfplay=selfplay)[args.mode](args)
 
 

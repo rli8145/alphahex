@@ -52,8 +52,8 @@ trained on 4.6M positions. Every opponent here plays without search.
 | `im64` with search against Qatan's network | 100 | .485 ± .103 |
 
 **Self-play from `im64` made it worse in every setting tried.** Scores are
-against the starting network. The settings are on branch
-`ml/P6.7-luck-adjusted`.
+against the starting network. The settings are
+options of `duel_train selfplay`.
 
 | Setting | Update | Score |
 | --- | --- | --- |

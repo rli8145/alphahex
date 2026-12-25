@@ -86,3 +86,99 @@ def test_port_layouts_and_dice_odds():
     duel.printed_ports(games)
     assert len({tuple(np.flatnonzero(p)) for p in games["port"]}) == 1
     assert duel.odds(games[:1], 0)[5] == pytest.approx(1 / 6)
+
+
+def test_follow_plays_like_step_and_lists_every_outcome():
+    rng = np.random.default_rng(4)
+    a = duel.new_games(range(64))
+    b, kinds = a.copy(), set()
+    for _ in range(250):
+        mask = duel.legal(a)
+        actions = np.array([rng.choice(np.flatnonzero(m)) if m.any() else -1 for m in mask], np.int32)
+        before = a.copy()
+        duel.step(b, actions)
+        duel.advance(b)
+        positions, owner, weight = duel.follow(a, actions)
+        assert all((a[n] == b[n]).all() for n in duel.GAME.names)
+        total = np.bincount(owner, weight, 64)
+        np.testing.assert_allclose(total, 0, atol=1e-9)       # one outcome happened, and the odds sum to one
+        for i in np.flatnonzero(np.bincount(owner, minlength=64)):
+            kinds.add("roll" if actions[i] == duel.ROLL else "card" if actions[i] == duel.BUY else
+                      "theft" if duel.ROBBER <= actions[i] < duel.ROLL else "forced")
+            if actions[i] == duel.ROLL:
+                odds = duel.odds(before[i:i + 1], before["cur"][i])
+                first = np.flatnonzero(owner == i)[:(odds > 0).sum()]
+                np.testing.assert_array_equal(positions["last_roll"][first], np.flatnonzero(odds) + 2)
+                happened = weight[first] + odds[odds > 0]
+                np.testing.assert_allclose(np.sort(happened), [0] * (len(first) - 1) + [1], atol=1e-9)
+    assert kinds == {"roll", "card", "theft", "forced"}
+
+
+def test_luck_averages_to_zero_for_any_estimate():
+    """Replay one position many times: hands after a roll vary, luck-adjusted hands do not."""
+    games = played(200, 150, 9)
+    games = games[(games["phase"] == 2) & (duel.legal(games).sum(1) > 1)][:1]
+    many = np.repeat(games, 4000)
+    many["rng"] = np.arange(4000) * 7919 + 1
+    positions, owner, weight = duel.follow(many, np.full(4000, duel.ROLL))
+    first = np.concatenate([[True], owner[1:] != owner[:-1]])
+    assert len(positions) and first.sum() == 4000
+    estimate = positions["res"].sum((1, 2)).astype(float)
+    luck = np.bincount(owner, weight * estimate, 4000)
+    assert luck.std() > .3 and abs(luck.mean()) < 4 * luck.std() / 4000 ** .5
+
+
+def test_lambda_gains_stop_at_the_end_of_a_game():
+    values = torch.tensor([[.1], [.3], [-.2], [.5]])
+    outcome, done = torch.tensor([[0.], [1.], [0.]]), torch.tensor([[0.], [1.], [0.]])
+    gains = duel_train.lambda_gains(values, outcome, done, .5)[:, 0]
+    np.testing.assert_allclose(gains, [.2 + .5 * .7, .7, .7], atol=1e-6)
+    full = duel_train.lambda_gains(values, outcome, done, 1.)[:, 0]
+    np.testing.assert_allclose(full + values[:3, 0], [1, 1, .5], atol=1e-6)
+
+
+def test_sharpening_keeps_the_top_move_and_the_value():
+    torch.manual_seed(0)
+    net, games = duel_net.DuelNet(16, 1).eval(), played(16, 200, 2)
+    x = [torch.as_tensor(a) for a in duel.Buffers(16).encode(games)]
+    with torch.no_grad():
+        logits, win, _ = net(*x)
+        duel_net.sharpen(net, 2)
+        sharp, same, _ = net(*x)
+    torch.testing.assert_close(sharp, 2 * logits)
+    torch.testing.assert_close(same, win)
+
+
+def test_interrupted_imitation_ends_like_an_uninterrupted_one(tmp_path, monkeypatch):
+    for k in range(4):
+        games = played(40, 100, 100 * k)
+        games = games[(games["winner"] < 0) & duel.legal(games).any(1)][:32]
+        mask = duel.legal(games).astype(np.float32)
+        (tmp_path / "data").mkdir(exist_ok=True)
+        np.savez(tmp_path / "data" / f"{k}.npz", version=duel_train.SHARD_VERSION, engine=duel.DUEL_VERSION, teacher="test",
+                 state=games.view(np.uint8).reshape(len(games), -1), policy=mask / mask.sum(1, keepdims=True),
+                 value=np.full(len(games), .5, np.float32), winner=np.zeros(len(games), np.int8))
+
+    def run(name, *more):
+        torch.manual_seed(0)
+        duel_train.main(["imitate", "--data", str(tmp_path / "data"), "--out", str(tmp_path / name), "--hidden", "16", "--blocks", "1",
+                         "--batch", "8", "--epochs", "2", "--threads", "1", "--device", "cpu", *more])
+        return duel_net.load(tmp_path / name)[0].state_dict()
+
+    whole, save, calls = run("whole.pt"), duel_net.save, []
+
+    def crash(*a, **k):
+        calls.append(1)
+        if len(calls) == 5:      # the second shard of the second epoch
+            raise KeyboardInterrupt
+        save(*a, **k)
+
+    monkeypatch.setattr(duel_net, "save", crash)
+    with pytest.raises(KeyboardInterrupt):
+        run("parts.pt")
+    parts = run("parts.pt")
+    assert len(calls) == 5 + 2      # only the last two of six shards were left
+    for name, x in whole.items():
+        torch.testing.assert_close(parts[name], x)
+    with pytest.raises(ValueError, match="other data or settings"):
+        run("parts.pt", "--lr", "0.5")
