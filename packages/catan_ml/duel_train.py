@@ -404,7 +404,7 @@ def main(argv=None):
     q.add_argument("--lam", type=float, default=.8)
     q.add_argument("--value-lam", type=float, default=.95)
     q.add_argument("--accum", type=int, default=8, help="batches per optimizer step")
-    # PPO improves the network as it samples. Unsharpened, it mostly learned to sample less, and its top move got worse.
+    # PPO improves the network as it samples, which can leave its top move no better. Sharpening alone did not fix that.
     q.add_argument("--sharpen", type=float, default=2.0, help="scale the starting network's move logits")
     q.add_argument("--warm", type=int, default=300, help="moves played in every game before learning starts")
     q.add_argument("--entropy", type=float, default=.004)
