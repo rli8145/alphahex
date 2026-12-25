@@ -45,3 +45,19 @@ def test_every_engine_move_maps_to_the_site_and_back():
     moves = [duel_site.site_move(a, topo) for a in range(duel.DISCARD)]
     assert len({(k, tuple(v)) for k, v in moves}) == duel.DISCARD
     assert np.array_equal(sorted(duel_site.TO_ENGINE), range(5))
+
+
+def test_cards_of_one_discard_share_the_time_limit(tmp_path):
+    torch = pytest.importorskip("torch")
+    from catan_ml import duel_net, duel_search
+
+    torch.manual_seed(0)
+    duel_net.save(tmp_path / "net.pt", duel_net.DuelNet(16, 1), provenance="test")
+    config = duel_search.SearchConfig(futures=1, rounds=1, turns=1, candidates=2, seconds=12)
+    player, limits = duel_site.NetPlayer(tmp_path / "net.pt", search=config), []
+    choose = player.searcher.choose
+    player.searcher.choose = lambda *a: limits.append(player.searcher.config.seconds) or choose(*a)
+    games = duel.new_games([0])
+    for parts in (6, 1):
+        player.decide(games, parts)
+    assert limits == [2, 12] and player.describe()["search"]["seconds"] == 12
