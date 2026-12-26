@@ -54,10 +54,11 @@ def test_cards_of_one_discard_share_the_time_limit(tmp_path):
     torch.manual_seed(0)
     duel_net.save(tmp_path / "net.pt", duel_net.DuelNet(16, 1), provenance="test")
     config = duel_search.SearchConfig(futures=1, rounds=1, turns=1, candidates=2, seconds=12)
-    player, limits = duel_site.NetPlayer(tmp_path / "net.pt", search=config), []
+    player, limits = duel_site.NetPlayer(tmp_path / "net.pt", search=config, judge=tmp_path / "net.pt"), []
     choose = player.searcher.choose
     player.searcher.choose = lambda *a: limits.append(player.searcher.config.seconds) or choose(*a)
     games = duel.new_games([0])
     for parts in (6, 1):
         player.decide(games, parts)
     assert limits == [2, 12] and player.describe()["search"]["seconds"] == 12
+    assert player.describe()["search"]["judge"].endswith("net.pt") and "player" not in player.describe()["search"]
