@@ -136,7 +136,7 @@ def site_move(a, topo):
 class NetPlayer:
     """The network's top move, or the search's when given a config. `decide` returns an engine action."""
 
-    def __init__(self, path, device="cpu", search=None, seed=0):
+    def __init__(self, path, device="cpu", search=None, seed=0, player=None, judge=None):
         import torch
 
         from catan_ml import duel_net
@@ -147,13 +147,15 @@ class NetPlayer:
         if search is not None:
             from catan_ml import duel_search
 
-            self.searcher = duel_search.Searcher(self.net, search, device)
+            self.helpers = {k: str(p) for k, p in (("player", player), ("judge", judge)) if p}
+            nets = {k: duel_net.load(p, device)[0] for k, p in self.helpers.items()}
+            self.searcher = duel_search.Searcher(self.net, search, device, **nets)
             self.rng = np.random.default_rng(seed)
 
     def describe(self):
         return dict(name="duel-net", path=self.path, provenance=self.data.get("provenance"),
                     update=self.data.get("update"), engine=duel.DUEL_VERSION,
-                    search=None if self.search is None else asdict(self.search))
+                    search=None if self.search is None else dict(asdict(self.search), **self.helpers))
 
     def decide(self, games, parts=1):
         """`parts` is how many decisions one site move takes; they share the time limit."""
@@ -248,6 +250,9 @@ def main(argv=None):
     parser.add_argument("--bot-device", default="cpu")
     parser.add_argument("--search-s", type=float, default=0, help="search time limit per move, 0 for the bare network")
     parser.add_argument("--futures", type=int, default=32)
+    parser.add_argument("--plans", type=int, default=0, help="compare this many whole turns instead of first moves")
+    parser.add_argument("--player", type=Path, help="network that plays the search's futures (default: --net)")
+    parser.add_argument("--judge", type=Path, help="network that scores their ends (default: --player)")
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args(argv)
     if not 0 <= args.search_s <= 15:
@@ -256,9 +261,9 @@ def main(argv=None):
     if args.search_s:
         from catan_ml.duel_search import SearchConfig
 
-        search = SearchConfig(seconds=args.search_s, futures=args.futures)
+        search = SearchConfig(seconds=args.search_s, futures=args.futures, plans=args.plans)
     args.out.mkdir(parents=True, exist_ok=False)
-    player, site, rows = NetPlayer(args.net, args.device, search), LocalSite(args.bot, device=args.bot_device), []
+    player, site, rows = NetPlayer(args.net, args.device, search, 0, args.player, args.judge), LocalSite(args.bot, device=args.bot_device), []
     try:
         for seed in range(args.seed_start, args.seed_start + args.pairs):
             for human in (0, 1):
