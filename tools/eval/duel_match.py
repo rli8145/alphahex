@@ -89,16 +89,35 @@ def main():
     parser.add_argument("--pairs", type=int, default=200)
     parser.add_argument("--seed", type=int, required=True)
     parser.add_argument("--futures", type=int, default=0, help="first-round playouts per candidate, 0 for no search")
+    parser.add_argument("--early", type=int, default=0, help="turns searched with --early-futures and --early-turns")
+    parser.add_argument("--early-futures", type=int, default=48)
+    parser.add_argument("--early-turns", type=int, default=16)
+    parser.add_argument("--player", help="network that plays the search's futures (default: --net)")
+    parser.add_argument("--judge", help="network that scores their ends (default: --player)")
+    parser.add_argument("--block", type=int, default=0, help="pairs between cumulative reports, 0 for one at the end")
     args = parser.parse_args()
     net, data = duel_net.load(args.net, "cuda")
     search = None
     if args.futures:      # moves of all games share a clock, so the limit is lifted
-        search = duel_search.Searcher(net, duel_search.SearchConfig(futures=args.futures, seconds=1e9), threads=2)
-    t = time.time()
-    scores, margin = match(net, args.bot, args.pairs, args.seed, search=search)
+        config = duel_search.SearchConfig(futures=args.futures, seconds=1e9, early=args.early, early_futures=args.early_futures,
+                                          early_turns=args.early_turns)
+        player, judge = (duel_net.load(p, "cuda")[0] if p else None for p in (args.player, args.judge))
+        search = duel_search.Searcher(net, config, threads=2, chunk=2048, player=player, judge=judge)
+        print(f"{config}, player {args.player}, judge {args.judge}", flush=True)
+    t, parts, margins = time.time(), [], []
+    block = args.block or args.pairs
+    for first in range(0, args.pairs, block):
+        size = min(block, args.pairs - first)
+        part, margin = match(net, args.bot, size, args.seed + first, search=search)
+        parts.append(part)
+        margins += [margin] * size
+        report(args, data, np.concatenate(parts), np.mean(margins), time.time() - t)
+
+
+def report(args, data, scores, margin, seconds):
     half = 1.96 * scores.std(ddof=1) / math.sqrt(len(scores))
-    print(f"{args.net} ({data.get('provenance')}) {f'with {args.futures}-future search ' if search else ''}vs {args.bot} network: {scores.mean():.3f} +- {half:.3f} over "
-          f"{2 * len(scores)} games, mean VP margin {margin:+.2f}, {time.time() - t:.0f}s", flush=True)
+    print(f"{args.net} ({data.get('provenance')}) {f'with {args.futures}-future search ' if args.futures else ''}vs {args.bot} network: {scores.mean():.3f} +- {half:.3f} over "
+          f"{2 * len(scores)} games, mean VP margin {margin:+.2f}, {seconds:.0f}s", flush=True)
 
 
 if __name__ == "__main__":

@@ -68,3 +68,19 @@ def test_the_judge_scores_ends_and_the_player_makes_the_moves():
     picks = duel_search.Searcher(net, config, "cpu", threads=1, judge=sure).choose_many(games, np.random.default_rng(0))
     ends = [w for _, _, d in picks for w in d["wins"].values()]
     np.testing.assert_allclose(np.array(ends) * 3, np.round(np.array(ends) * 3), atol=1e-4)      # every end counts 0 or 1
+
+
+def test_early_turns_get_their_own_budget_and_a_second_network_plays_the_futures():
+    torch.manual_seed(0)
+    net, games = duel_net.DuelNet(16, 1).eval(), duel.new_games(range(6))
+    games["turn"][3:] = 50
+    config = duel_search.SearchConfig(futures=2, rounds=1, turns=1, candidates=3, keep=0, seconds=60, early=40, early_futures=5, early_turns=1)
+    calls = []
+
+    def player(*x):
+        calls.append(len(x[0]))
+        return net(*x)
+
+    picks = duel_search.Searcher(net, config, "cpu", threads=1, player=player).choose_many(games, np.random.default_rng(0))
+    assert [d["futures"] for _, _, d in picks] == [5] * 3 + [2] * 3
+    assert calls and calls[0] == 3 * 3 * 5      # candidates x futures of the early games, and never the root

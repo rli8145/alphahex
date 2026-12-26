@@ -12,7 +12,7 @@ from __future__ import annotations
 import argparse
 import time
 from collections import Counter
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, fields, replace
 
 import numpy as np
 import torch
@@ -32,6 +32,10 @@ class SearchConfig:
     prior: float = .02         # win-chance bonus for the network's own top move
     sure: float = .985         # play the network's move at once above this probability
     seconds: float = 12.0
+    # Moves differ about 3.6 times as much in turns 1-20 as after turn 50, so early ones can get longer playouts.
+    early: int = 0             # turns that count as early, 0 for none
+    early_futures: int = 48
+    early_turns: int = 16
 
 
 def deal_hidden(games, me, rng) -> None:
@@ -53,9 +57,10 @@ def deal_hidden(games, me, rng) -> None:
 
 
 class Searcher:
-    def __init__(self, net, config=SearchConfig(), device="cuda", threads=4, chunk=1024, judge=None):
-        """`judge` is a network whose win estimate is read where playouts stop, instead of `net`'s own."""
-        self.net, self.config, self.device, self.threads, self.judge = net, config, device, threads, judge
+    def __init__(self, net, config=SearchConfig(), device="cuda", threads=4, chunk=1024, judge=None, player=None):
+        """`net` proposes the moves. `player` (default `net`) plays them out, and `judge` (default `player`) scores the ends."""
+        self.net, self.config, self.device, self.threads = net, config, device, threads
+        self.player, self.judge = player or net, judge or player or net
         self.buf, self.chunk, self.evaluations = duel.Buffers(chunk), chunk, 0
 
     @torch.no_grad()
@@ -90,14 +95,14 @@ class Searcher:
             if not len(rows):
                 break
             done = sub["turn"] >= limit[rows]
-            if self.judge is None:
-                logp, win = self.evaluate(sub)
+            if self.judge is self.player:
+                logp, win = self.evaluate(sub, self.player)
             else:      # each position needs one network: the judge at the end, the player before
                 logp, win = [None] * len(sub), np.empty(len(sub))
                 if done.any():
                     win[done] = self.evaluate(sub[done], self.judge)[1]
                 if not done.all():
-                    moves = self.evaluate(sub[~done])[0]
+                    moves = self.evaluate(sub[~done], self.player)[0]
                     logp = moves.new_empty((len(sub), moves.shape[1]))
                     logp[torch.as_tensor(np.flatnonzero(~done), device=self.device)] = moves
             value[rows[done]] = np.where(sub["cur"][done] == me[rows[done]], win[done], 1 - win[done])
@@ -116,7 +121,18 @@ class Searcher:
 
     def choose_many(self, games, rng) -> list[tuple[int, float, dict]]:
         """`choose` for independent games at once. The time limit covers the whole batch."""
-        c, start = self.config, time.perf_counter()
+        c = self.config
+        if not c.early:
+            return self._choose(games, rng, c)
+        out, soon = [None] * len(games), games["turn"] < c.early
+        for rows, config in ((soon, replace(c, futures=c.early_futures, turns=c.early_turns)), (~soon, c)):
+            if rows.any():
+                for i, pick in zip(np.flatnonzero(rows), self._choose(games[rows], rng, config)):
+                    out[i] = pick
+        return out
+
+    def _choose(self, games, rng, c):
+        start = time.perf_counter()
         logp, win = self.evaluate(games)
         p = logp.exp().cpu().numpy()
         out, moves, total, mean = [None] * len(games), {}, {}, {}
