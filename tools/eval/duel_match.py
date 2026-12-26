@@ -92,6 +92,8 @@ def main():
     parser.add_argument("--early", type=int, default=0, help="turns searched with --early-futures and --early-turns")
     parser.add_argument("--early-futures", type=int, default=48)
     parser.add_argument("--early-turns", type=int, default=16)
+    parser.add_argument("--plans", type=int, default=0, help="compare this many whole turns instead of first moves")
+    parser.add_argument("--turns", type=int, default=6)
     parser.add_argument("--player", help="network that plays the search's futures (default: --net)")
     parser.add_argument("--judge", help="network that scores their ends (default: --player)")
     parser.add_argument("--block", type=int, default=0, help="pairs between cumulative reports, 0 for one at the end")
@@ -100,7 +102,7 @@ def main():
     search = None
     if args.futures:      # moves of all games share a clock, so the limit is lifted
         config = duel_search.SearchConfig(futures=args.futures, seconds=1e9, early=args.early, early_futures=args.early_futures,
-                                          early_turns=args.early_turns)
+                                          early_turns=args.early_turns, plans=args.plans, turns=args.turns)
         player, judge = (duel_net.load(p, "cuda")[0] if p else None for p in (args.player, args.judge))
         search = duel_search.Searcher(net, config, threads=2, chunk=2048, player=player, judge=judge)
         print(f"{config}, player {args.player}, judge {args.judge}", flush=True)

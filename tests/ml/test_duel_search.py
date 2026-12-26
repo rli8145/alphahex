@@ -97,3 +97,44 @@ def test_match_reports_after_every_block(tmp_path, capsys):
                       "--rounds", "1", "--turns", "1", "--candidates", "2"])
     lines = capsys.readouterr().out.splitlines()
     assert "over 2 games" in lines[1] and "over 4 games" in lines[2]
+
+
+def test_turn_search_lists_playable_turns_and_carries_them_out(searcher):
+    games = played(60, 300, 31)
+    games = games[(games["phase"] == 3) & (duel.legal(games).sum(1) > 3)][:6]
+    assert len(games) >= 3
+    config = duel_search.SearchConfig(futures=2, rounds=2, turns=2, plans=6, plan_keep=1e-4, plan_width=8, seconds=60)
+    search = duel_search.Searcher(searcher.net, config, "cpu", threads=1, chunk=64)
+    rng, before = np.random.default_rng(0), games.copy()
+    for g, found in zip(games, search.list_turns(games, rng, config)):
+        assert 1 <= len(found) <= 6 and len({m for m, _ in found}) == len(found)
+        own = g[None].copy()
+        for a in found[0][0]:      # the first turn is the network's own
+            assert a == int(search.evaluate(own)[0].argmax())
+            duel.step(own, [a])
+        for moves, keys in found:
+            one = g[None].copy()
+            for a, key in zip(moves, keys):
+                assert one["cur"][0] == g["cur"] and duel.legal(one)[0, a] and duel_search.position_key(one[0]) == key
+                duel.step(one, [a])
+            assert moves[-1] in (duel.END, duel.BUY) or duel.ROBBER <= moves[-1] < duel.ROLL or one["winner"][0] >= 0
+    picks = search.choose_many(games, rng)
+    assert all((games[n] == before[n]).all() for n in duel.GAME.names)
+    long = [i for i, (_, _, d) in enumerate(picks) if len(d.get("turn", ())) > 1]
+    assert long
+    for i in long:
+        g, seen = games[i:i + 1].copy(), []
+        for a in picks[i][2]["turn"]:
+            b, _, d = search.choose(g, rng)
+            seen.append(b)
+            assert d["how"] == "plan" and b == a
+            duel.step(g, [a])
+
+
+def test_the_position_key_hides_the_opponents_cards_only():
+    g = played(8, 200, 3)[:1]
+    key, me = duel_search.position_key(g[0]), int(g["cur"][0])
+    g["rng"], g["held"][0, 1 - me, 0] = 5, 9
+    assert duel_search.position_key(g[0]) == key
+    g["held"][0, me, 0] += 1
+    assert duel_search.position_key(g[0]) != key
