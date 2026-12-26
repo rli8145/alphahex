@@ -69,10 +69,50 @@ learning signal agrees with real results by kind of move. A separate
 win-estimate network that keeps learning was not tested. Self-play is
 parked in favour of a larger copy trained on 10M positions, plus search.
 
+## Results of 2026-12-25 and 2026-12-26
+
+Also exploratory, and against networks that play without search. The 600-game
+rows use the same 300 boards, the search rows the same first boards of another set.
+
+| Network, no search | Labels | Qatan's network | Clairo's network |
+| --- | --- | --- | --- |
+| `im64`, 1.04M parameters | 4.6M | .364 ± .036 | .338 ± .035 |
+| `im96`, 2.67M parameters | 10M | .398 ± .037 | .393 ± .038 |
+| `im96d`, `im96` trained on | 18M, 8M of them from `im96`'s own games against the teacher | .463 ± .038 | .443 ± .039 |
+
+| `im96` with search, against Qatan's network | Games | Score |
+| --- | --- | --- |
+| First moves, 24 futures of 6 turns | 200 | .468 ± .060 |
+| 48 futures of 16 turns before turn 40 | 100 (stopped) | .435 ± .087 |
+| Whole turns, 8 per decision | 100 (stopped) | .455 ± .094 |
+
+**What limits the search is the win estimate, not the shape of the search.**
+On 600 positions, moves were played out for 60 turns on 128 futures and the
+result compared with short playouts. Real gaps between moves have a standard
+deviation of .033 in win chance (.069 in turns 1 to 20, .019 after turn 50).
+Playouts of two turns repeat well (reliability .88) but agree with the real
+gaps only moderately (correlation about .45), and play no better than the
+bare network (.489 ± .047 over 400 games).
+
+Attempts to improve the estimate (`duel_value`, `duel_rank`):
+
+| Trained on | Held-out result |
+| --- | --- |
+| Winners of 67,000 of our games, 118 positions each | Worse: it memorized games |
+| Lambda returns, 11 positions per game | Log loss .5455 to .5419 |
+| Ways of finishing the same turn, 10,000 groups | Correlation of gaps .242 to .338 |
+| The same, 32,000 groups | .209 to .344 (another held-out set) |
+
+The site slides its ports to ten places. Labels from the external engine
+cover two of them (37 of the 50 VINCO games used the others). The win
+estimate of `im64` is about as good on the unseen ones (log loss .343
+against .328, each ± .017). Move quality there has not been measured.
+
 ## Order of work
 
 1. Label positions, imitate, and measure against both networks.
-2. Self-play until the network beats both without search.
+2. Correct the network on positions from its own games until it matches the
+   teacher without search. Self-play waits for a cause or a larger GPU.
 3. Add search and measure against both bots at full strength.
 4. Preregister a VINCO benchmark. 48 of the 100 agreed games remain, so
    spend them only on a network that leads the offline ladder.
