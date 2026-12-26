@@ -14,31 +14,38 @@ except (RuntimeError, OSError) as exc:
 from catan_ml import duel_net, duel_search, duel_value  # noqa: E402
 
 
-def test_recorded_results_match_the_games_and_train_an_estimate(tmp_path, capsys):
+def test_smoothing_blends_later_estimates_only():
+    wins = np.array([.5, .6, .4])
+    np.testing.assert_allclose(duel_value.smoothed(wins, 1., 1.), [1, 1, 1])
+    np.testing.assert_allclose(duel_value.smoothed(wins, 1., 0.), [.6, .4, 1])
+    np.testing.assert_allclose(duel_value.smoothed(wins, 1., .5), [.3 + .5 * (.2 + .5), .2 + .5, 1])
+
+
+def test_recorded_games_follow_the_leader_and_train_an_estimate(tmp_path, capsys):
     torch.manual_seed(0)
     duel_net.save(tmp_path / "net.pt", duel_net.DuelNet(16, 1), provenance="test")
-    run = ["play", "--net", str(tmp_path / "net.pt"), "--out", str(tmp_path / "games"), "--seed", "3", "--games", "64",
-           "--shard", "3000", "--keep", "0.5", "--device", "cpu", "--threads", "1"]
+    run = ["play", "--net", str(tmp_path / "net.pt"), "--out", str(tmp_path / "games"), "--seed", "3", "--games", "256",
+           "--shard", "3000", "--keep", "0.2", "--sure", "1", "--lam", "1", "--device", "cpu", "--threads", "1"]
     duel_value.main([*run, "--positions", "3000"])
     one = len(list((tmp_path / "games").glob("*.npz")))
     duel_value.main([*run, "--positions", "9000"])
     files = sorted((tmp_path / "games").glob("*"))
     assert len(files) > one and all(f.suffix == ".npz" for f in files)
-    last, final = [], []
+    lead, won = [], []
     for f in files:
-        games, winner, margin, player = duel_value.load(f)
-        assert player == "test" and set(winner) <= {0, 1} and (games["winner"] < 0).all()
-        ids = np.load(f)["game"]
-        points = duel.info(games)[:, 6:8].astype(int)
-        for g in np.unique(ids):      # one result per game, close to the points in its last position
+        games, target, winner, player = duel_value.load(f)
+        assert player == "test" and (games["winner"] < 0).all() and ((target >= 0) & (target <= 1)).all()
+        np.testing.assert_array_equal(target[winner >= 0], winner[winner >= 0] == 0)      # seat 0's view, undiscounted
+        ids, points = np.load(f)["game"], duel.info(games)[:, 6:8].astype(int)
+        for g in np.unique(ids[winner >= 0]):
             k = np.flatnonzero(ids == g)
-            assert len(set(zip(winner[k], margin[k]))) == 1
             k = k[games["moves"][k].argmax()]
-            last.append(points[k, 0] - points[k, 1])
-            final.append(margin[k])
-    assert np.corrcoef(last, final)[0, 1] > .9
+            if points[k].max() >= 13:
+                lead.append(points[k].argmax())
+                won.append(winner[k])
+    assert len(won) > 20 and np.mean(np.array(lead) == won) > .85
     duel_value.main(["fit", "--data", str(tmp_path / "games"), "--start", str(tmp_path / "net.pt"), "--out", str(tmp_path / "judge.pt"),
-                     "--epochs", "3", "--batch", "64", "--lr", "3e-3", "--every", "1", "--device", "cpu", "--threads", "1"])
+                     "--epochs", "1", "--batch", "64", "--lr", "1e-3", "--every", "1", "--device", "cpu", "--threads", "1"])
     lines = [x for x in capsys.readouterr().out.splitlines() if "held-out log loss" in x]
     loss = [float(x.split("log loss ")[1].split("at the start ")[-1].split()[0]) for x in lines]
     assert loss[-1] < loss[0] - .02

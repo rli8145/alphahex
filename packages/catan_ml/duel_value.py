@@ -1,8 +1,8 @@
 """A win estimate learned from the results of many games of our own (P6.8).
 
 `play` lets a network play itself on all ten port layouts and keeps a share of
-the positions with who won. `fit` trains a copy of the network to predict the
-winner. The search reads this copy where its playouts stop.
+the positions with how the game went on. `fit` trains a copy of the network to
+predict that. The search reads this copy where its playouts stop.
 """
 
 from __future__ import annotations
@@ -19,63 +19,69 @@ import torch.nn.functional as F
 from . import duel, duel_net, duel_search
 from .duel_train import Symmetry, to_device
 
-RESULT_VERSION = 1
+RESULT_VERSION = 2
 
 
-def play(searcher, out: Path, positions, seed, games=2048, wander=.15, keep=.25, cap=400, shard=250_000, player="", first_shard=0):
-    """Write shards of positions from finished games: `state`, `winner`, `margin` (seat 0's final points minus seat 1's).
+def smoothed(wins, end, lam):
+    """Lambda returns for one game: each decision's target blends all later estimates `wins[t + 1:]` and the `end`."""
+    out, later = np.empty(len(wins), np.float32), end
+    for t in range(len(wins) - 1, -1, -1):
+        out[t] = later
+        later = (1 - lam) * wins[t] + lam * later
+    return out
+
+
+def play(searcher, out: Path, positions, seed, games=2048, wander=.15, keep=.08, sure=.98, lam=.97, cap=400, shard=250_000,
+         player="", first_shard=0):
+    """Write shards of positions with `target` (seat 0's win chance from what followed) and `winner` (-1 if stopped early).
 
     The top move is played, except that a share `wander` of moves is drawn from
-    the network's distribution, so other plausible moves are seen too. A game at
-    the turn cap goes to a seat the network gives over 90%, and is dropped otherwise.
+    the network's distribution, so other plausible moves are seen too. A game
+    stops once the network is `sure` of the winner, since such games can drag on
+    for a hundred turns, and its last estimate stands in for the result.
     """
     rng, serial = np.random.default_rng((seed, first_shard)), seed * 10**9 + first_shard * 10**7
     board, ids = duel.new_games(np.arange(serial, serial + games)), np.arange(games)
-    serial, next_id, results, store, waiting, made, clock = serial + games, games, {}, [], 0, 0, time.time()
-    finished = capped = 0
-    look = shard      # positions to have before looking for a shard's worth from finished games
+    serial, next_id, store, ready, waiting, made, clock = serial + games, games, [], [], 0, 0, time.time()
+    path, finished, stopped = [[] for _ in range(games)], 0, 0      # seat 0's estimates since each game began
+    kept = [[] for _ in range(games)]                               # (decision, position) pairs
     while made < positions:
         duel.advance(board, cap=cap, threads=searcher.threads)
-        late = np.flatnonzero((board["winner"] < 0) & (board["turn"] > cap))
-        winner = board["winner"].astype(int)
-        if len(late):
-            win = searcher.evaluate(board[late])[1]
-            sure = np.maximum(win, 1 - win) > .9
-            winner[late] = np.where(sure, np.where(win > .5, board["cur"][late], 1 - board["cur"][late]), -1)
-            capped += len(late)
-        over = np.flatnonzero((board["winner"] >= 0) | (board["turn"] > cap))
-        if len(over):
-            points = duel.info(board[over])[:, 6:8].astype(int)
-            results.update({ids[i]: (winner[i], a - b) for i, (a, b) in zip(over, points)})
-            finished += len(over)
-            board[over] = duel.new_games(np.arange(serial, serial + len(over)))
-            ids[over] = np.arange(next_id, next_id + len(over))
-            serial, next_id = serial + len(over), next_id + len(over)
-            continue
-        p = searcher.evaluate(board)[0].exp().cpu().numpy()
-        drawn = (p.cumsum(1) > rng.random((games, 1)) * p.sum(1, keepdims=True)).argmax(1)
-        kept = np.flatnonzero(rng.random(games) < keep)
-        store.append((board[kept], ids[kept]))
-        waiting += len(kept)
-        duel.step(board, np.where(rng.random(games) < wander, drawn, p.argmax(1)), threads=searcher.threads)
-        if waiting >= look:
-            state, gid = (np.concatenate(x) for x in zip(*store))
-            known = np.isin(gid, np.fromiter(results, int))
-            if known.sum() < shard:
-                store, look = [(state, gid)], waiting + max(games, shard - int(known.sum()))
-                continue
-            won, margin = np.array([results[g] for g in gid[known]]).T
-            use = won >= 0
-            store, waiting = [(state[~known], gid[~known])], int((~known).sum())      # running games go in a later shard
-            results, look = {}, waiting + shard
-            state = state[known][use]
-            path = out / f"games-{seed}-{first_shard:03d}.npz"
-            with open(path.with_suffix(".tmp"), "wb") as f:
-                np.savez(f, version=RESULT_VERSION, engine=duel.DUEL_VERSION, player=player, winner=won[use].astype(np.int8),
-                         margin=margin[use].astype(np.int8), state=state.view(np.uint8).reshape(len(state), -1), game=gid[known][use])
-            path.with_suffix(".tmp").replace(path)
-            first_shard, made = first_shard + 1, made + len(state)
-            print(f"{made:,} positions, {finished:,} games, {capped:,} at the turn cap, {finished / (time.time() - clock):.1f} games/s",
+        logp, win = searcher.evaluate(board)      # meaningless for finished games, which are replaced below
+        win = np.where(board["cur"] == 0, win, 1 - win)
+        done = board["winner"] >= 0
+        over = done | (board["turn"] > cap) | (np.maximum(win, 1 - win) > sure)
+        for i in np.flatnonzero(over):
+            if kept[i]:
+                target = smoothed(np.array(path[i]), float(board["winner"][i] == 0) if done[i] else win[i], lam)
+                at, states = zip(*kept[i])
+                ready.append((np.stack(states), target[list(at)], np.full(len(at), board["winner"][i], np.int8), np.full(len(at), ids[i])))
+                waiting += len(at)
+            path[i], kept[i] = [], []
+        finished, stopped = finished + int(over.sum()), stopped + int((over & ~done).sum())
+        if over.any():
+            n = int(over.sum())
+            board[over], ids[over] = duel.new_games(np.arange(serial, serial + n)), np.arange(next_id, next_id + n)
+            serial, next_id = serial + n, next_id + n
+        live = np.flatnonzero(~over)
+        p = logp.exp().cpu().numpy()[live]
+        drawn = (p.cumsum(1) > rng.random((len(live), 1)) * p.sum(1, keepdims=True)).argmax(1)
+        for i in live[rng.random(len(live)) < keep]:
+            kept[i].append((len(path[i]), board[i].copy()))
+        for i in live:
+            path[i].append(win[i])
+        action = np.full(games, -1, np.int32)      # new games start on the next round
+        action[live] = np.where(rng.random(len(live)) < wander, drawn, p.argmax(1))
+        duel.step(board, action, threads=searcher.threads)
+        if waiting >= shard:
+            state, target, winner, game = (np.concatenate(x) for x in zip(*ready))
+            name = out / f"games-{seed}-{first_shard:03d}.npz"
+            with open(name.with_suffix(".tmp"), "wb") as f:
+                np.savez(f, version=RESULT_VERSION, engine=duel.DUEL_VERSION, player=player, winner=winner, target=target,
+                         state=state.view(np.uint8).reshape(len(state), -1), game=game)
+            name.with_suffix(".tmp").replace(name)
+            first_shard, made, ready, waiting = first_shard + 1, made + len(state), [], 0
+            print(f"{made:,} positions, {finished:,} games, {stopped:,} stopped early, {finished / (time.time() - clock):.1f} games/s",
                   flush=True)
 
 
@@ -83,11 +89,11 @@ def load(path):
     z = np.load(path)
     if int(z["version"]) != RESULT_VERSION or int(z["engine"]) != duel.DUEL_VERSION:
         raise ValueError("shard written for another version")
-    return np.ascontiguousarray(z["state"]).view(duel.GAME)[:, 0], z["winner"], z["margin"], str(z["player"])
+    return np.ascontiguousarray(z["state"]).view(duel.GAME)[:, 0], z["target"], z["winner"], str(z["player"])
 
 
 def fit(args):
-    """Train `--start` to predict winners. Prints the held-out log loss next to the starting network's."""
+    """Train `--start` on the targets. Reports the held-out log loss on them."""
     device = torch.device(args.device)
     files = sorted(args.data.glob("games-*.npz"))
     held, files = files[-1], files[:-1]
@@ -97,10 +103,8 @@ def fit(args):
 
     def batch(shard, index):
         games = shard[0][index]
-        seat0 = games["cur"] == 0
-        won = torch.as_tensor(shard[1][index] == games["cur"], device=device).float()
-        margin = torch.as_tensor(np.where(seat0, 1, -1) * shard[2][index] / 15, device=device).float()
-        return to_device(buf.encode(games, threads=args.threads), device), won, margin
+        target = np.where(games["cur"] == 0, shard[1][index], 1 - shard[1][index])
+        return to_device(buf.encode(games, threads=args.threads), device), torch.as_tensor(target, device=device).float()
 
     test = load(held)
 
@@ -108,8 +112,8 @@ def fit(args):
     def check():
         net.eval()
         rows = np.arange(0, len(test[0]) - args.batch + 1, args.batch)[:args.checks]
-        loss = torch.cat([F.binary_cross_entropy_with_logits(net(*x)[1].float(), won, reduction="none")
-                          for x, won, _ in (batch(test, np.arange(i, i + args.batch)) for i in rows)]).cpu().numpy()
+        loss = torch.cat([F.binary_cross_entropy_with_logits(net(*x)[1].float(), y, reduction="none")
+                          for x, y in (batch(test, np.arange(i, i + args.batch)) for i in rows)]).cpu().numpy()
         turns = test[0]["turn"][:len(loss)]
         net.train()
         parts = [f"{loss[(turns >= a) & (turns < b)].mean():.4f}" for a, b in ((0, 20), (20, 50), (50, 999)) if ((turns >= a) & (turns < b)).any()]
@@ -124,10 +128,9 @@ def fit(args):
         for i in range(0, len(rows) - args.batch + 1, args.batch):
             for group in opt.param_groups:
                 group["lr"] = args.lr * min(1, (step + 1) / 200) * (.02 + .98 * .5 * (1 + math.cos(math.pi * min(1, step / total))))
-            x, won, margin = batch(shard, np.sort(rows[i:i + args.batch]))
+            x, y = batch(shard, np.sort(rows[i:i + args.batch]))
             x, _ = turn(x)
-            _, win, points = net(*x)
-            loss = F.binary_cross_entropy_with_logits(win.float(), won) + args.margin * F.mse_loss(points.float(), margin)
+            loss = F.binary_cross_entropy_with_logits(net(*x)[1].float(), y)
             opt.zero_grad(set_to_none=True)
             loss.backward()
             torch.nn.utils.clip_grad_norm_(net.parameters(), 1.0)
@@ -147,7 +150,9 @@ def main(argv=None):
     p.add_argument("--positions", type=int, required=True)
     p.add_argument("--seed", type=int, required=True)
     p.add_argument("--games", type=int, default=2048)
-    p.add_argument("--keep", type=float, default=.25, help="share of positions kept; neighbours say nearly the same")
+    p.add_argument("--keep", type=float, default=.08, help="share of positions kept; many from one game invite memorizing")
+    p.add_argument("--sure", type=float, default=.98, help="stop a game above this win chance")
+    p.add_argument("--lam", type=float, default=.97, help="weight of later estimates, per decision")
     p.add_argument("--shard", type=int, default=250_000)
     q = sub.add_parser("fit")
     q.add_argument("--data", type=Path, required=True)
@@ -155,8 +160,7 @@ def main(argv=None):
     q.add_argument("--out", type=Path, required=True)
     q.add_argument("--epochs", type=int, default=1)
     q.add_argument("--batch", type=int, default=1024)
-    q.add_argument("--lr", type=float, default=5e-4)
-    q.add_argument("--margin", type=float, default=.5, help="weight of predicting the final points")
+    q.add_argument("--lr", type=float, default=2e-4)
     q.add_argument("--checks", type=int, default=100, help="held-out batches per report")
     q.add_argument("--every", type=int, default=4, help="shards between reports")
     for x in (p, q):
@@ -170,7 +174,7 @@ def main(argv=None):
     done = [len(np.load(f)["winner"]) for f in sorted(args.out.glob(f"games-{args.seed}-*.npz"))]
     if sum(done) < args.positions:
         play(duel_search.Searcher(net, device=args.device, threads=args.threads, chunk=2048), args.out, args.positions - sum(done),
-             args.seed, args.games, keep=args.keep, shard=args.shard, player=data["provenance"], first_shard=len(done))
+             args.seed, args.games, keep=args.keep, sure=args.sure, lam=args.lam, shard=args.shard, player=data["provenance"], first_shard=len(done))
     print("done", flush=True)
 
 
