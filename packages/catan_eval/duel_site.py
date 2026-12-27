@@ -23,6 +23,7 @@ from catan_ml import duel
 
 # Site resource order (brick, wood, sheep, wheat, ore) to the engine's (lumber, brick, wool, grain, ore).
 TO_ENGINE = (1, 0, 2, 3, 4)
+LEAST_SEARCH_S = 1.5
 PHASE = dict(setup_settlement=0, setup_road=1, pre_roll=2, main=3, discard=4, robber=5, free_road=6)
 
 
@@ -163,9 +164,13 @@ class NetPlayer:
             self.torch.cuda.empty_cache()
 
     def decide(self, games, parts=1):
-        """`parts` is how many decisions one site move takes; they share the time limit."""
+        """`parts` is how many decisions one site move takes; they share the time limit.
+
+        One search takes about a second even when it stops at the first check,
+        so the network alone picks the cards of a discard too large for that.
+        """
         torch, self.last = self.torch, {}
-        if self.searcher is not None:
+        if self.searcher is not None and self.search.seconds >= LEAST_SEARCH_S * parts:
             self.searcher.config = replace(self.search, seconds=self.search.seconds / parts)
             a, win, self.last = self.searcher.choose(games, self.rng)
             return a, win

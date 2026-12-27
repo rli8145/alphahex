@@ -58,7 +58,7 @@ def test_cards_of_one_discard_share_the_time_limit(tmp_path):
     choose = player.searcher.choose
     player.searcher.choose = lambda *a: limits.append(player.searcher.config.seconds) or choose(*a)
     games = duel.new_games([0])
-    for parts in (6, 1):
+    for parts in (6, 1, 9):      # nine cards would not fit in 12 seconds, so the network picks them
         player.decide(games, parts)
     assert limits == [2, 12] and player.describe()["search"]["seconds"] == 12
     assert player.describe()["search"]["judge"].endswith("net.pt") and "player" not in player.describe()["search"]
