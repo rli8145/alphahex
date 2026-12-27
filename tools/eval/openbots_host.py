@@ -256,8 +256,11 @@ def load(spec, device):
         import catanbot
         from catanbot.player import Bot
         weights = Path(catanbot.__file__).resolve().parents[1] / "weights" / "ema_12000.pt"
-        search = {"bare": "none", "light": "light,guess=0"}.get(preset, preset)
-        opening = None if search == "none" else (20, 6, 6, 4)
+        from catanbot.web.server import PRESETS
+        # Its own presets (v53 is full strength) also set the opening search.
+        own = {p["id"]: p for p in PRESETS}.get(preset)
+        search = own["search"] if own else {"light": "light,guess=0"}.get(preset, preset)
+        opening = (20, 6, 6, 4) if own is None else tuple(map(int, own["opening"].split(","))) if own["opening"] else None
         return Bot(str(weights), search=search, opening=opening, device=device)
     raise ValueError(f"unknown bot {spec}")
 

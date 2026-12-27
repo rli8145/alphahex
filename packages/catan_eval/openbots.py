@@ -76,7 +76,7 @@ def main(argv=None):
 
     parser = argparse.ArgumentParser(description="Seat-swapped pairs against a local open-source bot.")
     parser.add_argument("--agent", required=True)
-    parser.add_argument("--bot", required=True, help="qatan:bare, qatan:v53_fast, clairo:bare, clairo:light, ...")
+    parser.add_argument("--bot", required=True, help="qatan:v53 or clairo:v53 (full strength), qatan:bare, clairo:bare, clairo:light, ...")
     parser.add_argument("--pairs", type=int, required=True)
     parser.add_argument("--seed-start", type=int, required=True)
     parser.add_argument("--deadline-s", type=float, required=True)
