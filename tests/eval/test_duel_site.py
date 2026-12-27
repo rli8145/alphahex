@@ -62,3 +62,48 @@ def test_cards_of_one_discard_share_the_time_limit(tmp_path):
         player.decide(games, parts)
     assert limits == [2, 12] and player.describe()["search"]["seconds"] == 12
     assert player.describe()["search"]["judge"].endswith("net.pt") and "player" not in player.describe()["search"]
+
+
+def test_an_interrupted_match_continues_and_replays_the_broken_game(tmp_path, monkeypatch):
+    from catan_eval import openbots
+
+    played, fail = [], [True]
+
+    class Site:
+        def __init__(self, bot, device):
+            pass
+
+        def seat(self, seed, human):
+            self.at = seed, human
+
+        def close(self):
+            pass
+
+    class Player:
+        def __init__(self, *a):
+            pass
+
+        def release(self):
+            pass
+
+    def play(site, player, record, seed):
+        played.append(site.at)
+        record.write_text('{"kind": "start"}\n')
+        if site.at == (5, 1) and fail.pop():
+            raise RuntimeError("out of memory")
+        row = dict(kind="result", winner=0, players=[dict(vp=15), dict(vp=7)], stats={})
+        record.write_text(json.dumps(row) + "\n")
+        return row
+
+    monkeypatch.setattr(openbots, "LocalSite", Site)
+    monkeypatch.setattr(duel_site, "NetPlayer", Player)
+    monkeypatch.setattr(duel_site, "play", play)
+    run = ["--net", "n", "--bot", "b", "--pairs", "2", "--seed-start", "5", "--out", str(tmp_path / "m")]
+    with pytest.raises(RuntimeError):
+        duel_site.main(run)
+    fail.append(False)
+    duel_site.main(run)
+    assert played == [(5, 0), (5, 1), (5, 1), (6, 0), (6, 1)]
+    assert (tmp_path / "m" / "5-s1.broken0").exists()
+    with pytest.raises(SystemExit, match="other settings"):
+        duel_site.main([*run, "--futures", "9"])

@@ -15,6 +15,7 @@ from contextlib import redirect_stdout
 from pathlib import Path
 
 import cppanatron as cpp
+import torch
 
 A, P = cpp.ActionType, cpp.ActionPrompt
 # Site order: Brick, Wood, Sheep, Wheat, Ore. Engine order: wood, brick, sheep, wheat, ore.
@@ -172,6 +173,8 @@ class Table:
         else:
             self.push(self.execute(self.legal()[kind, tuple(args)]))
         self.bot_moves()
+        if torch.cuda.is_initialized():      # the client shares the card
+            torch.cuda.empty_cache()
 
     def view(self):
         g, phase = self.game, self.phase()
@@ -270,8 +273,6 @@ def main():
     parser.add_argument("--bot", required=True)
     parser.add_argument("--device", default="cpu")
     args = parser.parse_args()
-    import torch
-
     torch.set_num_threads(1)
     with redirect_stdout(sys.stderr):
         bot = load(args.bot, args.device)

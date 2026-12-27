@@ -157,6 +157,11 @@ class NetPlayer:
                     update=self.data.get("update"), engine=duel.DUEL_VERSION,
                     search=None if self.search is None else dict(asdict(self.search), **self.helpers))
 
+    def release(self):
+        """Give cached GPU memory back, since a local opponent shares the card."""
+        if self.device != "cpu":
+            self.torch.cuda.empty_cache()
+
     def decide(self, games, parts=1):
         """`parts` is how many decisions one site move takes; they share the time limit."""
         torch, self.last = self.torch, {}
@@ -229,6 +234,7 @@ def play(client, player, record: Path, seed: int, poll_s=1.0) -> dict:
         note(kind="decision", revision=view["revision"], phase=view["phase"], move=[kind, args], win=round(win, 4),
              seconds=round(time.perf_counter() - start, 3), difference=difference, search=player.last)
         stats["decisions"] += 1
+        player.release()
         match = client.act(game_id, view["revision"], kind, args)
         view = match["view"]
     summary = dict(kind="result", game_id=game_id, human=tracker.human, status=match.get("status"),
@@ -236,6 +242,15 @@ def play(client, player, record: Path, seed: int, poll_s=1.0) -> dict:
     note(**summary)
     out.close()
     return summary
+
+
+def finished(record: Path):
+    """The result row of a completed game, or None."""
+    if not record.exists():
+        return None
+    lines = record.read_text(encoding="utf-8").splitlines()
+    row = json.loads(lines[-1]) if lines and lines[-1].endswith("}") else {}
+    return row if row.get("kind") == "result" else None
 
 
 def main(argv=None):
@@ -262,13 +277,24 @@ def main(argv=None):
         from catan_ml.duel_search import SearchConfig
 
         search = SearchConfig(seconds=args.search_s, futures=args.futures, plans=args.plans)
-    args.out.mkdir(parents=True, exist_ok=False)
+    args.out.mkdir(parents=True, exist_ok=True)
+    settings, plan = vars(args).items(), args.out / "settings.json"
+    settings = {k: str(v) for k, v in settings if k not in ("out", "pairs")}
+    if plan.exists() and json.loads(plan.read_text(encoding="utf-8")) != settings:
+        raise SystemExit(f"{args.out} holds a match with other settings")
+    plan.write_text(json.dumps(settings, indent=1), encoding="utf-8")
     player, site, rows = NetPlayer(args.net, args.device, search, 0, args.player, args.judge), LocalSite(args.bot, device=args.bot_device), []
     try:
         for seed in range(args.seed_start, args.seed_start + args.pairs):
             for human in (0, 1):
-                site.seat(seed, human)
-                row = play(site, player, args.out / f"{seed}-s{human}.jsonl", seed)
+                record = args.out / f"{seed}-s{human}.jsonl"
+                row = finished(record)      # a rerun continues the match
+                if row is None:
+                    if record.exists():      # broken off: kept aside and always played again, whoever was ahead
+                        record.rename(record.with_suffix(f".broken{len(list(args.out.glob(record.stem + '.broken*')))}"))
+                    site.seat(seed, human)
+                    row = play(site, player, record, seed)
+                    player.release()
                 rows.append(row["winner"] == human)
                 vp = [p["vp"] for p in row["players"]]
                 print(f"{seed} seat {human}: {'WIN' if rows[-1] else 'loss'} {vp[human]}-{vp[1 - human]} {row['stats']}",
