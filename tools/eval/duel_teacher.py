@@ -5,6 +5,10 @@ dice, draws and steals, into the external engine that the network reads. The
 legal moves of both engines are compared at every position. Run only with the
 isolated interpreter. Output shards record the teacher, since a network
 trained on them inherits its play.
+
+With --student, our own network holds one seat of every game and the teacher
+the other, both playing top moves as in a match. The teacher labels all of it,
+so the student is corrected in the positions its own mistakes lead to.
 """
 
 import argparse
@@ -15,7 +19,7 @@ import numpy as np
 import torch
 
 import cppanatron as cpp
-from catan_ml import duel
+from catan_ml import duel, duel_net
 from duel_mirror import KINDS, Mirror
 from openbots_host import SETUP
 
@@ -100,6 +104,8 @@ def main():
     parser.add_argument("--seed", type=int, required=True)
     parser.add_argument("--temperature", type=float, default=1.0)
     parser.add_argument("--random", type=float, default=0.02, help="chance of a random legal move, for variety")
+    parser.add_argument("--student", type=Path, help="our network, to hold one seat of every game")
+    parser.add_argument("--decided", type=float, default=1.0, help="share kept of positions the teacher gives over 98%% or under 2%%")
     args = parser.parse_args()
     from qatan.spaces import ObsBuffers, obs_version
 
@@ -110,7 +116,13 @@ def main():
     bridge, rng = Bridge(spaces), np.random.default_rng(args.seed)
     flat = torch.as_tensor(np.where(bridge.flat < 0, duel.ACTIONS, bridge.flat), device=device)
     buf = ObsBuffers(n, spaces.size, version)
-    games, serial = duel.new_games(np.arange(n) + args.seed * 10**9), n
+    student = duel_net.load(args.student, device)[0] if args.student else None
+    ours = duel.Buffers(n)
+    # A rerun adds shards with new games after the ones already there.
+    shard = len(list(args.out.glob(f"{args.teacher}-{args.seed}-*.npz")))
+    base = args.seed * 10**9 + shard * 10**6
+    rng = np.random.default_rng((args.seed, shard)) if shard else rng
+    games, serial = duel.new_games(np.arange(n) + base), n
     duel.printed_ports(games)      # the external map has one port layout
     theirs = []
     for i in range(n):
@@ -118,7 +130,9 @@ def main():
         games[i]["first"] = games[i]["cur"] = games[i]["turn_seat"] = first
         theirs.append(fast)
     ids = np.arange(n)
-    store, results, made, shard, t0 = [], {}, 0, 0, time.time()
+    store, results, made, t0 = [], {}, 0, time.time()
+    args.positions -= shard * args.shard
+    print(f"{shard} shards already there", flush=True)
 
     def flush():
         nonlocal store, shard
@@ -154,7 +168,17 @@ def main():
             p = torch.zeros(n, duel.ACTIONS + 1, device=device).index_add_(1, flat, logits.softmax(-1))[:, :duel.ACTIONS]
             play = (p.clamp_min(1e-12).log() / args.temperature).masked_fill(torch.as_tensor(mine, device=device) == 0, -1e9)
             actions = torch.multinomial(play.softmax(-1), 1)[:, 0].cpu().numpy()
+            if student is not None:
+                actions = play.argmax(-1).cpu().numpy()
+                rows = np.flatnonzero(games["cur"] == ids % 2)
+                if len(rows):
+                    y = [torch.as_tensor(a, device=device) for a in ours.encode(games[rows], threads=2)]
+                    legal = torch.as_tensor(mine[rows], device=device).bool()
+                    actions[rows] = student(*y)[0].masked_fill(~legal, -1e9).argmax(-1).cpu().numpy()
         chosen = mine.sum(1) > 1       # forced moves teach nothing
+        if args.decided < 1:
+            chance = win.cpu().numpy()
+            chosen &= (np.abs(chance - .5) < .48) | (rng.random(n) < args.decided)
         store.append((games[chosen].copy(), p.cpu().numpy()[chosen].astype(np.float16),
                       win.cpu().numpy()[chosen].astype(np.float32), ids[chosen].copy()))
         made += int(chosen.sum())
@@ -168,7 +192,7 @@ def main():
         for i in np.flatnonzero((games["winner"] >= 0) | (games["turn"] >= 399)):
             results[int(ids[i])] = int(games[i]["winner"])
             serial += 1
-            fresh = duel.new_games([args.seed * 10**9 + serial])
+            fresh = duel.new_games([base + serial])
             duel.printed_ports(fresh)
             fast, first = bridge.mirror(fresh[0], serial)
             fresh["first"] = fresh["cur"] = fresh["turn_seat"] = first

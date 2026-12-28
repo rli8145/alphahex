@@ -510,6 +510,55 @@ API void duel_advance(Game* g, int n, int cap, int threads) {
         }
     });
 }
+// Every outcome of move `a` if it draws a roll, card or theft: values for `chance` and their odds.
+static int outcomes(const Game& g, int a, int* value, double* odds) {
+    int p = g.cur, n = 0;
+    if (a == A_ROLL) {
+        double w[11]; roll_weights(g, p, w);
+        for (int i = 0; i < 11; i++) if (w[i] > 0) { value[n] = i + 2; odds[n++] = w[i]; }
+    } else if (a == A_BUY || (a >= A_ROBBER && a < A_ROLL)) {
+        bool there = a == A_BUY;
+        if (!there) for (int k = 0; k < 6; k++) there |= g.owner[tile_node[a - A_ROBBER][k]] == 1 - p;
+        const i8* pile = a == A_BUY ? g.deck : g.res[1 - p];
+        int cards = 0;
+        for (int i = 0; i < 5; i++) cards += pile[i];
+        if (there) for (int i = 0; i < 5; i++) if (pile[i]) { value[n] = i; odds[n++] = pile[i] / (double)cards; }
+    }
+    return n;
+}
+// duel_step then duel_advance, also listing every way each roll, card or theft could have gone.
+// The luck of game i is the sum of weight * value over its listed positions: what happened minus the average.
+// Returns the number of positions, or -1 if they do not fit.
+API int duel_follow(Game* g, const int* actions, int n, int cap, Game* out, int* owner, double* weight, int room) {
+    int used = 0;
+    for (int i = 0; i < n; i++) {
+        u8 m[NA];
+        for (int a = actions[i];; a = -1) {
+            if (a < 0) {
+                if (g[i].phase == OVER || g[i].turn > cap || legal(g[i], m) != 1) break;
+                for (a = 0; !m[a];) a++;
+            }
+            int value[11]; double odds[11];
+            int k = outcomes(g[i], a, value, odds), at = used;
+            if (k > 1) {
+                if (used + k > room) return -1;
+                for (int j = 0; j < k; j++, used++) {
+                    out[used] = g[i]; apply(out[used], a, value[j]); owner[used] = i; weight[used] = -odds[j];
+                }
+            }
+            Game before = g[i];
+            apply(g[i], a, -1);
+            if (k > 1) {
+                int got = -1, p = before.cur;
+                if (a == A_ROLL) got = g[i].last_roll;
+                else for (int d = 0; d < 5; d++)
+                    if (a == A_BUY ? g[i].deck[d] < before.deck[d] : g[i].res[p][d] > before.res[p][d]) got = d;
+                for (int j = 0; j < k; j++) if (value[j] == got) weight[at + j] += 1;
+            }
+        }
+    }
+    return used;
+}
 API void duel_legal(const Game* g, u8* mask, int n, int threads) { parallel(n, threads, [=](int i) { legal(g[i], mask + i * NA); }); }
 API void duel_encode(const Game* g, const int* seat, float* N, float* E, float* T, float* P, float* G, int n, int threads) {
     parallel(n, threads, [=](int i) {

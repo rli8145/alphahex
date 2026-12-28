@@ -85,6 +85,14 @@ class DuelNet(nn.Module):
         return logits, self.value(top)[:, 0], self.margin(top)[:, 0]
 
 
+@torch.no_grad()
+def sharpen(net, k):
+    """Multiply every move logit by `k`. The top move and the value stay the same."""
+    for layer in (net.n_out, net.e_out, net.t_out, net.plain[-1]):
+        layer.weight.mul_(k)
+        layer.bias.mul_(k)
+
+
 def save(path, net, **extra):
     torch.save(dict(net_version=NET_VERSION, engine_version=duel.DUEL_VERSION, widths=duel.widths(),
                     config=net.config, state=net.state_dict(), **extra), path)
