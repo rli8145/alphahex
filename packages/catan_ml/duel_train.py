@@ -21,6 +21,7 @@ from . import duel, duel_net
 
 SHARD_VERSION = 1
 RESUME_VERSION = 2
+SURE = math.log(.985)
 
 
 class Symmetry:
@@ -191,7 +192,7 @@ def head_to_head(a, b, pairs, seed, device, threads=4):
 
 def selfplay(args):
     """PPO on both seats of the same games. The value is zero-sum, so one return serves both players."""
-    device = torch.device("cuda")
+    device = torch.device(args.device)
     torch.manual_seed(args.seed)
     rng = np.random.default_rng(args.seed)
     args.out.mkdir(parents=True, exist_ok=True)
@@ -275,6 +276,9 @@ def selfplay(args):
             for s, a_ in zip(store, x):
                 s[t] = torch.as_tensor(a_)
             masks[t], learn[t] = torch.as_tensor(mask).bool(), guest != seat
+            if args.sure_share < 1:      # moves the network is already sure of carry almost no signal for the policy
+                sure = (logp.amax(1) > SURE).cpu().numpy()
+                learn[t] &= ~sure | (rng.random(n) < args.sure_share)
             duel.step(games, a.cpu().numpy(), threads=args.threads)
             duel.advance(games, threads=args.threads)
             over = (games["winner"] >= 0) | (games["turn"] > 400)
@@ -419,10 +423,12 @@ def main(argv=None):
     q.add_argument("--policy-weight", type=float, default=1.0, help="0 trains only the win estimate")
     q.add_argument("--ema", type=float, default=.99)
     q.add_argument("--past", type=float, default=.2)
+    q.add_argument("--sure-share", type=float, default=1.0, help="share to learn from of moves played with over 98.5%% certainty")
     q.add_argument("--save-every", type=int, default=50)
     q.add_argument("--check-pairs", type=int, default=400)
     q.add_argument("--threads", type=int, default=4)
     q.add_argument("--seed", type=int, default=0)
+    q.add_argument("--device", default="cuda")
     args = parser.parse_args(argv)
     dict(imitate=imitate, selfplay=selfplay)[args.mode](args)
 
