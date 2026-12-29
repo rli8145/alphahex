@@ -154,12 +154,13 @@ def lambda_gains(values, outcome, done, lam):
     """Generalized advantages along a (steps, games) grid, all from seat 0's side.
 
     `values` has one more row than the rest. A finished game's return is its
-    outcome, and nothing carries over into the game that replaces it.
+    outcome, and nothing carries over into the game that replaces it. `lam` is
+    one number, or a grid with the weight of what follows each decision.
     """
     gain, out = torch.zeros_like(values[0]), torch.empty_like(outcome)
     for t in reversed(range(len(outcome))):
         after = torch.where(done[t] > 0, outcome[t], values[t + 1])
-        gain = after - values[t] + lam * (1 - done[t]) * gain
+        gain = after - values[t] + (lam[t] if torch.is_tensor(lam) else lam) * (1 - done[t]) * gain
         out[t] = gain
     return out
 
@@ -249,13 +250,14 @@ def selfplay(args):
         acts, logps, values = (torch.zeros((steps + (k == 2), n), device=device) for k in range(3))
         acts = acts.long()
         sign, learn = np.empty((steps + 1, n), np.float32), np.empty((steps, n), bool)
+        turns = np.empty((steps + 1, n), np.float32)
         done, outcome = np.zeros((steps, n), bool), np.zeros((steps, n), np.float32)
         net.eval()
         duel.advance(games, threads=args.threads)
         for t in range(steps + 1):
             x = buf.encode(games, threads=args.threads)
             seat = games["cur"].copy()
-            sign[t] = 1 - 2 * seat
+            sign[t], turns[t] = 1 - 2 * seat, games["turn"]
             with torch.no_grad():
                 f = to_device(x, device)
                 logits, win, _ = net(*f)
@@ -294,8 +296,12 @@ def selfplay(args):
         # Advantages from seat 0's side, then turned to each mover's.
         sg, dn, oc = (torch.as_tensor(v, device=device).float() for v in (sign, done, outcome))
         v0 = values * sg
-        returns = ((lambda_gains(v0, oc, dn, args.value_lam) + v0[:-1]) * sg[:-1]).clamp(-1, 1)
-        adv = lambda_gains(v0, oc, dn, args.lam) * sg[:-1]
+        lam, value_lam = args.lam, args.value_lam
+        if args.per_turn:      # a turn of many small decisions should not use up the horizon
+            passed = torch.as_tensor(np.diff(turns, axis=0).clip(0), device=device)
+            lam, value_lam = lam ** passed, value_lam ** passed
+        returns = ((lambda_gains(v0, oc, dn, value_lam) + v0[:-1]) * sg[:-1]).clamp(-1, 1)
+        adv = lambda_gains(v0, oc, dn, lam) * sg[:-1]
         rows = np.flatnonzero(learn.ravel())
         a_mean, a_std = adv.view(-1)[rows].mean(), adv.view(-1)[rows].std()
         flat = [s.view(steps * n, *s.shape[2:]) for s in store]
@@ -412,6 +418,7 @@ def main(argv=None):
     # almost the same way (cosine .92), measured on the first imitation network.
     q.add_argument("--lam", type=float, default=.8)
     q.add_argument("--value-lam", type=float, default=.95)
+    q.add_argument("--per-turn", action="store_true", help="apply both lambdas once per turn passed, not once per decision")
     q.add_argument("--accum", type=int, default=8, help="batches per optimizer step")
     # PPO improves the network as it samples, which can leave its top move no better. Sharpening alone did not fix that.
     q.add_argument("--sharpen", type=float, default=2.0, help="scale the starting network's move logits")

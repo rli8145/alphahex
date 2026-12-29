@@ -135,6 +135,8 @@ def test_lambda_gains_stop_at_the_end_of_a_game():
     np.testing.assert_allclose(gains, [.2 + .5 * .7, .7, .7], atol=1e-6)
     full = duel_train.lambda_gains(values, outcome, done, 1.)[:, 0]
     np.testing.assert_allclose(full + values[:3, 0], [1, 1, .5], atol=1e-6)
+    grid = duel_train.lambda_gains(values, outcome, done, torch.tensor([[1.], [.5], [.5]]))[:, 0]      # no turn passed at first
+    np.testing.assert_allclose(grid, [.2 + .7, .7, .7], atol=1e-6)
 
 
 def test_sharpening_keeps_the_top_move_and_the_value():
@@ -195,7 +197,7 @@ def test_self_play_resumes_and_can_skip_moves_it_is_sure_of(tmp_path):
     def run(out, updates, share):
         duel_train.main(["selfplay", "--start", str(tmp_path / "start.pt"), "--out", str(tmp_path / out), "--updates", str(updates), "--envs", "16",
                          "--steps", "16", "--batch", "16", "--accum", "2", "--warm", "5", "--epochs", "1", "--sharpen", "1", "--past", "0",
-                         "--save-every", "10", "--check-pairs", "2", "--threads", "1", "--device", "cpu", "--sure-share", str(share)])
+                         "--save-every", "10", "--check-pairs", "2", "--threads", "1", "--device", "cpu", "--sure-share", str(share), "--per-turn"])
         return [json.loads(x) for x in (tmp_path / out / "log.jsonl").read_text().splitlines()]
 
     rows = [r for r in run("all", 10, 1) if "samples" in r]
