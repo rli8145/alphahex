@@ -159,6 +159,23 @@ network (update 10,000) searches here, and `im64` does not:
 So the next step is to train the network on the moves its own cheap search
 prefers (`duel_expert`, then `duel_train imitate --start`), and to repeat.
 
+### First round of learning from its own search
+
+1.2M positions from its own games were labelled with 8 futures of 2 turns
+(`duel_expert`, tau .007), and the network was trained on them for two epochs.
+All rows are against the starting network, without search on its side.
+
+| Player | Games | Score |
+| --- | --- | --- |
+| The label policy itself | 1,600 | .568 ± .022 |
+| The search's own top move | 1,600 | .576 ± .023 |
+| The network after training | 3,200 | .495 ± .014 |
+
+After training it scores .410 ± .016 against `im64`, about as before. So the labels
+are better than the network, but it did not learn them. The
+labels are fairly repeatable: over 3,017 searched positions, two separate
+labellings of the same choice correlate .67. What the network changed correlates only .15 with them.
+
 ## Order of work
 
 1. Repeat: label our own games with search, train on them, measure against
