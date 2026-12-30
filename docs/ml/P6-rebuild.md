@@ -108,11 +108,79 @@ cover two of them (37 of the 50 VINCO games used the others). The win
 estimate of `im64` is about as good on the unseen ones (log loss .343
 against .328, each ± .017). Move quality there has not been measured.
 
+## Results of 2026-12-26 to 2026-12-30
+
+Exploratory again. There are now two separate lines of networks.
+
+**Taught by Qatan, for private measuring only.** `im96e` is `im96d` trained on
+with 8M more labels from its own games.
+
+| Match | Games | Score |
+| --- | --- | --- |
+| `im96e` against Qatan's network, neither searching | 600 | .493 ± .038 |
+| `im96e` against Clairo's network, neither searching | 600 | .448 ± .035 |
+| `im96e` with search against the full Qatan bot | 40 | .40 (16 wins, 95% interval .26 to .55) |
+
+The full Clairo bot has not been played.
+
+**From random weights, the line meant for publishing.** It learns only from
+its own games. No label, weight or game of another bot goes into it. Other
+bots are used only as opponents that measure it. The network has the size of
+`im64` (1.04M parameters), and `im64` is the yardstick.
+
+| Self-play update | Score against `im64`, 1,600 games each |
+| --- | --- |
+| 1,000 | .261 |
+| 2,000 | .311 |
+| 3,000 | .343 |
+| 5,000 to 8,000 | .392, .378, .380, .390 |
+| 9,000 | .400 |
+| 10,000 | .391 |
+
+Update 9,000 scores .310 ± .040 against Qatan's network, .312 ± .038 against
+Clairo's and .329 ± .023 against `im96e`. Strength has been flat since update
+5,000: update 10,000 scores .502 ± .016 against update 8,000. Bigger steps
+and a horizon counted in turns (`ml/P6.11-turn-horizon`) did not help.
+
+The gap to `im64` is mostly in main-phase decisions after turn 50: letting
+`im64` make those lifts .398 to .475. Why the network is weak there is not
+known. An early guess, that it wastes cards, was not confirmed.
+
+Search adds strength where self-play has stopped. Only the from-scratch
+network (update 10,000) searches here, and `im64` does not:
+
+| Playouts | Games | Score |
+| --- | --- | --- |
+| None | 1,600 | .391 |
+| 8 futures of 2 turns | 400 | .479 ± .048 |
+| 16 futures of 6 turns | 400 | .455 ± .048 |
+| 24 futures of 6 turns, 3 rounds | 200 | .487 ± .065 |
+
+So the next step is to train the network on the moves its own cheap search
+prefers (`duel_expert`, then `duel_train imitate --start`), and to repeat.
+
+### First round of learning from its own search
+
+1.2M positions from its own games were labelled with 8 futures of 2 turns
+(`duel_expert`, tau .007), and the network was trained on them for two epochs.
+All rows are against the starting network, without search on its side.
+
+| Player | Games | Score |
+| --- | --- | --- |
+| The label policy itself | 1,600 | .568 ± .022 |
+| The search's own top move | 1,600 | .576 ± .023 |
+| The network after training | 3,200 | .495 ± .014 |
+
+After training it scores .410 ± .016 against `im64`, about as before. So the labels
+are better than the network, but it did not learn them. The
+labels are fairly repeatable: over 3,017 searched positions, two separate
+labellings of the same choice correlate .67. What the network changed correlates only .15 with them.
+
 ## Order of work
 
-1. Label positions, imitate, and measure against both networks.
-2. Correct the network on positions from its own games until it matches the
-   teacher without search. Self-play waits for a cause or a larger GPU.
-3. Add search and measure against both bots at full strength.
+1. Repeat: label our own games with search, train on them, measure against
+   the previous network and `im64` over at least 1,600 games.
+2. When that stops helping, look at a larger network trained the same way.
+3. Measure the from-scratch bot with search against both bots at full strength.
 4. Preregister a VINCO benchmark. 48 of the 100 agreed games remain, so
    spend them only on a network that leads the offline ladder.
