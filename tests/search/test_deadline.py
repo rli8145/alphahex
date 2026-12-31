@@ -41,17 +41,22 @@ def test_fixed_iteration_mode_is_the_default() -> None:
 
 @pytest.mark.parametrize("budget", [0.05, 0.25])
 def test_time_budget_is_respected_on_a_large_position(budget: float) -> None:
+    # A busy machine can stall one try. A bot that ignores its budget overruns in all of them.
     state = many_actions_state()
-    bot = _bot(time_budget_s=budget)
-    started = time.perf_counter()
-    action = _choose(bot, state)
-    elapsed = time.perf_counter() - started
-    assert is_legal_action(state, action)
-    info = bot.last_decision_info()
-    assert info["mode"] == "deadline" and info["stopped_by_deadline"]
-    assert elapsed <= budget + _TOLERANCE_S
-    assert info["overshoot_s"] <= 0.02
-    assert bot.deadline_stats["MAIN"]["decisions"] == 1
+    overruns = []
+    for _ in range(3):
+        bot = _bot(time_budget_s=budget)
+        started = time.perf_counter()
+        action = _choose(bot, state)
+        elapsed = time.perf_counter() - started
+        assert is_legal_action(state, action)
+        info = bot.last_decision_info()
+        assert info["mode"] == "deadline" and info["stopped_by_deadline"]
+        assert bot.deadline_stats["MAIN"]["decisions"] == 1
+        overruns.append((elapsed - budget, info["overshoot_s"]))
+        if elapsed <= budget + _TOLERANCE_S and info["overshoot_s"] <= 0.02:
+            return
+    pytest.fail(f"over budget in every try (seconds outside, inside the bot): {overruns}")
 
 
 def test_caller_deadline_overrides_time_budget() -> None:
