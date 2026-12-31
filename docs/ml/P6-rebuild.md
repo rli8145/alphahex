@@ -176,11 +176,44 @@ are better than the network, but it did not learn them. The
 labels are fairly repeatable: over 3,017 searched positions, two separate
 labellings of the same choice correlate .67. What the network changed correlates only .15 with them.
 
+### Why the labels were not learned
+
+To grade networks without thousands of games, 7,858 searched positions from
+held-out games got a separate 64-future, 2-turn search. A network's score is the
+win chance its top moves gain over those of the starting network, in
+points per searched move. The search uses the starting network's own win
+estimate, so this measures agreement with that search, not strength itself.
+It still orders known networks correctly (margins are at most .04):
+
+| Top moves of | Gain | Known score |
+| --- | --- | --- |
+| Self-play update 2,000 / 3,000 | -.071 / -.048 | .311 / .343 against `im64` |
+| Self-play updates 5,000 to 10,700, seven checks | -.023 to +.016 | flat |
+| `im64` / `im96e` | +.068 / +.094 | stronger |
+| The labels (8 futures) | +.333 | .568 against the starting network |
+| Best listed move by the 64 futures (biased upward) | +.510 | not played |
+
+Every way of training on the 1M labels stayed between +.01 and +.05:
+
+- Four settings of the usual loss. The three best absorbed most on positions
+  they had seen and little on new ones (.41 against .06 of the change in
+  one case). All four scored .494 to .502 over 3,200 games.
+- Four settings of a loss that is linear in the win chances
+  (KL(new, start) minus the expected win / tau), meant to average out label noise. It did no better.
+
+So this is limited by data. More labels should help slowly, and the labels
+themselves are only 7 points better than the network. Labelling runs at 340
+decisions per second because the GPU is full (58 evaluations per decision).
+
+Self-play really has stopped since update 5,000. That is about when it was made
+faster with a lower learning rate and one pass over the data, which cut the
+movement per update about fivefold. `scratch6` continues it with three times
+the learning rate, two passes and longer averaging.
+
 ## Order of work
 
-1. Repeat: label our own games with search, train on them, measure against
-   the previous network and `im64` over at least 1,600 games.
-2. When that stops helping, look at a larger network trained the same way.
+1. Get self-play moving again (`scratch6`). Judge it against its start over 3,200 games.
+2. If it stays flat, train a larger network the same way.
 3. Measure the from-scratch bot with search against both bots at full strength.
 4. Preregister a VINCO benchmark. 48 of the 100 agreed games remain, so
    spend them only on a network that leads the offline ladder.
