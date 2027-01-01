@@ -265,14 +265,20 @@ against `self0`). Weak signal would leave it level, so the signal itself was che
 
 All are ± .014 to .016. The gains are small at best, and both runs missed the
 mark set beforehand (last two checks above .52). The flaws were real, but
-removing them does not end the plateau.
+removing them does not end the plateau of `self0`.
+
+**The fixed trainer no longer harms a stronger network.** Every earlier trainer
+made `im64` worse (.405 after 100 updates with the first one). With both fixes, smaller steps
+(1e-4) and larger batches it scored .532, .529, .522, .536, .526 and .523 (± .016) against
+its start over 300 updates. So `im64`'s level can be held by self-play, and
+`self0`, which has the same size but learned everything under the flawed
+credit, seems stuck in a worse place. This run was a diagnosis and stays private.
 
 ## Order of work
 
-1. Find out whether the trainer or the practice is the limit: run the fixed
-   trainer on `im64`, a stronger network of the same size (diagnosis only).
-2. If it holds, give the from-scratch network more varied practice or more
-   compute. If it does not, the trainer is still the limit.
+1. Start again from random weights with the fixed trainer (`fresh1`) and compare
+   with the first run after the same number of decisions.
+2. If it leads, continue it. If not, give it more varied practice or more compute.
 3. Measure the from-scratch bot with search against both bots at full strength.
 4. Preregister a VINCO benchmark. 48 of the 100 agreed games remain, so
    spend them only on a network that leads the offline ladder.
