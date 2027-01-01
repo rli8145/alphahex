@@ -199,7 +199,8 @@ def test_self_play_resumes_and_can_skip_moves_it_is_sure_of(tmp_path):
         return [json.loads(x) for x in (tmp_path / out / "log.jsonl").read_text().splitlines()]
 
     rows = [r for r in run("all", 10, 1) if "samples" in r]
-    assert rows[-1]["samples"] == 10 * 16 * 16
+    # Each seat's last decision of an update has nothing later to be judged by, so a few are left out.
+    assert .85 * 10 * 16 * 16 < rows[-1]["samples"] < 10 * 16 * 16
     assert [r for r in run("some", 10, .25) if "samples" in r][-1]["samples"] < .7 * 10 * 16 * 16
     assert [r["update"] for r in run("all", 20, 1) if "samples" in r] == [10, 20]
     assert duel_net.load(tmp_path / "all" / "ema.pt")[1]["provenance"] == "random weights + PPO self-play"
