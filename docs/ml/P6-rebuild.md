@@ -205,15 +205,45 @@ So this is limited by data. More labels should help slowly, and the labels
 themselves are only 7 points better than the network. Labelling runs at 340
 decisions per second because the GPU is full (58 evaluations per decision).
 
-Self-play really has stopped since update 5,000. That is about when it was made
-faster with a lower learning rate and one pass over the data, which cut the
-movement per update about fivefold. `scratch6` continues it with three times
-the learning rate, two passes and longer averaging.
+Self-play really has stopped since update 5,000.
+
+## Why self-play is flat: results of 2026-12-30 and 2026-12-31
+
+`self0` is the from-scratch network at self-play update 10,000. Exploratory,
+3,200 games a row unless noted.
+
+| Possible cause | Test | Result |
+| --- | --- | --- |
+| Steps too small since P6.10 | Three times the learning rate, two passes (`scratch6`) | .512, .485, .485, .485 (± .016) against `self0` after 200 to 800 updates. Not the cause |
+| Network too small | `self0` copied into 96×5 (2.67M parameters, .501 ± .014 against `self0`), then trained on the same search labels | .495 ± .015 and .512 ± .014 against the copy. No clear gain |
+| Poor win estimate | Log loss on 8,192 new games `self0` played with itself, winner as target | `self0` .3887, `im96e` .3883, `im64` .4010. Not the cause there. Positions its own play does not reach were not tested |
+| Stuck in a style | A constant added to one kind of move (8 kinds, ±1 and ±3 nats), then 32 random mixes (1,600 games each), against plain `self0` | Best single .504 ± .011, best mix .507 ± .020, most large ones lose 1 to 5 points. No general habit to fix |
+| Learning signal too weak | Gradients of 40 independent samples of 65,536 moves | See below |
+
+`im96e` (private) scores about .68 against `self0`. It buys more cards (12.0
+against 9.8 a game), builds fewer roads (9.7 against 11.4) and wins largest army
+in 65% of games. Letting it make only the main-phase decisions lifts
+`self0` from .325 to .434. Since no general habit explains this, the
+edge is probably many small choices that depend on the position.
+
+| Credit (λ) | Moves before signal equals noise |
+| --- | --- |
+| .97 | about 6.4M (rough: the signal is only two standard errors from zero) |
+| .8 | 660,000 |
+| .5 | 170,000 |
+
+The from-scratch runs used .95 per move or .93 per turn, and
+`scratch5` learned from about 57M moves. That is few multiples of the noise scale. The
+newest weights also score .482 ± .015 (`scratch5`) and .462 ± .016
+(`scratch6`) against their own running average, so noise costs strength
+directly. Shorter credit relies more on the network's own win estimate. Runs at .8
+and .5 from `self0` are under way.
 
 ## Order of work
 
-1. Get self-play moving again (`scratch6`). Judge it against its start over 3,200 games.
-2. If it stays flat, train a larger network the same way.
+1. Self-play from `self0` with λ .8 and .5, 800 updates each. Continue a setting
+   only if its last two checks average above .52 against `self0`.
+2. If both stay flat, get more signal from each game or use more compute.
 3. Measure the from-scratch bot with search against both bots at full strength.
 4. Preregister a VINCO benchmark. 48 of the 100 agreed games remain, so
    spend them only on a network that leads the offline ladder.
