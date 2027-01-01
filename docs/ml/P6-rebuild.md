@@ -205,15 +205,80 @@ So this is limited by data. More labels should help slowly, and the labels
 themselves are only 7 points better than the network. Labelling runs at 340
 decisions per second because the GPU is full (58 evaluations per decision).
 
-Self-play really has stopped since update 5,000. That is about when it was made
-faster with a lower learning rate and one pass over the data, which cut the
-movement per update about fivefold. `scratch6` continues it with three times
-the learning rate, two passes and longer averaging.
+Self-play really has stopped since update 5,000.
+
+## Why self-play is flat: results of 2026-12-30 and 2026-12-31
+
+`self0` is the from-scratch network at self-play update 10,000. Exploratory,
+3,200 games a row unless noted.
+
+| Possible cause | Test | Result |
+| --- | --- | --- |
+| Steps too small since P6.10 | Three times the learning rate, two passes (`scratch6`) | .512, .485, .485, .485 (± .016) against `self0` after 200 to 800 updates. Not the cause |
+| Network too small | `self0` copied into 96×5 (2.67M parameters, .501 ± .014 against `self0`), then trained on the same search labels | .495 ± .015 and .512 ± .014 against the copy. No clear gain |
+| Poor win estimate | Log loss on 8,192 new games `self0` played with itself, winner as target | `self0` .3887, `im96e` .3883, `im64` .4010. Not the cause there. Positions its own play does not reach were not tested |
+| Stuck in a style | A constant added to one kind of move (8 kinds, ±1 and ±3 nats), then 32 random mixes (1,600 games each), against plain `self0` | Best single .504 ± .011, best mix .507 ± .020, most large ones lose 1 to 5 points. No general habit to fix |
+| Learning signal too weak | Gradients of 40 independent samples of 65,536 moves | See below |
+
+`im96e` (private) scores about .68 against `self0`. It buys more cards (12.0
+against 9.8 a game), builds fewer roads (9.7 against 11.4) and wins largest army
+in 65% of games. Letting it make only the main-phase decisions lifts
+`self0` from .325 to .434. Since no general habit explains this, the
+edge is probably many small choices that depend on the position.
+
+| Credit (λ) | Moves before signal equals noise |
+| --- | --- |
+| .97 | about 6.4M (rough: the signal is only two standard errors from zero) |
+| .8 | 660,000 |
+| .5 | 170,000 |
+
+The from-scratch runs used .95 per move or .93 per turn, and
+`scratch5` learned from about 57M moves. That is few multiples of the noise scale. The
+newest weights also score .482 ± .015 (`scratch5`) and .462 ± .016
+(`scratch6`) against their own running average, so noise costs strength
+directly. Shorter credit alone did not help: 800 updates at .8 ended at .482
+and .485 (± .015). A run at .5 was stopped after 60 updates, unmeasured.
+
+### Two flaws in how moves were judged (P6.15)
+
+`scratch6` also lost at sampled play, the play it was trained on (.462 ± .016
+against `self0`). Weak signal would leave it level, so the signal itself was checked.
+
+1. **Change of view.** Every decision was linked to the next one, whoever made
+   it. The two players know different cards, so the change from one view to the
+   other was credited to the move, mostly when a turn ended. Over 4,096
+   finished games of `self0`, ending the turn compared with trading or
+   building a road was mispriced by up to .9 points of win chance.
+   `--credit own` links each player's decisions only to their own later ones.
+2. **Hidden bad news.** The first version of that fix skipped moves without a
+   later decision of the same player. Those often precede a long turn of the
+   other player, so the win estimate became about 2 points too hopeful (main phase,
+   no hidden point cards). `--tail` leaves out the last moves of every
+   rollout, whatever happened in them. The estimates then agree with results to
+   within about .4 points.
+
+| From `self0`, 3,200 games a check | Checks against `self0` | Fresh boards | `im64` | `im96e` |
+| --- | --- | --- | --- | --- |
+| `self0` itself | | | .417 | .315 |
+| Own view, 1,000 updates | .520 .514 .513 .509 .515 | .522 | .420 | .339 |
+| Own view and tail, 600 double updates | .503 .515 .507 .508 .507 .505 | .500 | .431 | .325 |
+
+All are ± .014 to .016. The gains are small at best, and both runs missed the
+mark set beforehand (last two checks above .52). The flaws were real, but
+removing them does not end the plateau of `self0`.
+
+**The fixed trainer no longer harms a stronger network.** Every earlier trainer
+made `im64` worse (.405 after 100 updates with the first one). With both fixes, smaller steps
+(1e-4) and larger batches it scored .532, .529, .522, .536, .526 and .523 (± .016) against
+its start over 300 updates. So `im64`'s level can be held by self-play, and
+`self0`, which has the same size but learned everything under the flawed
+credit, seems stuck in a worse place. This run was a diagnosis and stays private.
 
 ## Order of work
 
-1. Get self-play moving again (`scratch6`). Judge it against its start over 3,200 games.
-2. If it stays flat, train a larger network the same way.
+1. Start again from random weights with the fixed trainer (`fresh1`) and compare
+   with the first run after the same number of decisions.
+2. If it leads, continue it. If not, give it more varied practice or more compute.
 3. Measure the from-scratch bot with search against both bots at full strength.
 4. Preregister a VINCO benchmark. 48 of the 100 agreed games remain, so
    spend them only on a network that leads the offline ladder.

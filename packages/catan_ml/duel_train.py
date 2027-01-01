@@ -164,6 +164,31 @@ def lambda_gains(values, outcome, done, lam):
     return out
 
 
+def own_view_gains(values, outcome, done, seat, lam):
+    """Like `lambda_gains`, but each seat's decisions are linked only to that seat's later ones.
+
+    A position's value is given from its mover's view, and the two players
+    know different cards. Linking every decision to the next one therefore counts the
+    change of view as if the move had caused it, mostly when a turn ends.
+    `seat` has one row per row of `values`. Also returns which decisions have
+    a later one of the same seat, or the game's end, to be judged by. The rest gain 0.
+    """
+    steps, n = outcome.shape
+    at = torch.arange(n, device=values.device)
+    after, gain = torch.zeros((2, n), device=values.device), torch.zeros((2, n), device=values.device)
+    known = torch.zeros((2, n), dtype=torch.bool, device=values.device)
+    out, valid = torch.zeros_like(outcome), torch.zeros_like(outcome, dtype=torch.bool)
+    after[seat[steps], at], known[seat[steps], at] = values[steps], True
+    for t in reversed(range(steps)):
+        over = done[t] > 0
+        after, gain, known = torch.where(over, outcome[t], after), torch.where(over, 0., gain), known | over
+        s = seat[t]
+        valid[t] = known[s, at]
+        out[t] = torch.where(valid[t], after[s, at] - values[t] + lam * gain[s, at], 0.)
+        after[s, at], gain[s, at], known[s, at] = values[t], out[t], True
+    return out, valid
+
+
 @torch.no_grad()
 def head_to_head(a, b, pairs, seed, device, threads=4):
     """Score of network a against b on seat-swapped boards, both playing their top move.
@@ -294,8 +319,18 @@ def selfplay(args):
         # Advantages from seat 0's side, then turned to each mover's.
         sg, dn, oc = (torch.as_tensor(v, device=device).float() for v in (sign, done, outcome))
         v0 = values * sg
-        returns = ((lambda_gains(v0, oc, dn, args.value_lam) + v0[:-1]) * sg[:-1]).clamp(-1, 1)
-        adv = lambda_gains(v0, oc, dn, args.lam) * sg[:-1]
+        if args.credit == "own":
+            mover = (sg < 0).long()
+            gains, valid = own_view_gains(v0, oc, dn, mover, args.lam)
+            value_gains, _ = own_view_gains(v0, oc, dn, mover, args.value_lam)
+            # Dropping only the moves without a later one would hide long turns of the other player, which are bad
+            # news, and make the win estimate too hopeful. So the last moves are dropped whatever happened in them.
+            learn &= valid.cpu().numpy()
+            learn[steps - args.tail:] = False
+        else:
+            gains, value_gains = (lambda_gains(v0, oc, dn, k) for k in (args.lam, args.value_lam))
+        returns = ((value_gains + v0[:-1]) * sg[:-1]).clamp(-1, 1)
+        adv = gains * sg[:-1]
         rows = np.flatnonzero(learn.ravel())
         a_mean, a_std = adv.view(-1)[rows].mean(), adv.view(-1)[rows].std()
         flat = [s.view(steps * n, *s.shape[2:]) for s in store]
@@ -403,6 +438,7 @@ def main(argv=None):
     q.add_argument("--decay", type=int, help="updates over which the learning rate falls (default: --updates)")
     q.add_argument("--envs", type=int, default=1024)
     q.add_argument("--steps", type=int, default=48)
+    q.add_argument("--tail", type=int, default=16, help="last moves of every rollout that only judge earlier ones (--credit own)")
     q.add_argument("--batch", type=int, default=1536)
     q.add_argument("--epochs", type=int, default=2)
     q.add_argument("--lr", type=float, default=2e-4)
@@ -412,6 +448,8 @@ def main(argv=None):
     # almost the same way (cosine .92), measured on the first imitation network.
     q.add_argument("--lam", type=float, default=.8)
     q.add_argument("--value-lam", type=float, default=.95)
+    q.add_argument("--credit", choices=("own", "every"), default="own",
+                   help="judge a move by the same player's later win estimates, or by every later one (all runs before P6.15)")
     q.add_argument("--accum", type=int, default=8, help="batches per optimizer step")
     # PPO improves the network as it samples, which can leave its top move no better. Sharpening alone did not fix that.
     q.add_argument("--sharpen", type=float, default=2.0, help="scale the starting network's move logits")
