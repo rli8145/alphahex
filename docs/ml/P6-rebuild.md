@@ -236,14 +236,43 @@ The from-scratch runs used .95 per move or .93 per turn, and
 `scratch5` learned from about 57M moves. That is few multiples of the noise scale. The
 newest weights also score .482 ± .015 (`scratch5`) and .462 ± .016
 (`scratch6`) against their own running average, so noise costs strength
-directly. Shorter credit relies more on the network's own win estimate. Runs at .8
-and .5 from `self0` are under way.
+directly. Shorter credit alone did not help: 800 updates at .8 ended at .482
+and .485 (± .015). A run at .5 was stopped after 60 updates, unmeasured.
+
+### Two flaws in how moves were judged (P6.15)
+
+`scratch6` also lost at sampled play, the play it was trained on (.462 ± .016
+against `self0`). Weak signal would leave it level, so the signal itself was checked.
+
+1. **Change of view.** Every decision was linked to the next one, whoever made
+   it. The two players know different cards, so the change from one view to the
+   other was credited to the move, mostly when a turn ended. Over 4,096
+   finished games of `self0`, ending the turn compared with trading or
+   building a road was mispriced by up to .9 points of win chance.
+   `--credit own` links each player's decisions only to their own later ones.
+2. **Hidden bad news.** The first version of that fix skipped moves without a
+   later decision of the same player. Those often precede a long turn of the
+   other player, so the win estimate became about 2 points too hopeful (main phase,
+   no hidden point cards). `--tail` leaves out the last moves of every
+   rollout, whatever happened in them. The estimates then agree with results to
+   within about .4 points.
+
+| From `self0`, 3,200 games a check | Checks against `self0` | Fresh boards | `im64` | `im96e` |
+| --- | --- | --- | --- | --- |
+| `self0` itself | | | .417 | .315 |
+| Own view, 1,000 updates | .520 .514 .513 .509 .515 | .522 | .420 | .339 |
+| Own view and tail, 600 double updates | .503 .515 .507 .508 .507 .505 | .500 | .431 | .325 |
+
+All are ± .014 to .016. The gains are small at best, and both runs missed the
+mark set beforehand (last two checks above .52). The flaws were real, but
+removing them does not end the plateau.
 
 ## Order of work
 
-1. Self-play from `self0` with λ .8 and .5, 800 updates each. Continue a setting
-   only if its last two checks average above .52 against `self0`.
-2. If both stay flat, get more signal from each game or use more compute.
+1. Find out whether the trainer or the practice is the limit: run the fixed
+   trainer on `im64`, a stronger network of the same size (diagnosis only).
+2. If it holds, give the from-scratch network more varied practice or more
+   compute. If it does not, the trainer is still the limit.
 3. Measure the from-scratch bot with search against both bots at full strength.
 4. Preregister a VINCO benchmark. 48 of the 100 agreed games remain, so
    spend them only on a network that leads the offline ladder.
