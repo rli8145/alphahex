@@ -323,7 +323,10 @@ def selfplay(args):
             mover = (sg < 0).long()
             gains, valid = own_view_gains(v0, oc, dn, mover, args.lam)
             value_gains, _ = own_view_gains(v0, oc, dn, mover, args.value_lam)
+            # Dropping only the moves without a later one would hide long turns of the other player, which are bad
+            # news, and make the win estimate too hopeful. So the last moves are dropped whatever happened in them.
             learn &= valid.cpu().numpy()
+            learn[steps - args.tail:] = False
         else:
             gains, value_gains = (lambda_gains(v0, oc, dn, k) for k in (args.lam, args.value_lam))
         returns = ((value_gains + v0[:-1]) * sg[:-1]).clamp(-1, 1)
@@ -435,6 +438,7 @@ def main(argv=None):
     q.add_argument("--decay", type=int, help="updates over which the learning rate falls (default: --updates)")
     q.add_argument("--envs", type=int, default=1024)
     q.add_argument("--steps", type=int, default=48)
+    q.add_argument("--tail", type=int, default=16, help="last moves of every rollout that only judge earlier ones (--credit own)")
     q.add_argument("--batch", type=int, default=1536)
     q.add_argument("--epochs", type=int, default=2)
     q.add_argument("--lr", type=float, default=2e-4)

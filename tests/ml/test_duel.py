@@ -194,13 +194,13 @@ def test_self_play_resumes_and_can_skip_moves_it_is_sure_of(tmp_path):
 
     def run(out, updates, share):
         duel_train.main(["selfplay", "--start", str(tmp_path / "start.pt"), "--out", str(tmp_path / out), "--updates", str(updates), "--envs", "16",
-                         "--steps", "16", "--batch", "16", "--accum", "2", "--warm", "5", "--epochs", "1", "--sharpen", "1", "--past", "0",
+                         "--steps", "16", "--tail", "4", "--batch", "16", "--accum", "2", "--warm", "5", "--epochs", "1", "--sharpen", "1", "--past", "0",
                          "--save-every", "10", "--check-pairs", "2", "--threads", "1", "--device", "cpu", "--sure-share", str(share)])
         return [json.loads(x) for x in (tmp_path / out / "log.jsonl").read_text().splitlines()]
 
     rows = [r for r in run("all", 10, 1) if "samples" in r]
-    # Each seat's last decision of an update has nothing later to be judged by, so a few are left out.
-    assert .85 * 10 * 16 * 16 < rows[-1]["samples"] < 10 * 16 * 16
+    # The last 4 of 16 moves only judge earlier ones, and a few more have nothing later to be judged by.
+    assert .9 * 10 * 12 * 16 < rows[-1]["samples"] <= 10 * 12 * 16
     assert [r for r in run("some", 10, .25) if "samples" in r][-1]["samples"] < .7 * 10 * 16 * 16
     assert [r["update"] for r in run("all", 20, 1) if "samples" in r] == [10, 20]
     assert duel_net.load(tmp_path / "all" / "ema.pt")[1]["provenance"] == "random weights + PPO self-play"
